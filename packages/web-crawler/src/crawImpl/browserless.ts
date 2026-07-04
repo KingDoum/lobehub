@@ -77,7 +77,21 @@ export const browserless: CrawlImpl = async (url, { filterOptions }) => {
 
   assertNotChallengePage(result);
 
-  if (!!result.content && result.content.length > 100 && result.title) {
+  // Fallback: extract title from raw HTML if Readability failed (e.g. on truncated SPA pages)
+  if (!result.title) {
+    const titleMatch = html.match(/<title[^>]*>([^<]*)<\/title>/i);
+    if (titleMatch && titleMatch[1]) {
+      result.title = titleMatch[1].trim();
+    }
+  }
+
+  if (
+    !!result.content &&
+    result.content.length > 100 &&
+    result.title &&
+    // "Just a moment..." indicates being blocked by CloudFlare
+    result.title.trim() !== 'Just a moment...'
+  ) {
     return {
       content: result.content,
       contentType: 'text',
