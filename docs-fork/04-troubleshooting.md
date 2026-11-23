@@ -1,0 +1,96 @@
+# 故障速查
+
+> 只记**本 fork 特有**或**反复踩过**的坑。通用 LobeHub 问题见飞书《LobeHub Fork 维护指南》。
+
+## 症状 → 原因 → 处理
+
+| 症状 | 最可能原因 | 处理 |
+|-|-|-|
+| push 后 Actions 没动静 | 分支不匹配 `release/v2.3.*` | 确认分支名 |
+| GitHub API 返回 **422** | fork 仓库 Actions 被平台侧禁用 | Settings → Actions 重新启用 |
+| 构建卡在 `pnpm install` / patch 失败 | 依赖漂移，patch 与新版依赖不匹配 | 见下文 §1 |
+| `docker compose up -d` 后目录数据消失 | 匿名卷陷阱 | 见下文 §2 |
+| 容器重建后连错数据库 | `/etc/environment` 全局变量覆盖 compose 插值 | 见下文 §3 |
+| 改了 `.env` 但行为没变 | env 在容器**创建时**注入，`restart` 不重读 | `docker compose up -d lobe` |
+| 改了镜像 tag 但版本没变 | 同样，`restart` 不换镜像 | `up -d` 重建 |
+| `/api/version` 显示旧版本 | 上游 tag 未同步 | 看迁移水位，不看版本号 |
+| 手机收不到完成通知 | 三道门：渠道没配 / 时长不够 / 事件没走到 | 见下文 §4 |
+| 站内通知中心空白 | `deliverInbox` 未接线或 `notifications` 无新行 | 见下文 §4 |
+| 容器内访问内网服务超时 | `NO_PROXY` 漏加 | 把内网地址加进 `NO_PROXY` |
+| 本地 `npx vitest` 报找不到依赖 | 本仓库没有根 `node_modules` | 以 CI 结果为准，见下文 §5 |
+| `git status` 出现一堆 `.bak.*` | 编辑工具产生的备份 | 见下文 §6 |
+
+---
+
+## §1 依赖漂移导致构建中断
+
+**症状**：`pnpm install` 阶段 patch 应用失败，构建直接红。
+
+**原因**：`patches/*.patch` 是对某个依赖版本打的，上游升级依赖后上下文不匹配。
+
+**处理**：
+1. 找到失败的包与版本。
+2. 从 npm registry 拉若干历史 tarball，逐个试 patch，定位「最后可用版本」。
+3. 在 `package.json` 里 pin 到该版本，或重写 patch 适配新版本。
+4. **上游有时会自行 pin 成与我们相同的值** —— 这时 patch 会在 rebase 时被 git 判定「already upstream」自动丢弃，属于正常，不要强行恢复。
+
+## §2 匿名卷陷阱（重建容器后数据消失）
+
+**症状**：`docker compose up -d` 后某个目录变空；但 `docker restart` 后数据还在。
+
+**原因**：compose 只 bind mount 了**单个文件**（如 `config.yml`），同目录下的其他文件由**匿名卷**承载。`up -d` 重建容器会换一个新空卷；`restart` 复用原容器所以数据还在。
+
+**处理**：
+- 判据就是「`up -d` 丢、`restart` 不丢」——这是匿名卷，不是版本回归。
+- 修复：把整个目录 bind mount，或给匿名卷命名。
+- ⚠️ 不要用「回滚后恢复正常」当归因证据。
+
+## §3 容器重建后连错数据库
+
+**症状**：改完密码重建容器，应用连到了另一个库；`restart` 时一切正常。
+
+**原因**：`/etc/environment` 里的全局 `MYSQL_*` 等变量会覆盖 compose 的 `${VAR}` 插值（shell 环境 > `.env`）。旧容器是当年在没有该变量的会话里创建的，所以一直正常。
+
+**处理**：
+1. 四者取证：`.env` / 当前 shell `env` / 容器 `.Config.Env` / `docker compose config`。
+2. 定位污染源（`/etc/environment`、`/etc/profile.d/`）。
+3. 临时：`env -u VAR docker compose up -d`。
+4. 根治：给变量加独立前缀（`.env` 键改 `XXX_MYSQL_*`，compose 左侧容器内变量名保持不变）。
+
+## §4 通知不来的排查顺序
+
+通知链路有三段，**按顺序查，不要跳**：
+
+1. **渠道是否配置**：`GOTIFY_URL` / `GOTIFY_APP_TOKEN` 是否在容器 env 里（`docker exec lobe-database env | grep GOTIFY`）。
+2. **时长门槛**：`GOTIFY_MIN_DURATION_MS` 默认 10 分钟。短任务**不会**推。判据是 Gotify 消息正文里的 `⏱ Xm Ys` 是否都 ≥ 阈值。
+3. **站内 vs 推送**：
+   - 站内：查 `notifications` 表是否有新行（`agent_run_completed`）。
+   - 推送：查 `notification_deliveries`。
+4. **不要去 nas-monitor 或 hook-hub 找原因** —— 前者规则集里没有 `agent.run.completed`，后者 `NOTIFY_ON_SUCCESS=false`（成功根本不推）。这两处都是**无关组件**。
+
+**已知边界**：手机**系统级**推送受 FCM SenderId 归属限制（官方 APP 的 token 属于 LobeHub 官方 EAS 项目），自部署实测 `403 SENDER_ID_MISMATCH`。站内通知通 ≠ 系统推送通。
+
+## §5 本地跑不了测试
+
+本仓库**没有根 `node_modules`**（依赖只在 GHA 里安装）。本地 `npx vitest` 会报找不到模块。
+
+**处理**：用 CI 的类型检查 / 构建结果代替；在交付记录里明确写「本地未跑，以 CI 为准」。不要为了跑测试去装全量依赖（体积大、耗时长、收益低）。
+
+## §6 `.bak.*` 文件混进 git
+
+编辑工具（`file_edit` 等）会生成 `<file>.bak.<timestamp>` 备份，出现在 `git status` 的未跟踪列表里。
+
+**处理**：
+- 提交前 `git status --short` 确认，**不要把 `.bak.*` 提交上去**。
+- 建议在 `.gitignore` 加一行 `*.bak.*`（注意：这会让上游 `.gitignore` 产生差异，属可接受的低风险补丁；若不希望增加差异，就手动清理）。
+
+## §7 rebase 冲突高发文件
+
+按历史经验，冲突优先级从高到低：
+
+1. `apps/server/src/routers/lambda/userMemory.ts`（P-07，上游活跃修改）
+2. `packages/business-server/src/agent-run/notify*.ts`（P-09，空桩持续被改）
+3. `packages/builtin-tool-local-system/src/manifest.ts`（P-04，文案改动多）
+4. `apps/server/src/services/agentSignal/**`（P-05，目录可能搬迁）
+
+预检命令：`git diff v<旧>..v<新> -- <文件>`，有输出就要准备手工合并。

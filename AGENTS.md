@@ -2,6 +2,8 @@
 
 Guidelines for using AI coding agents in this opensource LobeHub repository.
 
+> **Fork 说明**：本仓库是私有 fork。自定义补丁台账、构建与部署流程见 [`FORK.md`](FORK.md) 与 `docs-fork/`；上游行为以官方文档为准。
+
 ## Tech Stack
 
 - Next.js 16 + React 19 + TypeScript
