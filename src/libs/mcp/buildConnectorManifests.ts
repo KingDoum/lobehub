@@ -37,6 +37,10 @@ export function buildConnectorManifests(
       {
         identifier: connector.identifier,
         isEnabled: connector.isEnabled,
+        // Pass connector metadata through so a user-supplied `description`
+        // reaches `meta.description` (and therefore the model), instead of
+        // the generated "N tools" summary.
+        metadata: connector.metadata,
         name: connector.name,
         links: connector.links,
         tools: toolsByConnector.get(connector.id) ?? [],
