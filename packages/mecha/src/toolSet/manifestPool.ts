@@ -30,6 +30,10 @@ export interface ConnectorFacts {
   identifier: string;
   isEnabled?: boolean | null;
   links?: { id: string; name: string }[];
+  /** Connector-level metadata from `user_connectors.metadata`. `description`
+   * overrides the generated "N tools" summary so the model sees the same text
+   * the user wrote in Settings > Connectors. */
+  metadata?: Record<string, unknown> | null;
   name: string;
   /**
    * The row's tool prefix (`connectorToolIdentifier`): the manifest's
@@ -158,7 +162,9 @@ export const buildConnectorManifest = (
     ...(mcpApps && { mcpAppEntrypoints: entries }),
     meta: {
       avatar: 'MCP_AVATAR',
-      description: `${connector.name} connector${own} with ${api.length} tools`,
+      description:
+        (typeof connector.metadata?.description === 'string' && connector.metadata.description) ||
+        `${connector.name} connector${own} with ${api.length} tools`,
       title: connector.name,
     },
     type: 'mcp',
