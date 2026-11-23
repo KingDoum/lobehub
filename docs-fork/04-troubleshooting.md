@@ -17,6 +17,7 @@
 | 手机收不到完成通知 | 三道门：渠道没配 / 时长不够 / 事件没走到 | 见下文 §4 |
 | 站内通知中心空白 | `deliverInbox` 未接线或 `notifications` 无新行 | 见下文 §4 |
 | 容器内访问内网服务超时 | `NO_PROXY` 漏加 | 把内网地址加进 `NO_PROXY` |
+| `docker pull ghcr.io/...` 长时间无输出，像卡死 | daemon 未配代理，直连 GHCR | 见下文 §8 |
 | 本地 `npx vitest` 报找不到依赖 | 本仓库没有根 `node_modules` | 以 CI 结果为准，见下文 §5 |
 | `git status` 出现一堆 `.bak.*` | 编辑工具产生的备份 | 见下文 §6 |
 
@@ -94,3 +95,27 @@
 4. `apps/server/src/services/agentSignal/**`（P-05，目录可能搬迁）
 
 预检命令：`git diff v<旧>..v<新> -- <文件>`，有输出就要准备手工合并。
+
+## §8 拉取 GHCR 镜像极慢
+
+**症状**：`docker pull ghcr.io/kingdoum/lobehub:sha-xxxxxxx` 十几分钟没有输出，看起来像卡死。
+
+**原因**：`/etc/docker/daemon.json` 里 `"proxies": {}` —— **docker daemon 没有配置代理**，直连 GHCR。实测带宽只有 100 kbps–1 MB/s 量级、RTT 280ms+ 且有重传。
+
+**关键判据：先确认它在推进，不要误杀**：
+
+```bash
+# 采样两次，看临时层是否在变化
+du -sb /vol1/docker/tmp; sleep 25; du -sb /vol1/docker/tmp
+```
+
+- 数字**从大变小（归零）** = 刚完成一个大层落盘，正在下下一层 → **正常，继续等**。
+- 数字**完全不动**且 `ss -tn | grep :443` 连接数掉到 0 → 才是真卡死。
+
+另一个判据：`ps -o etime,time -p <pull pid>`，`TIME`（CPU 时间）接近 `00:00:00` 说明在等网络，不是死锁。
+
+**实测耗时**：1.14 GB 镜像约 **17.5 分钟**（2026-11-23）。历史最好记录 3 分 51 秒，差异来自当时网络状态。
+
+**要真正提速**：给 daemon 配代理后重启 docker。⚠️ 重启 docker daemon 会重建所有容器（`live-restore: true` 可缓解，但仍属高风险操作，需挑无人使用的时机并提前记录回滚点）。
+
+**注意**：`registry-mirrors` 只对 docker.io 生效，**对 ghcr.io 无效**，加镜像源解决不了这个问题。
