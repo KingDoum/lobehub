@@ -1,7 +1,7 @@
 # MCP 连接器描述透传（P-13）
 
 > 对应补丁：`01-patches.md` → **P-13**  
-> 状态：**代码已改，未提交、未构建、未验证**
+> 状态：**已部署并验证通过**（2026-11-23，镜像 `release-v2.3.4-mcpdesc`，commit `24ff4ce8c7`）
 
 ## 1. 现象
 
@@ -107,6 +107,8 @@ SELECT identifier, metadata->>'description' FROM user_connectors WHERE identifie
 
 写入后如果 agent 侧仍是旧文案，检查是否有进程内缓存，必要时 `docker compose up -d lobe` 重建。
 
+**已执行（2026-11-23）**：为 7 个自建连接器写入 `metadata.description`（`nas-mcp-v2` / `feishu-mcp-v2` / `ha-mcp-v2` / `lh-mcp` / `trade-mcp` / `work-mcp` / `movie-mcp`；`search1api` 为内置插件，原有描述）。全部用 `||` 合并写入，`customHeaders` 等既有键零丢失。
+
 ### 路 B：补 UI 输入框（阶段 1.5）
 
 在 `CustomConnectorModal` 加「描述」字段，并在两条提交路径都写回 `metadata.description`：
@@ -128,3 +130,36 @@ SELECT identifier, metadata->>'description' FROM user_connectors WHERE identifie
 MCP SDK 的 `initialize` 返回里带 `instructions` 字段，但 `getClient` 里 `await t.initialize(...)` 的返回值被直接丢弃。若消费它并映射成 `systemRole`，可以让 MCP server 自己声明使用说明 —— 比连接器级描述更细。
 
 **注意**：`ToolSystemRoleProvider` 已有 systemRole 分支，但 MCP manifest 当前不产出 systemRole，属于另一条链路，不要与本补丁混在一起做。
+
+## 7. 验证记录（2026-11-23）
+
+### 7.1 部署
+
+| 项 | 值 |
+|-|-|
+| 镜像 | `lobe-custom:release-v2.3.4-mcpdesc` |
+| commit | `24ff4ce8c7` |
+| revision label | 与 `git rev-parse HEAD` 一致 |
+| 容器 | `lobe-database`（Up，3210） |
+
+### 7.2 运行时验证（决定性证据）
+
+给 `movie-mcp` 写入 description 后，用 `lh_run_agent` 在**全新话题**里跑一轮（system prompt 重建）：
+
+```
+<tool identifier="movie-mcp" name="电影信息查询工具集，覆盖影片检索、详情、评分与上映信息">
+```
+
+这句话只存在于 `user_connectors.metadata.description`，模型原样输出 → 链路 `DB metadata → buildConnectorManifests → buildConnectorManifest → meta.description → <available_tools>` 全通。
+
+### 7.3 批量验证
+
+第二次新话题要求列出 6 个连接器描述：`ha-mcp-v2` / `lh-mcp` / `trade-mcp` / `work-mcp` 均原样输出；`nas-mcp-v2` / `feishu-mcp-v2` 报「未找到」——因为二者在该 agent 上**已激活**，不进入 `<available_tools>`（未激活清单），属正常现象，非失败。
+
+### 7.4 回归
+
+未写 description 的连接器仍显示 `"<name> connector with N tools"`，存量行为不变。
+
+### 7.5 验证方法可复用
+
+`lh_run_agent(agent_id=agt_iZMk3s8fb2dg, prompt=..., 不传 topic_id)` 会派生任务 + 新建话题，agent run 的 system prompt 重新构建，是最干净的「新上下文」验证手段；结果用 SQL 查 `messages WHERE topic_id=...` 读取，不依赖模型自述。
