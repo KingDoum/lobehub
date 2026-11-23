@@ -1,7 +1,7 @@
 # 补丁台账
 
-> **基线**：`v2.3.4` ｜ **相对上游**：18 个 commit / 26 个文件 / +989 −62  
-> **最后核对**：2026-11-18（`git log --oneline --name-only HEAD --not v2.3.4`）
+> **基线**：`v2.3.4` ｜ **相对上游**：21 个 commit / 35 个文件 / +1686 −63  
+> **最后核对**：2026-11-23（`git log --oneline HEAD --not v2.3.4` ｜ `git diff --stat v2.3.4 HEAD`）
 
 本文件是 fork 补丁的**唯一事实源**。飞书 SOP 只记了其中约 11 个，以这里为准。
 
@@ -21,7 +21,7 @@
 | P-10 | 站内通知 inbox 投递 | 2 | 已部署 |
 | P-11 | mirror persist（成员事件写入 supervisor stream） | 2 | 已部署 |
 | P-12 | 自定义构建 CI（GHA → GHCR） | 1 | 已部署 |
-| P-13 | MCP 连接器描述透传 | 2 | **未提交 / 未验证** |
+| P-13 | MCP 连接器描述透传 | 2 | 已部署 / 已验证 |
 
 ---
 
@@ -187,9 +187,9 @@
 
 ---
 
-## P-13 MCP 连接器描述透传（未提交）
+## P-13 MCP 连接器描述透传
 
-- **commit**：无（工作区未提交）
+- **commit**：`24ff4ce8c7`
 - **文件**：`packages/mecha/src/toolSet/manifestPool.ts`、`src/libs/mcp/buildConnectorManifests.ts`
 
 **动机**：agent 侧 `buildConnectorManifest` 只用 `connector.name` 拼 `"${name} connector with N tools"` 作为描述，用户在连接器里写的描述到不了模型；而 UI 侧 `buildStreamableMcpManifest` 早已读 `metadata.description`。补上透传。
@@ -199,7 +199,7 @@
 - `meta.description` 优先取 `metadata.description`，否则回退原文案
 - `buildConnectorManifests` 调用处补 `metadata: connector.metadata`
 
-**验证**：见 `05-mcp-connector.md`（含**供给端缺口**——当前 UI 没有描述输入框）。
+**验证**：已通过（2026-11-23）。部署 `release-v2.3.4-mcpdesc` 后，新话题内 agent 原样输出 `<tool identifier="movie-mcp" name="电影信息查询工具集，覆盖影片检索、详情、评分与上映信息">`，与库内写入一致；未写描述的连接器仍回退 `"N tools"` 文案。详见 `05-mcp-connector.md` §7。
 
 **rebase 风险**：低（新增可选字段 + 一处回退）。
 
