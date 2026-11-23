@@ -1,0 +1,212 @@
+# 补丁台账
+
+> **基线**：`v2.3.4` ｜ **相对上游**：18 个 commit / 26 个文件 / +989 −62  
+> **最后核对**：2026-11-18（`git log --oneline --name-only HEAD --not v2.3.4`）
+
+本文件是 fork 补丁的**唯一事实源**。飞书 SOP 只记了其中约 11 个，以这里为准。
+
+## 一览
+
+| 编号 | 补丁 | 文件数 | 状态 |
+|-|-|-|-|
+| P-01 | 工具结果截断上限可配（`TOOL_RESULT_MAX_LENGTH`） | 2 | 已部署 |
+| P-02 | 网页抓取大页面（`MAX_HTML_SIZE`）+ title 回退 | 2 | 已部署 |
+| P-03 | mini 模型默认值改为 `deepseek-v4-flash` | 1 | 已部署 |
+| P-04 | `runCommand` 默认超时 600s | 1 | 已部署 |
+| P-05 | Agent Signal 开关 + 内置 agent 覆盖 | 6 | 已部署 |
+| P-06 | 定时任务原子锁（防并发 QStash 投递） | 1 | 已部署 |
+| P-07 | 记忆抽取改为同步执行 | 1 | 已部署 |
+| P-08 | downstash 不支持 QStash schedule API → 跳过 | 1 | 已部署 |
+| P-09 | Gotify 通知桩充填（5 个事件） | 6 | 已部署 |
+| P-10 | 站内通知 inbox 投递 | 2 | 已部署 |
+| P-11 | mirror persist（成员事件写入 supervisor stream） | 2 | 已部署 |
+| P-12 | 自定义构建 CI（GHA → GHCR） | 1 | 已部署 |
+| P-13 | MCP 连接器描述透传 | 2 | **未提交 / 未验证** |
+
+---
+
+## P-01 工具结果截断上限可配
+
+- **commit**：`8f85c529a0`
+- **文件**：`packages/env/src/tools.ts`、`packages/prompts/src/toolResult/index.ts`
+
+**动机**：上游默认 `TOOL_RESULT_MAX_LENGTH = 25_000` 字符，对读大文件、DB 查询、网页抓取偏小，结果被腰斩后模型容易答错。改为可用 env 覆盖，实际部署取 `100000`（4 倍）。
+
+**验证**：容器内 `env | grep TOOL_RESULT`；触发一次大结果工具调用（如读 >25K 的文件），确认未被截断。
+
+**rebase 风险**：中。v2.2.19 时上游把这个工具从 `apps/server/src/utils/truncateToolResult.ts` 重构到 `packages/prompts/src/toolResult/index.ts`，靠 git rename 检测自动跟随。若上游再次搬迁，需手工重贴。
+
+---
+
+## P-02 网页抓取大页面 + title 回退
+
+- **commit**：`42d432d89f`
+- **文件**：`packages/web-crawler/src/crawImpl/browserless.ts`、`packages/web-crawler/src/utils/htmlToMarkdown.ts`
+
+**动机**：两件事——① SPA 大页面被默认 HTML 体积上限截断，抽出空内容；改为 `MAX_HTML_SIZE` 可配。② Readability 解析失败时回退取 `<title>`，至少让模型知道页面是什么，而不是返回空。
+
+**验证**：抓一个已知的大 SPA 页面，确认返回非空且含标题。
+
+**rebase 风险**：低（文件独立）。
+
+---
+
+## P-03 mini 模型默认值
+
+- **commit**：`7fe9990e4b`
+- **文件**：`packages/business/const/src/llm.ts`
+
+**动机**：`DEFAULT_MINI_MODEL` 从 `gpt-5.4-mini` 改为 `deepseek-v4-flash`，降低后台小任务的 API 成本。
+
+**验证**：`rg DEFAULT_MINI_MODEL packages/business/const/src/llm.ts`。
+
+**rebase 风险**：低。⚠️ 注意：`3f8ddfb838` 的 commit message 也写着「将 mini 模型从 gpt-5.4-mini 切换到 deepseek-v4-flash」，**但它实际只改了 `scheduleTick.ts`**（见 P-06）。按 message 找文件会找错，务必按文件核对。
+
+---
+
+## P-04 `runCommand` 默认超时 600s
+
+- **commit**：`b4617466fc`
+- **文件**：`packages/builtin-tool-local-system/src/manifest.ts`
+
+**动机**：上游默认超时对长任务（构建、批量脚本）太短，任务被拦腰杀掉。默认提到 600s，并保留 `timeout` 参数供单次覆盖。
+
+**验证**：让 agent 跑一个 >5 分钟的 `runCommand`，确认不被提前终止。
+
+**rebase 风险**：中低。v2.2.19 曾与上游文案改动冲突，需合并描述而非整段替换。
+
+---
+
+## P-05 Agent Signal 开关 + 内置 agent 覆盖
+
+- **commit**：`26a500eb56`
+- **文件**：`apps/server/src/services/agentSignal/services/selfIteration/{feedback,reflection,review}/server.ts`、`packages/builtin-agents/src/agents/{nightly-review,self-feedback-intent,self-reflection}/index.ts`
+
+**动机**：让 Agent Signal 的三条自迭代链路可用环境变量开关，并允许覆盖内置 agent 的提示词/模型，便于自部署按需关闭或调整。
+
+**验证**：改 env 后观察对应 selfIteration 任务是否按开关跳过。
+
+**rebase 风险**：中。`agentSignal` 目录在活跃开发，路径可能变化。
+
+---
+
+## P-06 定时任务原子锁
+
+- **commits**：`9d0850e5d8`（主）、`3f8ddfb838`（标题写模型，实际改这里）
+- **文件**：`apps/server/src/services/taskRunner/scheduleTick.ts`
+
+**动机**：`runScheduleTick` 在多实例/重复投递下会并发执行，导致同一任务被触发多次。加原子锁保证单次执行。
+
+**验证**：并发触发两次 tick，确认只有一个真正执行（看日志 / 任务执行记录不重复）。
+
+**rebase 风险**：中低。
+
+---
+
+## P-07 记忆抽取改为同步执行
+
+- **commit**：`df648306a4`
+- **文件**：`apps/server/src/routers/lambda/userMemory.ts`
+
+**动机**：上游用 Workflow 编排记忆抽取，在自部署（无 cloud 工作流后端）下不可靠或直接不生效。改为直接调用 `MemoryExtractionExecutor` 同步执行。
+
+**验证**：发起一次会话后检查记忆是否被写入；`user_memories` 有新增行。
+
+**rebase 风险**：**高**。该文件同时被上游活跃修改（差异里 +135/−…），升级时最可能冲突，优先预检。
+
+---
+
+## P-08 downstash 跳过 QStash schedule
+
+- **commit**：`9f6a701b2c`
+- **文件**：`scripts/serverLauncher/startServer.js`
+
+**动机**：自部署用 downstash 替代 QStash，但 downstash 不支持 QStash 的 schedule API，启动时创建 schedule 会报错。改为检测到 downstash 就跳过创建。
+
+**验证**：启动日志中无 QStash schedule 相关报错，定时任务仍由本地调度器运行。
+
+**rebase 风险**：低。
+
+---
+
+## P-09 Gotify 通知桩充填
+
+- **commits**：`a339d26c2a`、`fce22859ea`
+- **文件**：`packages/business-server/src/notification/gotify.ts`（新增 141 行）、`agent-run/notifyAgentRunCompleted.ts`、`agent-run/notifyAgentIntervention.ts`、`image-generation/notifyImageCompleted.ts`、`task/notifyScheduledTaskResult.ts`、`video-generation/notifyVideoCompleted.ts`
+
+**动机**：OSS 的 `notifyXxx` 全是空桩，手机端收不到任何完成通知。填 5 个事件到 Gotify。
+
+**验证**：触发一次 agent run 完成，手机收到 Gotify 推送；正文含 `⏱ Xm Ys` 耗时。
+
+**rebase 风险**：中。空桩文件在上游会持续被改动，需逐文件预检。
+
+**相关环境变量**：`GOTIFY_URL` / `GOTIFY_APP_TOKEN` / `GOTIFY_MIN_DURATION_MS`（最短运行时长门槛，默认 10 分钟）。**回滚 = 删 env，不必回退镜像。**
+
+---
+
+## P-10 站内通知 inbox 投递
+
+- **commit**：`1a7a7b176b`
+- **文件**：`apps/server/src/services/notification/deliverInbox.ts`（新增 138 行）、`agentRuntime/CompletionLifecycle/recall.ts`
+
+**动机**：只填 Gotify 后手机能弹，但站内通知中心永远是空的——`notifications` / `notification_deliveries` 两张表 0 行，缺的是 cloud 侧的 `NotificationService`（写侧）。补一个 OSS 版本：写 `notifications`（按 `dedupeKey` 幂等）→ 调 PushChannel → 写 deliveries，全程不抛错。
+
+**核心取舍**：**写表无条件，推送有门槛**（`duration >= GOTIFY_MIN_DURATION_MS`）。
+
+**验证**：任一次 agent run 完成后 `notifications` 出现 `agent_run_completed` 行；APP 通知中心「Agent」分类可见，点击带 `?topic=` 直达。
+
+**rebase 风险**：中低（新增文件为主，`recall.ts` 是接线点）。
+
+**已知边界**：手机**系统级**推送仍受 FCM SenderId 归属限制（官方 APP 的 token 归 LobeHub 官方 EAS 项目，实测 `403 SENDER_ID_MISMATCH`）。站内通 ≠ 系统推送通。
+
+---
+
+## P-11 mirror persist
+
+- **commit**：`8a002d0b7b`
+- **文件**：`apps/server/src/modules/AgentRuntime/GatewayStreamNotifier.ts`、`__tests__/GatewayStreamNotifier.test.ts`
+
+**动机**：成员 runtime 事件只写自身 stream，Gateway 重启 / WebSocket 断开后事件丢失，需要切一次话题才重新出现。改为同时追加到 mirror target（supervisor）stream。
+
+**验证**：`npx vitest run apps/server/src/modules/AgentRuntime/__tests__/GatewayStreamNotifier.test.ts`（69 用例）。运行时：断开再重连后，成员历史事件仍在。
+
+**rebase 风险**：中。
+
+---
+
+## P-12 自定义构建 CI
+
+- **commits**：`5dbe156546`、`7550b043c6`、`7cc71bf327`、`0114741602`、`af80209dc7`
+- **文件**：`.github/workflows/build-custom.yml`（77 行）
+
+**动机**：不依赖上游 release 流程，push 到 `release/v2.3.*` 即构建并推 `ghcr.io/kingdoum/lobehub:sha-<短sha7>`，同时上传 artifact 便于手动下载。
+
+**踩坑**：`docker save` 必须用 image **ID** 而不是 tag（tag 里的 `/` 会破坏文件名）；artifact 必须 `load: true` 才是真镜像。
+
+**rebase 风险**：低（上游不会创建同名 workflow）。
+
+---
+
+## P-13 MCP 连接器描述透传（未提交）
+
+- **commit**：无（工作区未提交）
+- **文件**：`packages/mecha/src/toolSet/manifestPool.ts`、`src/libs/mcp/buildConnectorManifests.ts`
+
+**动机**：agent 侧 `buildConnectorManifest` 只用 `connector.name` 拼 `"${name} connector with N tools"` 作为描述，用户在连接器里写的描述到不了模型；而 UI 侧 `buildStreamableMcpManifest` 早已读 `metadata.description`。补上透传。
+
+**改动**：
+- `ConnectorFacts` 增加 `metadata?: Record<string, unknown> | null`
+- `meta.description` 优先取 `metadata.description`，否则回退原文案
+- `buildConnectorManifests` 调用处补 `metadata: connector.metadata`
+
+**验证**：见 `05-mcp-connector.md`（含**供给端缺口**——当前 UI 没有描述输入框）。
+
+**rebase 风险**：低（新增可选字段 + 一处回退）。
+
+---
+
+## 维护约定
+
+1. 新增补丁 → 先在本文件登记编号、动机、验证方法，再动代码。
+2. 升级 rebase → 逐条预检 `git diff v旧..v新 -- <文件>`，结果记进 `02-build-release.md`。
+3. 补丁被上游吸收 → 状态改「已被上游吸收」，**不要删行**（保留历史，避免下次重复实现）。
