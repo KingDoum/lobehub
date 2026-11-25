@@ -31,10 +31,14 @@
 | `AGENT_GATEWAY_URL` | agent gateway 公网地址 | 缺失会导致工具通道异常 |
 | `DEVICE_GATEWAY_URL` | 设备网关内网地址 | `http://172.18.0.11:8787` |
 | `QSTASH_URL` | 指向 `downstash` | 自部署替代 QStash |
+| `FEATURE_FLAGS` | 服务端运行时功能开关 | 现网 `-agent_self_iteration,+channel,+agent_knowledge_space`；后两项分别开启内部多 Agent Channel 和 Agent 专属知识空间 |
+| `SYSTEM_AGENT` | 后台服务模型选择 | 现网 `default=newapi/gpt-5.6-luna`；`channelRouting` 尚未单独指定 |
 | `HTTP_PROXY` / `HTTPS_PROXY` | 出网代理（mihomo） | `172.18.0.1:7890` |
 | `NO_PROXY` | 内网直连白名单 | **新增内网服务必须加进来**，否则走代理会超时 |
 
 ⚠️ **`/etc/environment` 里的全局变量会覆盖 compose 的 `${VAR}` 插值**（shell 环境 > `.env`）。历史事故：`MYSQL_*` 全局变量把容器指到了错误的数据库。给 LobeHub 的变量加独立前缀可根治。
+
+**内部 Channel 持久化**：开关在宿主 `.env`；Channel 成员、消息、Thread 和任务在 PostgreSQL 的 `data-pg17/`；附件在 MinIO 的 `s3_data/`；Redis 的队列和去重状态在命名卷 `lobe-chat-db_redis_data`。迁移部署时必须同时保留 `.env`、`data-pg17/` 和 `s3_data/`，Redis 卷用于保留未完成队列和短期状态。
 
 ## 3. 部署一个新镜像
 
