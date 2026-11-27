@@ -152,6 +152,7 @@ export const localSystemRuntime: ServerRuntimeRegistration = {
             agentId: context.agentId,
           };
           const lhEnv = buildDeviceLhEnv({
+            agentId: context.agentId,
             // The gateway-addressing scope decides whose machine this is: an
             // `undefined` here means the run's own personal device, the only
             // place the run's sign-in may travel (see `buildDeviceLhEnv`). A

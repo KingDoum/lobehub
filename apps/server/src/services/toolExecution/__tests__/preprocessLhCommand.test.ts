@@ -478,6 +478,18 @@ describe('buildDeviceLhEnv', () => {
     });
   });
 
+  // Regression: the CLI guide promises the model that it already knows its
+  // own agent id, but a native device run shipped none — so the model went
+  // looking in `lh agent list` for something it was told it had.
+  it('passes the agent id the guide says the run already knows', () => {
+    expect(buildDeviceLhEnv({ agentId: 'agt-1' })).toEqual({ LOBEHUB_AGENT_ID: 'agt-1' });
+    expect(buildDeviceLhEnv({ agentId: 'agt-1', operationId: 'op-1', topicId: 'tpc-1' })).toEqual({
+      LOBEHUB_AGENT_ID: 'agt-1',
+      LOBEHUB_OPERATION_ID: 'op-1',
+      LOBEHUB_TOPIC_ID: 'tpc-1',
+    });
+  });
+
   // Regression: this used to be gated on `isLhCommand(command)`, so an `lh`
   // the command reached indirectly got no scope and silently fell back to the
   // device credentials' personal tenancy. The device merges env into the

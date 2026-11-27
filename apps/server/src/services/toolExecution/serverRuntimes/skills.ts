@@ -600,6 +600,7 @@ class SkillServerRuntimeService implements SkillRuntimeService {
       // workspace agent routed to the caller's own machine is still editing
       // workspace content.
       const deviceLhEnv = buildDeviceLhEnv({
+        agentId: this.agentId,
         // Addressing scope, like the local-system runtime: only a personal
         // device gets the run's sign-in, because only it is certainly the
         // caller's own machine (see `buildDeviceLhEnv`).
