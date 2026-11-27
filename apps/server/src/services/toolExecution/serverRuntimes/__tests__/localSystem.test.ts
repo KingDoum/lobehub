@@ -594,10 +594,11 @@ describe('localSystemRuntime', () => {
     // it was inside a run but not which one, and `lh topic view` with no
     // argument died on "missing required argument 'id'".
     it('passes the conversation id, so topic-scoped lh commands work bare', async () => {
-      const proxy = buildProxy({ operationId: 'op-1', topicId: 'tpc-1' });
+      const proxy = buildProxy({ agentId: 'agt-1', operationId: 'op-1', topicId: 'tpc-1' });
       await proxy[LocalSystemApiName.runCommand]({ command: 'lh topic view' });
 
       expect(parseArgs().env).toEqual({
+        LOBEHUB_AGENT_ID: 'agt-1',
         LOBEHUB_OPERATION_ID: 'op-1',
         LOBEHUB_TOPIC_ID: 'tpc-1',
       });

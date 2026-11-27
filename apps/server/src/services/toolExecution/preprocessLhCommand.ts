@@ -98,11 +98,13 @@ export const isDirectLhInvocation = (command: string): boolean =>
  * that user's own machine.
  */
 export const buildDeviceLhEnv = ({
+  agentId,
   jwt,
   operationId,
   topicId,
   workspaceId,
 }: {
+  agentId?: string;
   jwt?: string;
   operationId?: string;
   topicId?: string;
@@ -117,6 +119,10 @@ export const buildDeviceLhEnv = ({
     // operation id, so the CLI refuses the device login yet has no topic to
     // act on — the model then has to discover an id the server already knows.
     ...(topicId && { LOBEHUB_TOPIC_ID: topicId }),
+    // Which agent is running. `lobeHubCliGuide` tells the model it already
+    // knows this, so leaving it empty pushed every device run into `lh agent
+    // list` to find itself — the very lookup the guide says is unnecessary.
+    ...(agentId && { LOBEHUB_AGENT_ID: agentId }),
     ...(jwt && { LOBEHUB_JWT: jwt }),
   };
 
