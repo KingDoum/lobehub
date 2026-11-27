@@ -36,6 +36,7 @@ import { getToolAccessDeniedError } from '@/server/services/toolExecution/errorC
 import {
   buildDeviceLhEnv,
   isLhCommand,
+  mintDeviceRunJwt,
   preprocessLhCommand,
 } from '@/server/services/toolExecution/preprocessLhCommand';
 import { canonicalUserSkillIdentifier } from '@/server/services/userSkill';
@@ -599,6 +600,10 @@ class SkillServerRuntimeService implements SkillRuntimeService {
       // workspace agent routed to the caller's own machine is still editing
       // workspace content.
       const deviceLhEnv = buildDeviceLhEnv({
+        // Addressing scope, like the local-system runtime: only a personal
+        // device gets the run's sign-in, because only it is certainly the
+        // caller's own machine (see `buildDeviceLhEnv`).
+        jwt: workspaceId ? undefined : await mintDeviceRunJwt(this.userId),
         operationId: device.operationId,
         workspaceId: await this.resolveWorkspaceId(),
       });

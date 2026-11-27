@@ -10,7 +10,10 @@ import {
   isDeviceUnreachableResult,
 } from '@/server/services/deviceGateway/managedDeviceWake';
 import { buildShellCompletion } from '@/server/services/deviceGateway/toolCallCompletion';
-import { buildDeviceLhEnv } from '@/server/services/toolExecution/preprocessLhCommand';
+import {
+  buildDeviceLhEnv,
+  mintDeviceRunJwt,
+} from '@/server/services/toolExecution/preprocessLhCommand';
 
 import { buildNoActiveDeviceResult, REMOTE_DEVICE_TOOL_IDENTIFIER } from './noActiveDevice';
 import { resolveContentWorkspaceId, resolveRunWorkspaceId } from './resolveWorkspaceScope';
@@ -149,6 +152,14 @@ export const localSystemRuntime: ServerRuntimeRegistration = {
             agentId: context.agentId,
           };
           const lhEnv = buildDeviceLhEnv({
+            // The gateway-addressing scope decides whose machine this is: an
+            // `undefined` here means the run's own personal device, the only
+            // place the run's sign-in may travel (see `buildDeviceLhEnv`). A
+            // workspace device may belong to another member, so it keeps
+            // authenticating as itself.
+            jwt: (await getDeviceWorkspaceId())
+              ? undefined
+              : await mintDeviceRunJwt(context.userId),
             operationId: context.operationId,
             workspaceId: await getContentWorkspaceId(),
           });
