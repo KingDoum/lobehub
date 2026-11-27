@@ -605,6 +605,7 @@ class SkillServerRuntimeService implements SkillRuntimeService {
         // caller's own machine (see `buildDeviceLhEnv`).
         jwt: workspaceId ? undefined : await mintDeviceRunJwt(this.userId),
         operationId: device.operationId,
+        topicId: this.topicId,
         workspaceId: await this.resolveWorkspaceId(),
       });
       const response = await executeAuthorizedDeviceToolCall(
