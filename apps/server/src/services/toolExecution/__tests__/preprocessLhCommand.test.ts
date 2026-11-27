@@ -433,8 +433,23 @@ describe('buildDeviceLhEnv', () => {
     expect(buildDeviceLhEnv({ workspaceId: 'ws-1' })).toEqual({ LOBEHUB_WORKSPACE_ID: 'ws-1' });
   });
 
-  it('never ships the caller JWT onto the device', () => {
+  // Still the default: a workspace device may belong to another member, so no
+  // token travels unless the caller explicitly minted one for a personal device.
+  it('ships no caller JWT unless the caller passes one', () => {
     expect(buildDeviceLhEnv({ workspaceId: 'ws-1' })).not.toHaveProperty('LOBEHUB_JWT');
+    expect(buildDeviceLhEnv({ operationId: 'op-1' })).not.toHaveProperty('LOBEHUB_JWT');
+  });
+
+  // Regression: on a personal device the CLI refuses the device's stored login
+  // and API key inside a run, so every `lh` call there failed with "the run
+  // passed no LobeHub sign-in". The run's own token is the only credential it
+  // accepts.
+  it('carries the run sign-in for a personal device', () => {
+    expect(buildDeviceLhEnv({ jwt: 'jwt-1', operationId: 'op-1' })).toEqual({
+      LOBEHUB_JWT: 'jwt-1',
+      LOBEHUB_OPERATION_ID: 'op-1',
+    });
+    expect(buildDeviceLhEnv({ jwt: 'jwt-1' })).toEqual({ LOBEHUB_JWT: 'jwt-1' });
   });
 
   it('returns undefined when there is neither a workspace nor a run id', () => {
