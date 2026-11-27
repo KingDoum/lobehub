@@ -81,28 +81,65 @@ export const isDirectLhInvocation = (command: string): boolean =>
  * non-secret ids that only the LobeHub CLI reads, so setting them on a command
  * that never calls `lh` costs nothing.
  *
- * `LOBEHUB_JWT` is deliberately NOT sent: on a personal device the stored
- * credentials already are the caller's, so it buys nothing, while a workspace
- * device belongs to another member and shipping the caller's token onto their
- * machine would be a real credential leak. Auth stays with the device; only the
- * scope and the run id travel. A device owner who is not a member of that
- * workspace now gets an explicit error rather than a silent personal-scope
- * write.
+ * `LOBEHUB_JWT` is sent only when the caller passes `jwt`, which it may do for
+ * a PERSONAL device alone. The original rationale still holds for a workspace
+ * device — it belongs to another member, so shipping the caller's token onto
+ * their machine would be a real credential leak — and a device owner who is not
+ * a member of that workspace gets an explicit error rather than a silent
+ * personal-scope write.
+ *
+ * A personal device needs the token, because the two sides otherwise deadlock:
+ * the CLI ignores the device's stored login and API key for any command inside
+ * a run (`isInsideAgentRun` = `LOBEHUB_TOPIC_ID || LOBEHUB_OPERATION_ID`) and
+ * accepts only the run's own sign-in, while a run id is exactly what this env
+ * carries. Without it every `lh` call on a `lh connect`-ed machine fails with
+ * "the run passed no LobeHub sign-in". The token is the caller's own, minted
+ * per call by {@link mintDeviceRunJwt} for the run's user, and it reaches only
+ * that user's own machine.
  */
 export const buildDeviceLhEnv = ({
+  jwt,
   operationId,
   workspaceId,
 }: {
+  jwt?: string;
   operationId?: string;
   workspaceId?: string;
 }): Record<string, string> | undefined => {
   const env: Record<string, string> = {
     ...(workspaceId && { LOBEHUB_WORKSPACE_ID: workspaceId }),
     ...(operationId && { LOBEHUB_OPERATION_ID: operationId }),
+    ...(jwt && { LOBEHUB_JWT: jwt }),
   };
 
   return Object.keys(env).length > 0 ? env : undefined;
 };
+
+/**
+ * How long a device run's `lh` sign-in stays useful.
+ *
+ * Longer than the sandbox's 5m default because a device command can outlive it:
+ * a build or install that runs past the token's life and then calls `lh` would
+ * fail with a bare 401 after minutes of work. The token still dies with the
+ * machine's process environment, and it is only ever handed to the run's own
+ * personal device — never to a workspace device owned by another member.
+ */
+const DEVICE_RUN_JWT_TTL = '30m';
+
+/**
+ * Mint the run's sign-in for a device shell, or `undefined` when there is no
+ * user to mint it for.
+ *
+ * Use when:
+ * - A device `runCommand`/`execScript` is about to be dispatched to the caller's
+ *   own machine (personal gateway scope)
+ *
+ * Expects:
+ * - The caller has decided the device is the run user's own; a workspace device
+ *   must pass nothing (see {@link buildDeviceLhEnv})
+ */
+export const mintDeviceRunJwt = async (userId?: string): Promise<string | undefined> =>
+  userId ? signUserJWT(userId, DEVICE_RUN_JWT_TTL) : undefined;
 
 /** Shell variable holding the per-command directory the `lh` wrapper is written to. */
 const LH_SHIM_DIR_VAR = '__lobehub_lh_bin';
