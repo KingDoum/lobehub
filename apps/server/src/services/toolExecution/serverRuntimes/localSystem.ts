@@ -176,6 +176,7 @@ export const localSystemRuntime: ServerRuntimeRegistration = {
               ? undefined
               : await mintDeviceRunJwt(context.userId),
             operationId: context.operationId,
+            topicId: context.topicId,
             workspaceId: await getContentWorkspaceId(),
           });
           if (lhEnv) finalArgs = { ...finalArgs, env: { ...lhEnv, ...finalArgs.env } };
