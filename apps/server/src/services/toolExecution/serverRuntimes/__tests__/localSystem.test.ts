@@ -590,6 +590,19 @@ describe('localSystemRuntime', () => {
       });
     });
 
+    // Regression: the conversation id never reached the shell, so the CLI knew
+    // it was inside a run but not which one, and `lh topic view` with no
+    // argument died on "missing required argument 'id'".
+    it('passes the conversation id, so topic-scoped lh commands work bare', async () => {
+      const proxy = buildProxy({ operationId: 'op-1', topicId: 'tpc-1' });
+      await proxy[LocalSystemApiName.runCommand]({ command: 'lh topic view' });
+
+      expect(parseArgs().env).toEqual({
+        LOBEHUB_OPERATION_ID: 'op-1',
+        LOBEHUB_TOPIC_ID: 'tpc-1',
+      });
+    });
+
     it('lets a model-supplied env win', async () => {
       const proxy = buildProxy({ workspaceId: 'ws-42' });
       await proxy[LocalSystemApiName.runCommand]({

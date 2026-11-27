@@ -100,15 +100,23 @@ export const isDirectLhInvocation = (command: string): boolean =>
 export const buildDeviceLhEnv = ({
   jwt,
   operationId,
+  topicId,
   workspaceId,
 }: {
   jwt?: string;
   operationId?: string;
+  topicId?: string;
   workspaceId?: string;
 }): Record<string, string> | undefined => {
   const env: Record<string, string> = {
     ...(workspaceId && { LOBEHUB_WORKSPACE_ID: workspaceId }),
     ...(operationId && { LOBEHUB_OPERATION_ID: operationId }),
+    // The conversation the run belongs to. Commands that default to "this
+    // topic" (`lh topic view|send`, `lh task …`) read it, and without it the
+    // shell is only half in the run: `isInsideAgentRun` still trips on the
+    // operation id, so the CLI refuses the device login yet has no topic to
+    // act on — the model then has to discover an id the server already knows.
+    ...(topicId && { LOBEHUB_TOPIC_ID: topicId }),
     ...(jwt && { LOBEHUB_JWT: jwt }),
   };
 

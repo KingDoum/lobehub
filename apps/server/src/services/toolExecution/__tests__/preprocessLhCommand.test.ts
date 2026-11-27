@@ -467,6 +467,17 @@ describe('buildDeviceLhEnv', () => {
     });
   });
 
+  // Regression: the shell knew the operation but not the conversation, so
+  // `lh topic view` with no argument died on "missing required argument 'id'"
+  // even though the server had the id in hand.
+  it('passes the conversation id, so topic-scoped `lh` commands work bare', () => {
+    expect(buildDeviceLhEnv({ topicId: 'tpc-1' })).toEqual({ LOBEHUB_TOPIC_ID: 'tpc-1' });
+    expect(buildDeviceLhEnv({ operationId: 'op-1', topicId: 'tpc-1' })).toEqual({
+      LOBEHUB_OPERATION_ID: 'op-1',
+      LOBEHUB_TOPIC_ID: 'tpc-1',
+    });
+  });
+
   // Regression: this used to be gated on `isLhCommand(command)`, so an `lh`
   // the command reached indirectly got no scope and silently fell back to the
   // device credentials' personal tenancy. The device merges env into the
