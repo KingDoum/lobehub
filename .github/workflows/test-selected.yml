@@ -1,0 +1,34 @@
+name: Test Selected Files
+
+# 手动触发的定点测试：只跑指定测试文件，不做 shard 全量。
+# 用途：fork 自有补丁（设备 run 环境注入等）在 release/* 分支上验证，
+# 而 test.yml 只监听 main/canary/PR，覆盖不到这些分支。
+on:
+  workflow_dispatch:
+    inputs:
+      paths:
+        description: '空格分隔的测试文件路径（相对仓库根）'
+        required: false
+        default: 'apps/server/src/services/toolExecution/__tests__/preprocessLhCommand.test.ts apps/server/src/services/toolExecution/serverRuntimes/__tests__/localSystem.test.ts apps/server/src/services/toolExecution/serverRuntimes/__tests__/skills.test.ts'
+      project:
+        description: 'vitest project（server / app）'
+        required: false
+        default: 'server'
+
+jobs:
+  test:
+    name: Run selected tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup environment
+        uses: ./.github/actions/setup-env
+
+      - name: Install deps
+        run: pnpm install
+
+      - name: Run selected tests
+        run: bunx vitest run --reporter=default --project "${{ inputs.project }}" ${{ inputs.paths }}
