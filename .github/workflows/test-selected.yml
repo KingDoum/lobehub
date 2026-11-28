@@ -1,19 +1,18 @@
 name: Test Selected Files
 
-# 手动触发的定点测试：只跑指定测试文件，不做 shard 全量。
-# 用途：fork 自有补丁（设备 run 环境注入等）在 release/* 分支上验证，
-# 而 test.yml 只监听 main/canary/PR，覆盖不到这些分支。
+# 定点测试：只跑指定测试文件，不做 shard 全量。
+# 用途：fork 自有补丁（设备 run 环境注入等）在 release/* 分支上验证；
+# test.yml 只监听 main/canary/PR，覆盖不到 release 分支。
+#
+# 触发方式：本 fork 的 workflow_dispatch 被平台限制（422 Actions disabled），
+# 因此改用「改标记文件即触发」：push 任何对 .ci/test-selected 的改动即可。
 on:
+  push:
+    branches:
+      - 'release/**'
+    paths:
+      - '.ci/test-selected'
   workflow_dispatch:
-    inputs:
-      paths:
-        description: '空格分隔的测试文件路径（相对仓库根）'
-        required: false
-        default: 'apps/server/src/services/toolExecution/__tests__/preprocessLhCommand.test.ts apps/server/src/services/toolExecution/serverRuntimes/__tests__/localSystem.test.ts apps/server/src/services/toolExecution/serverRuntimes/__tests__/skills.test.ts'
-      project:
-        description: 'vitest project（server / app）'
-        required: false
-        default: 'server'
 
 jobs:
   test:
@@ -30,5 +29,10 @@ jobs:
       - name: Install deps
         run: pnpm install
 
+      - name: Read target list
+        id: targets
+        run: |
+          echo "paths=$(grep -v '^#' .ci/test-selected | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
+
       - name: Run selected tests
-        run: bunx vitest run --reporter=default --project "${{ inputs.project }}" ${{ inputs.paths }}
+        run: bunx vitest run --reporter=default --project server ${{ steps.targets.outputs.paths }}
