@@ -55,6 +55,14 @@ const lastCompletedAtByTask = new Map<string, number>();
 const isScheduledTaskNotifyEnabled = (): boolean =>
   process.env.GOTIFY_NOTIFY_SCHEDULED_TASK !== '0';
 
+/**
+ * Kill switch for the *completion* push only: silenced with
+ * `GOTIFY_NOTIFY_SCHEDULED_TASK_OK=0`. Failures keep using the master switch
+ * above, so muting daily success noise never hides a failed tick.
+ */
+const isScheduledTaskCompletedNotifyEnabled = (): boolean =>
+  isScheduledTaskNotifyEnabled() && process.env.GOTIFY_NOTIFY_SCHEDULED_TASK_OK !== '0';
+
 /** Reads a non-negative numeric env var, falling back when unset or invalid. */
 const readNonNegativeNumber = (raw: string | undefined, fallback: number): number => {
   if (raw === undefined || raw === '') return fallback;
@@ -111,7 +119,7 @@ const buildTaskUrl = (
 export async function notifyScheduledTaskCompleted(
   params: NotifyScheduledTaskCompletedParams,
 ): Promise<void> {
-  if (!isScheduledTaskNotifyEnabled()) return;
+  if (!isScheduledTaskCompletedNotifyEnabled()) return;
 
   if (isThrottledByTask(params.taskId)) return;
 
