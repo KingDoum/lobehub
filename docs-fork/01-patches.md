@@ -22,6 +22,7 @@
 | P-11 | mirror persist（成员事件写入 supervisor stream） | 2 | 已部署 |
 | P-12 | 自定义构建 CI（GHA → GHCR） | 1 | 已部署 |
 | P-13 | MCP 连接器描述透传 | 2 | 已部署 / 已验证 |
+| P-14 | 定时任务成功推送独立开关（`GOTIFY_NOTIFY_SCHEDULED_TASK_OK`） | 1 | 已部署 |
 
 ---
 
@@ -202,6 +203,23 @@
 **验证**：已通过（2026-11-23）。部署 `release-v2.3.4-mcpdesc` 后，新话题内 agent 原样输出 `<tool identifier="movie-mcp" name="电影信息查询工具集，覆盖影片检索、详情、评分与上映信息">`，与库内写入一致；未写描述的连接器仍回退 `"N tools"` 文案。详见 `05-mcp-connector.md` §7。
 
 **rebase 风险**：低（新增可选字段 + 一处回退）。
+
+---
+
+## P-14 定时任务成功推送独立开关
+
+- **commit**：`7927798013`
+- **文件**：`packages/business-server/src/task/notifyScheduledTaskResult.ts`
+
+**动机**：P-09 里定时任务的完成推送与失败推送共用 `GOTIFY_NOTIFY_SCHEDULED_TASK` 一个总开关，想静音每天固定的 `📅 定时任务完成：…` 就只能连失败告警一起关掉。失败告警极稀有（历史累计仅 3 条）且价值高，不能陪绑。
+
+**改动**：新增 `isScheduledTaskCompletedNotifyEnabled()`，成功分支读 `GOTIFY_NOTIFY_SCHEDULED_TASK_OK`（默认开，`=0` 静音）；失败分支继续读总开关。
+
+**验证**：镜像内 `grep -r GOTIFY_NOTIFY_SCHEDULED_TASK_OK` 命中；部署后下一个 schedule tick 不再产生 `📅` 推送，失败路径不变。
+
+**rebase 风险**：低（P-09 文件内新增一个函数 + 替换一处调用）。
+
+**环境变量**：`GOTIFY_NOTIFY_SCHEDULED_TASK_OK=0`（部署侧 `.env`）。**回滚 = 删该行并重启容器，不必回退镜像。**
 
 ---
 
