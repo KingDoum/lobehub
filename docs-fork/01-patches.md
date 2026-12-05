@@ -242,7 +242,7 @@
 
 **验证**：import 解析 480 文件 0 断裂；19 个槽位导出符号与全部调用点一致；DB schema 与 `@lobechat/types` 频道类型上游保留，无需迁移。
 
-**部署必做**：`FEATURE_FLAGS={"channel":true}`（`channel` 标志默认 false，不加界面不显示）。支持白名单 `{"channel":["<userId>"]}`。
+**部署必做**：`FEATURE_FLAGS=+channel`。注意 `parseFeatureFlag` 只认 `+key` / `-key` 逗号分隔的命令行式写法，**不是 JSON**；写成 `{"channel":true}` 会被静默忽略（实测踩过）。白名单/多开关：`FEATURE_FLAGS=+channel,+some_flag`。
 
 **rebase 风险**：高。上游持续把开源功能搬云，`v2.3.6..v2.3.7` 之间还有 54 个 channel 提交被一并删除，每次 rebase 需重放本补丁（配方见知识库《LobeHub Fork 升级历史记录》§14.2）。
 
