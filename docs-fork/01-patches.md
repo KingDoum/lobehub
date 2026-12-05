@@ -306,7 +306,7 @@
   parameters:{...u.nanoBanana2Parameters,resolution:{default:"1K",enum:["1K",...
 ```
 
-**状态**：已部署，产物已确认；UI 侧（图片页下拉出现 + 实际出图）留待 admin 刷新页面确认。
+**状态**：已部署并生效。admin 于 2026-12-05 刷新「即刻创作 → 图片」下拉后目视确认「Nano Banana 2.1」已出现（与 Nano Banana 2 / GPT Image 2 并列）。端到端出图未单独验证；链路依据见上一条（`createImage.ts:389` 剥离 `:image` + 已有单测）。
 
 **附注**：切换后容器日志出现 `No procedure found on path "subscription.getAccountCreatedAt"` / `config.getSupportAgentStatus`，源码全库 grep 无这两个 procedure，判断是浏览器缓存的旧前端 chunk 请求幽灵接口，刷新页面即可，与本补丁无关。
 
