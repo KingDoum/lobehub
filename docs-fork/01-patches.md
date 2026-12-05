@@ -246,6 +246,22 @@
 
 **rebase 风险**：高。上游持续把开源功能搬云，`v2.3.6..v2.3.7` 之间还有 54 个 channel 提交被一并删除，每次 rebase 需重放本补丁（配方见知识库《LobeHub Fork 升级历史记录》§14.2）。
 
+### 运行时补救（编译通过 ≠ 能用）
+
+首次部署后频道消息「回复失败」，连查四个坑，全部是编译期无感、运行期才炸：
+
+| # | 症状 | 根因 | 修复 |
+|---|---|---|---|
+| 1 | `build:docker` 报 module not found | 根 `package.json` 的 `@lobechat/builtin-tool-channel` 依赖也随源文件一起被删 | 补回 workspace 依赖 |
+| 2 | 构建报 `Export xxx was not found in module` | 聚合文件导出行未恢复（`prompts/src/chains/index.ts`、`serverRuntimes/index.ts`、`builtin-tools/src/index.ts`） | 逐条补回 export/注册项 |
+| 3 | `[channel:dispatch] TypeError: Cannot read properties of undefined (reading 'length')` | `types.ts` 与 `manifest.ts` 取自不同快照，`ChannelApiName` 缺 `addReaction`/`postMessage`/`removeReaction` → `api.name` 为 undefined | 补齐常量表，校验「引用集 ⊆ 定义集」 |
+| 4 | `400 matched user group has no available model instance`，消息 `routing_status=unassigned` | `business/const/src/llm.ts` 的 `DEFAULT_CHANNEL_ROUTING_MODEL/PROVIDER` 指向云版 `typesafe`/`jev-1.14.0`；`DEFAULT_MINI_MODEL` 指向 `deepseek-v4-flash` | 两处改本部署可服务的 `newapi/deepseek-flash` |
+
+**下次恢复同类整包，固定加做三项检查**：
+1. `grep -c <pkg> package.json` 与包目录存在性一致
+2. `git diff v2.3.6 HEAD | grep "^-" | grep -i <feature> | grep -E "export \|import "` 逐条确认
+3. 所有 `XxxApiName` / `XxxIdentifier` 常量表做引用⊆定义校验；`packages/business/const/src/llm.ts` 里相关默认模型逐个核对可用性
+
 ---
 
 ## 维护约定
