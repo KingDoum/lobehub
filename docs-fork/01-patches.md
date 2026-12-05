@@ -264,6 +264,36 @@
 
 ---
 
+## P-16 AIHubMix 补 Nano Banana 2.1 图片模型卡
+
+- **commit**：`68c543c7eb`
+- **文件**：`packages/model-bank/src/aiModels/aihubmix/image.ts`（+30 / −1）
+- **上游状态**：未吸收。上游 canary（2026-12-05 抓取）的 `aihubmix/image.ts` 只有 Lite / GPT Image 2 两张卡，`IMAGE_GENERATION_MODEL_WHITELIST` 也不含 `gemini-nano-banana-2.1`。
+
+**动机**：AIHubMix 官方接口 `GET /api/v1/models` 已上架 `gemini-nano-banana-2.1`（`types: "image_generation,llm"`），但 LobeHub 侧把它判成 chat 模型，「即刻创作 → 图片」的模型下拉里只有 3 个（Nano Banana 2 Lite / GPT Image 2 / Nano Banana 2），2.1 选不到。
+
+**根因**（三层，缺一不可）：
+
+1. `providers/aihubmix/index.ts` 的 `TYPE_MAP[m.types]` 只做单值精确匹配，`"image_generation,llm"` 整串查不到 → type 回落成 chat；
+2. 图片模型只有两个入口——provider 静态卡（`aihubmixImageModels`）与 `IMAGE_GENERATION_MODEL_WHITELIST` 自动生成 `:image` 变体——2.1 两条都不占；
+3. `ai_models` 表里该模型 `enabled=false`（远程新模型无内置卡时默认不启用），所以连聊天里默认也看不到。
+
+**改动**：在 `aihubmix/image.ts` 追加 `gemini-nano-banana-2.1:image` 卡（置首）：`type: 'image'`、`enabled: true`、参数复用 `nanoBanana2Parameters` 并把 `resolution` 收窄为 `1K/2K/4K`（2.1 无 512）、定价按 AIHubMix 接口实值（input $1.5 / output $7.5 per M）+ Google 官方单图 $0.0336。
+
+**为什么不用方案 B（把 id 加进 `IMAGE_GENERATION_MODEL_WHITELIST`）**：白名单是全局的，会让**所有** provider 的 `gemini-nano-banana-2.1` 都多出一个 `:image` 变体，外溢到 openai 兼容 / newapi / openrouter；静态卡只影响 AIHubMix。另外**不要只改 `TYPE_MAP` 支持逗号多值**：那会让 2.1 直接判成 image，而 `processModelCard` 对「image 但无 parameters 且 knownModel 无 parameters」的模型返回 `undefined`，模型会从列表里彻底消失（连 chat 都不能用）。
+
+**验证**：
+
+- 类型层面：`packages/model-bank && ./node_modules/.bin/tsc -p tsconfig.json --noEmit` 除环境缺 `vitest/globals` 类型库外无报错（该错误与本次改动无关，仓库侧未完整安装依赖）。
+- 出图链路：`providers/google/createImage.ts:389` 对 `:image` 后缀做剥离；`createImage.test.ts:408` 已有 `gemini-nano-banana-2.1:image` 用例，AIHubMix 经 RouterRuntime 路由到 google 协议后走同一链路。
+- 部署后需实测：图片创作下拉出现「Nano Banana 2.1」→ 生成一张图成功 → 服务端日志 model id 为 `gemini-nano-banana-2.1:image` 且上游无 404。
+
+**rebase 风险**：低（单文件追加）。上游将来如果自带同名卡会被 git 判冲突，取舍是「保留上游卡、删本补丁」，届时删掉本段并在状态上标「已被上游吸收」。
+
+**状态**：待部署验证。
+
+---
+
 ## 维护约定
 
 1. 新增补丁 → 先在本文件登记编号、动机、验证方法，再动代码。
