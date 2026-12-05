@@ -31,6 +31,7 @@ import { briefRuntime } from './brief';
 import { browserRuntime } from './browser';
 import { calculatorRuntime } from './calculator';
 import { canvasRuntime } from './canvas';
+import { channelRuntime } from './channel';
 import { cloudSandboxRuntime } from './cloudSandbox';
 import { credsRuntime } from './creds';
 import { dashboardRuntime } from './dashboard';
@@ -109,6 +110,7 @@ registerRuntimes([
   artboardRuntime,
   projectRuntime,
   canvasRuntime,
+  channelRuntime,
   dashboardRuntime,
   groupAgentBuilderRuntime,
   groupManagementRuntime,

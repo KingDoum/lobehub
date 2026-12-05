@@ -223,6 +223,31 @@
 
 ---
 
+## P-15 恢复开源版「频道（Channel）」
+
+- **commit**：`370ff2d9a7`
+- **文件**：483 个（恢复 463 个被删文件 + 填充 19 个 business slot + 1 个类型补齐）
+- **上游删除**：`313dad1432`（#24256，426 文件 / −40889 行）、`e415f32329`（#24320，153 文件 / −30210 行）
+
+**动机**：v2.3.7 起上游把协作频道整块搬到 Cloud，开源版只剩空槽位。自部署需要用频道的列表 / 消息 / 话题 / 分享访客能力，且 DB 里已有真实数据（3 频道 / 148 消息 / 10 成员 / 4 线程）。
+
+**改动**：
+
+1. 按"删除前最后版本"恢复被删源码：前端 `src/features/Channels`、`src/store/channel`、`src/services/channel.ts`、路由页、`packages/builtin-tool-channel`、`packages/database/src/repositories/channel`、`apps/server/src/services/channel` 等
+2. 填槽（不是改调用点）：
+   - 前端 `src/business/client/channel/`：`capability=true`、`ChannelList`、`useChannelList`、`routes`、`storeHooks`、`actions`、`shareVisitors`
+   - 服务端 `packages/business-server/src/channel/`：11 个 hook 改为 re-export `@/server/services/channel/*`；`deliveryChannels` / `onAgentRenamed` 取 `e415f32329^` 版本
+   - `lambda-routers/channel.ts` → `export { channelRouter } from '@/server/routers/lambda/channel'`
+3. 上游改写过的 46 个调用点**一行未改**（它们已经走槽位）
+
+**验证**：import 解析 480 文件 0 断裂；19 个槽位导出符号与全部调用点一致；DB schema 与 `@lobechat/types` 频道类型上游保留，无需迁移。
+
+**部署必做**：`FEATURE_FLAGS={"channel":true}`（`channel` 标志默认 false，不加界面不显示）。支持白名单 `{"channel":["<userId>"]}`。
+
+**rebase 风险**：高。上游持续把开源功能搬云，`v2.3.6..v2.3.7` 之间还有 54 个 channel 提交被一并删除，每次 rebase 需重放本补丁（配方见知识库《LobeHub Fork 升级历史记录》§14.2）。
+
+---
+
 ## 维护约定
 
 1. 新增补丁 → 先在本文件登记编号、动机、验证方法，再动代码。
