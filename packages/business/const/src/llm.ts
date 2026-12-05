@@ -1,12 +1,16 @@
 /** Decision model selecting the Agents that reply in a channel. */
-export const DEFAULT_CHANNEL_ROUTING_MODEL = 'jev-1.14.0';
-export const DEFAULT_CHANNEL_ROUTING_PROVIDER = 'typesafe';
+// fork: 上游默认是云版专用决策模型 typesafe/jev-1.14.0，自部署没有该 provider，
+// 会回落到默认网关并报 400 "matched user group has no available model instance"。
+// 这里指向本部署实际可用的 chat 模型（newapi/deepseek-flash）。
+export const DEFAULT_CHANNEL_ROUTING_MODEL = 'deepseek-flash';
+export const DEFAULT_CHANNEL_ROUTING_PROVIDER = 'newapi';
 
 export const DEFAULT_EMBEDDING_PROVIDER = 'openai';
 
 export const DEFAULT_MODEL = 'deepseek-v4-flash';
 export const DEFAULT_PROVIDER = 'deepseek';
-export const DEFAULT_MINI_MODEL = 'deepseek-v4-flash';
+// fork: 频道回复开场白/错误摘要走 generateObject，同样需要本部署可用的模型
+export const DEFAULT_MINI_MODEL = 'deepseek-flash';
 export const DEFAULT_MINI_PROVIDER = 'newapi';
 
 /**
