@@ -290,7 +290,25 @@
 
 **rebase 风险**：低（单文件追加）。上游将来如果自带同名卡会被 git 判冲突，取舍是「保留上游卡、删本补丁」，届时删掉本段并在状态上标「已被上游吸收」。
 
-**状态**：待部署验证。
+**部署记录（2026-12-05）**：
+
+- 推送 `release/v2.3.7`（HEAD `6adac56d1f`，含代码 commit `68c543c7eb`）→ GHA run [47505975891](https://github.com/KingDoum/lobehub/actions/runs/47505975891) success，18 分钟（09:46:40Z → 10:04:48Z）。
+- 产物：`ghcr.io/kingdoum/lobehub:sha-6adac56`（digest `sha256:a983d180…`），label `revision=6adac56d1f0243ccd8b4e3eb7a3c46918bb03fa6` 与 HEAD 一致。
+- 本地 tag `lobe-custom:release-v2.3.7-nb21`，`lobe-chat-db/docker-compose.yml` 的 `lobe.image` 已切换，容器 `lobe-database` 启动于 2026-12-05T10:07:42Z。
+- **回退点**：`lobe-custom:release-v2.3.7-channel2`（revision `06d99ab7d4`）+ `docker-compose.yml.bak.nb21-1796464301`。
+- 迁移水位 `max(drizzle.__drizzle_migrations.id) = 235`（本次只改 model-bank 数据，无迁移）。
+
+**产物级验证**（`docker exec lobe-database grep`）：
+
+```
+/app/.next/server/chunks/packages_model-bank_src_0asp01z._.js
+  Nano Banana 2.1",enabled:!0,id:"gemini-nano-banana-2.1:image",
+  parameters:{...u.nanoBanana2Parameters,resolution:{default:"1K",enum:["1K",...
+```
+
+**状态**：已部署，产物已确认；UI 侧（图片页下拉出现 + 实际出图）留待 admin 刷新页面确认。
+
+**附注**：切换后容器日志出现 `No procedure found on path "subscription.getAccountCreatedAt"` / `config.getSupportAgentStatus`，源码全库 grep 无这两个 procedure，判断是浏览器缓存的旧前端 chunk 请求幽灵接口，刷新页面即可，与本补丁无关。
 
 ---
 
