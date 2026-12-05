@@ -4,17 +4,20 @@ import type {
   ShareVisitorTopicGroup,
 } from '@lobechat/types';
 
-/** Visitors' conversations with the caller's shared Agent. The default has none. */
+import { channelService } from '@/services/channel';
+
+/**
+ * Fork note: upstream replaced these with defaults that have no data (lobehub/lobehub#24256);
+ * this build restores the OSS client that still ships in this repository.
+ */
 export const fetchShareVisitors = async (
-  _agentId: string,
-): Promise<ShareVisitorConversation[]> => [];
+  agentId: string,
+): Promise<ShareVisitorConversation[]> => channelService.shareVisitors(agentId);
 
-/** The run topics of those conversations, grouped by visitor. The default has none. */
 export const fetchShareVisitorTopics = async (
-  _agentId: string,
-): Promise<ShareVisitorTopicGroup[]> => [];
+  agentId: string,
+): Promise<ShareVisitorTopicGroup[]> => channelService.shareVisitorTopics(agentId);
 
-/** A visitor's run topic with its transcript; `undefined` when it cannot be read. */
 export const fetchShareVisitorTopic = async (
-  _topicId: string,
-): Promise<ShareVisitorTopicDetail | undefined> => undefined;
+  topicId: string,
+): Promise<ShareVisitorTopicDetail | undefined> => channelService.shareVisitorTopic(topicId);

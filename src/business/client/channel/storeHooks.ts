@@ -1,8 +1,17 @@
-/** Re-reads the channel list after a write that may have opened a channel. The default does nothing. */
-export const refreshChannelListIfEnabled = (): void => {};
+import { useChannelStore } from '@/store/channel';
 
-/** Lets restored threads show again after the store hid them as removed. The default does nothing. */
-export const forgetThreadRemovals = (_threadIds: string[]): void => {};
+/**
+ * Fork note: upstream replaced these with no-ops (lobehub/lobehub#24256); this build restores the
+ * behaviour of the removed OSS client.
+ */
+export { refreshChannelListIfEnabled } from '@/store/channel/refreshIfEnabled';
 
-/** Drops the signed-in user's channel data. The default does nothing. */
-export const resetChannelUserData = (): void => {};
+/** Lets restored threads show again after the store hid them as removed. */
+export const forgetThreadRemovals = (threadIds: string[]): void => {
+  useChannelStore.getState().forgetThreadRemovals(threadIds);
+};
+
+/** Drops the signed-in user's channel data. */
+export const resetChannelUserData = (): void => {
+  useChannelStore.getState().reset();
+};

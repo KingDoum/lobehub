@@ -3,81 +3,43 @@ import type {
   ChannelMessageMetadata,
   InboundWebhookChannelDelivery,
   InboundWebhookChannelRoute,
-  RunChannelPostResult,
-  WebhookChannelReportResult,
 } from '@lobechat/types';
 
+import { MessageModel } from '@/database/models/message';
+import { ChannelError, ChannelRepository } from '@/database/repositories/channel';
 import type { AgentHook } from '@/server/services/agentRuntime/hooks/types';
-import { ChannelDeliveryError } from '@/server/services/inboundWebhook/reportRun';
+import { notifyChannel } from '@/server/services/channel/notify';
+import { unpostedRunSurfaces } from '@/server/services/channel/runSurfaces';
 
-export { ChannelDeliveryError } from '@/server/services/inboundWebhook/reportRun';
+/**
+ * Delivering what a run concluded into the conversation it answers.
+ *
+ * Fork note: upstream replaced the implementation with a default that has nowhere to post
+ * (lobehub/lobehub#24256 / #24320) and later added two more slots for routed webhook delivery
+ * (lobehub/lobehub#24355). This build restores the OSS implementation behind the slots and fills
+ * those two slots on top of it, so a self-hosted deployment can actually post into a Channel.
+ */
+export {
+  assertChannelDelivery,
+  CHANNEL_DELIVERY_INSTRUCTION,
+  ChannelDeliveryError,
+  channelOriginOfRun,
+  createWebhookChannelReportHook,
+  postRunAnswerToChannel,
+  reportWebhookRunToChannel,
+} from '@/server/services/inboundWebhook/channelDelivery';
+export type {
+  RunChannelPostResult,
+  WebhookChannelReportResult,
+} from '@/server/services/inboundWebhook/channelDelivery';
 
 export interface ChannelDeliveryScope {
   userId: string;
   workspaceId?: string;
 }
 
-/**
- * Told to a run whose final answer is posted to a conversation from outside it. Empty when no such
- * delivery exists.
- */
-export const CHANNEL_DELIVERY_INSTRUCTION: string = '';
-
-/**
- * Checks a delivery target as its configurer and returns it normalized. Throws
- * `ChannelDeliveryError` for a target that cannot be used; the default has no usable target.
- */
-export const assertChannelDelivery = async (
-  _db: LobeChatDatabase,
-  _scope: ChannelDeliveryScope,
-  _agentId: string,
-  _delivery: InboundWebhookChannelDelivery,
-): Promise<InboundWebhookChannelDelivery> => {
-  throw new ChannelDeliveryError('Channels are not available on this server');
-};
-
-/** Where a run is answering, when it runs for a conversation. The default knows none. */
-export const channelOriginOfRun = async (
-  _db: LobeChatDatabase,
-  _operationId: string,
-): Promise<{ channelId: string; threadId: string | null } | undefined> => undefined;
-
-/**
- * Posts what a finished run concluded to the conversation it delivers to. The default has nowhere
- * to post.
- */
-export const postRunAnswerToChannel = async (
-  _db: LobeChatDatabase,
-  _params: {
-    agentId?: string;
-    delivery: InboundWebhookChannelDelivery;
-    metadata: ChannelMessageMetadata;
-    operationId: string;
-    requestKey: string;
-    scope: ChannelDeliveryScope;
-    trigger?: string;
-  },
-): Promise<{ error?: Error; result: RunChannelPostResult; topicId?: string }> => ({
-  result: 'unavailable',
-});
-
-/**
- * Posts what a webhook-woken run concluded to the conversation the webhook delivers to. The
- * default has nowhere to post.
- */
-export const reportWebhookRunToChannel = async (
-  _db: LobeChatDatabase,
-  _params: { operationId: string; webhookId: string },
-): Promise<WebhookChannelReportResult> => 'unavailable';
-
-/** The completion hook a webhook-woken run with a delivery carries; none when nothing is posted. */
-export const createWebhookChannelReportHook = (
-  _db: LobeChatDatabase,
-  _webhookId: string,
-): AgentHook | undefined => undefined;
-
-/** Whether this server deployment has a Channel delivery implementation (false in OSS stub). */
-export const isChannelDeliveryAvailable = (): boolean => false;
+/** Whether this deployment can post a run's answer into a Channel (fork: it can). */
+export const isChannelDeliveryAvailable = (): boolean => true;
 
 export interface WebhookRouteDeliveryParams {
   agentId: string;
@@ -99,10 +61,53 @@ export interface WebhookRouteDeliveryResult {
 }
 
 /**
- * Posts one routed message (and optional A2UI cards) to a Layer 2 webhook route's Channel or
- * Thread as the webhook's Agent. The OSS default has nowhere to post.
+ * Posts one routed message (and the cards the run drew, when it drew any) into a Layer 2 webhook
+ * route's Channel or Thread, as the route's Agent. Idempotent per `requestKey`, so a retried tool
+ * call returns the message already posted instead of posting twice.
  */
 export const deliverWebhookRouteToChannel = async (
-  _db: LobeChatDatabase,
-  _params: WebhookRouteDeliveryParams,
-): Promise<WebhookRouteDeliveryResult> => ({ result: 'unavailable' });
+  db: LobeChatDatabase,
+  params: WebhookRouteDeliveryParams,
+): Promise<WebhookRouteDeliveryResult> => {
+  const content = params.content?.trim() ?? '';
+  const surfaces =
+    params.includeCards === false || !params.topicId
+      ? []
+      : await unpostedRunSurfaces(
+          new MessageModel(db, params.scope.userId, params.scope.workspaceId),
+          params.operationId,
+          params.topicId,
+        );
+
+  // Like a Channel reply, a card with no words after it is still worth posting.
+  if (!content && surfaces.length === 0) return { result: 'silent' };
+
+  const metadata: ChannelMessageMetadata = {
+    operationId: params.operationId,
+    routeId: params.route.id,
+    webhookId: params.webhookId,
+    ...(params.topicId && { topicId: params.topicId }),
+  };
+
+  try {
+    const message = await new ChannelRepository(
+      db,
+      params.scope.userId,
+      params.scope.workspaceId,
+    ).postAgentMessage(params.route.channelId, {
+      agentId: params.agentId,
+      content,
+      metadata,
+      requestKey: params.requestKey,
+      ...(surfaces.length > 0 && { surfaces }),
+      threadId: params.route.threadId ?? null,
+    });
+    await notifyChannel(db, params.route.channelId);
+    return { messageId: message.id, result: 'posted' };
+  } catch (error) {
+    if (!(error instanceof ChannelError)) throw error;
+    return { error, result: 'unavailable' };
+  }
+};
+
+export type { AgentHook };
