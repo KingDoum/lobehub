@@ -23,6 +23,7 @@
 | P-12 | 自定义构建 CI（GHA → GHCR） | 1 | 已部署 |
 | P-13 | MCP 连接器描述透传 | 2 | 已部署 / 已验证 |
 | P-14 | 定时任务成功推送独立开关（`GOTIFY_NOTIFY_SCHEDULED_TASK_OK`） | 1 | 已部署 |
+| P-17 | 搜索 provider 网络级失败重试（含回归测试） | 2 | 待部署 |
 
 ---
 
@@ -317,3 +318,26 @@
 1. 新增补丁 → 先在本文件登记编号、动机、验证方法，再动代码。
 2. 升级 rebase → 逐条预检 `git diff v旧..v新 -- <文件>`，结果记进 `02-build-release.md`。
 3. 补丁被上游吸收 → 状态改「已被上游吸收」，**不要删行**（保留历史，避免下次重复实现）。
+
+---
+
+## P-17 搜索 provider 网络级失败重试
+
+- **commit**：（本次提交）
+- **文件**：`apps/server/src/services/search/index.ts`、`apps/server/src/services/search/index.test.ts`
+
+**动机**：自部署环境容器出网经 mihomo 代理（`HTTP(S)_PROXY` + `NODE_USE_ENV_PROXY=1`），代理出口节点短时故障时 TLS 握手立即被 RST，`fetch` 抛 `ECONNRESET ... before secure TLS connection was established`。上游 `queryWithImpl` **零重试**，一次握手失败就返回 `Web search failed because all configured providers returned errors`，前端只能看到一个笼统失败。实测 2026-12-06 20:04:57 CST 一次失败 `costTime=0`，同窗口 `aihubmix.com` 也 ECONNRESET；事后容器内 30/30 请求 200，属瞬时可恢复故障。近 7 天 38 次搜索调用失败 5 次（13%）。
+
+**做法**：
+
+- `SEARCH_IMPL_MAX_ATTEMPTS = 3`（原始 + 2 次重试），退避 `400ms / 800ms`。
+- 只对**网络级**错误重试：错误码（`ECONNRESET` / `ETIMEDOUT` / `EAI_AGAIN` / `EPIPE` / `UND_ERR_*` 等）沿 `error.cause` 链最多查 5 层，另匹配 `fetch failed` / `socket hang up` / `Client network socket disconnected` 等文本，以及 HTTP `429` / `5xx`。
+- 业务错误（401/403 等）**不重试**，避免浪费额度；`console.error` 仍只打 `provider`，不泄露上游响应体（沿用原测试约束）。
+
+**验证**：
+
+- 单测新增 3 例：`ECONNRESET` 一次后成功（调用 2 次）、`401` 不重试（调用 1 次）、重试预算耗尽返回最后错误（调用 3 次）。
+- 线上验证：部署后用 `DEBUG=lobe-oom:web-browsing:search-service` 观察 `query retry` 日志；正常网络下不应出现，抖动时出现且随后成功。
+
+**rebase 风险**：低（搜索服务文件独立，上游改动集中在 impls 目录）。
+
