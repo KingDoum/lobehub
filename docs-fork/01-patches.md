@@ -401,4 +401,5 @@ docker exec lobe-database sh -c 'echo $CRAWLER_IMPLS'  → browserless,tavily,na
   - 生产镜像 `lobe-custom:release-v2.3.7-roundtable-f46d1d6`，label `org.opencontainers.image.revision=f46d1d6dd1a60e2b7192a8cd0b01ca1bc28d6cb4`。
   - Docker 从旧提交 `b9c6181c0b` 切换后，未认证调用 `channel.startRoundtable` 返回 `401 UNAUTHORIZED`，不再返回 `No procedure found`。
   - 迁移水位保持 `235`；备份为 `backups/lobe_pre_roundtable.20261207_160430.dump`。回退镜像保留 `lobe-custom:release-v2.3.7-p17`。
+  - 证据优先版本：GHA run `47785394194`，commit `59161c92fe9b80926efcb62f371acbd277dddd20`，镜像 `lobe-custom:release-v2.3.7-evidence-59161c9` 已部署；备份 `backups/lobe_pre_evidence.20261207_171600.dump`。
 - **rebase 风险**：中。核心落在恢复后的 Channel 模块和 `ChannelCoordinator`，升级时需重跑上述测试。

@@ -284,6 +284,14 @@ No procedure found on path "channel.startRoundtable"
 
 真实 UI 讨论和主持人 synthesis 仍需用当前可正常回复的两个 Agent 重新发起一次圆桌验证。
 
+证据优先版本随后在同一 GHA 流程构建并部署：
+
+- run `47785394194`，commit `59161c92fe9b80926efcb62f371acbd277dddd20`。
+- 镜像 `lobe-custom:release-v2.3.7-evidence-59161c9`。
+- 部署前备份 `backups/lobe_pre_evidence.20261207_171600.dump`。
+- 验证：revision 对齐、迁移水位 `235`、`database migration pass`、`Gateway: Started successfully`、`RestartCount=0`。
+- 圆桌首轮现在要求 live evidence、`Evidence checked`、`LIVE EVIDENCE UNAVAILABLE` 降级标记，并注入 `lobe-local-system`；普通 Channel 不受影响。
+
 ## 12. 已知限制和后续开发顺序
 
 ### P0：补验主持人结论
