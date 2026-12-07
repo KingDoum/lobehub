@@ -317,6 +317,7 @@ const Timeline = ({
               <ArchivedNotice channel={detail.channel} threadId={threadId} />
             ) : (
               <Composer
+                allowRoundtable={!threadId && joined}
                 channel={detail.channel}
                 draftKey={channelDraftKey(channelId, threadId)}
                 key={channelDraftKey(channelId, threadId)}
@@ -337,6 +338,7 @@ const Timeline = ({
                       })
                 }
                 onCancelReply={() => reply.clear()}
+                onRoundtableStarted={(nextThreadId) => onOpenThread?.(nextThreadId)}
                 onQueue={(message) => {
                   // A reply picked while outsiders were being invited stays for the next message.
                   if (reply.snapshot().target?.id === message.replyToId) reply.clear();

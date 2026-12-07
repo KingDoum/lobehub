@@ -37,6 +37,7 @@ import { userProfileSelectors } from '@/store/user/selectors';
 import { ComposerActions } from './ComposerActions';
 import { ComposerAttachments } from './ComposerAttachments';
 import { MemberAvatar } from './MemberAvatar';
+import { createStartRoundtableModal } from './Roundtable';
 import { isCurrentUserMember, memberName } from './memberName';
 import { getMentionGroups, mentionDescription } from './mentionGroups';
 import type { ChannelMentionInvite } from './mentions';
@@ -95,11 +96,13 @@ const inputShell = { borderRadius: 12 };
 
 export function Composer({
   activity,
+  allowRoundtable = false,
   channel,
   draftKey,
   maxWidth,
   members,
   onQueue,
+  onRoundtableStarted,
   onSend,
   placeholder,
   replyTarget,
@@ -108,6 +111,8 @@ export function Composer({
 }: {
   /** Who is replying right now; shown on the line above the input. Omit to drop that line. */
   activity?: ReactNode;
+  /** Roundtable starts a new Thread, so only the joined main timeline offers it. */
+  allowRoundtable?: boolean;
   /** Lets an @mention invite people and Agents from outside the Channel. */
   channel?: ChannelListItem;
   /** Where unsent input is kept; see {@link useComposerDraft}. */
@@ -120,6 +125,7 @@ export function Composer({
   /** Markdown filling an empty composer when no draft is saved; see {@link useComposerDraft}. */
   starter?: string;
   onCancelReply?: () => void;
+  onRoundtableStarted?: (threadId: string) => void;
 } & ComposerDelivery) {
   const { t } = useTranslation('channel');
   const workspaceId = useActiveWorkspaceId();
@@ -161,6 +167,11 @@ export function Composer({
   const knowledgeBase = useServerConfigStore((s) => featureFlagsSelectors(s).enableKnowledgeBase);
   const enableUpload = knowledgeBase;
   const canUpload = allowed && enableUpload;
+  const canStartRoundtable =
+    allowRoundtable &&
+    !!channel &&
+    members.filter((member) => member.actorType === 'agent' && member.status === 'active').length >=
+      2;
   const upload = (files: File[]) => {
     if (!sending.current && canUpload) return attachments.upload(files);
   };
@@ -168,6 +179,13 @@ export function Composer({
   const { getContainerProps } = useLocalDragUpload({ onUploadFiles: upload });
   usePasteFile(editor, upload);
   const hasDraft = !!content.trim() || attachments.items.length > 0;
+  const clearCurrentDraft = () => {
+    const revision = draft.snapshot();
+    editor.cleanDocument();
+    draft.clear(revision);
+    attachments.clear();
+    setContent('');
+  };
   const memberIds = members.map((member) => member.id);
   // Mentioning yourself notifies nobody and picks no reply.
   const mentionable = members.filter((member) => !isCurrentUserMember(member, userId));
@@ -318,6 +336,18 @@ export function Composer({
                   : undefined
               }
               onMention={canMention ? startMention : undefined}
+              onRoundtable={
+                canStartRoundtable
+                  ? () =>
+                      createStartRoundtableModal({
+                        channelId: channel!.id,
+                        initialAgenda: content,
+                        members,
+                        onConsumed: clearCurrentDraft,
+                        onStarted: onRoundtableStarted,
+                      })
+                  : undefined
+              }
             />
             <div {...stylex.props(styles.composerEditor)}>
               <Editor

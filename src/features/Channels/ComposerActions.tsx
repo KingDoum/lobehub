@@ -1,5 +1,5 @@
 import { ActionIcon, type DropdownItem, DropdownMenu, Icon } from '@lobehub/ui';
-import { AtSign, CirclePlus, Paperclip } from 'lucide-react';
+import { AtSign, CirclePlus, Paperclip, UsersRound } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -7,6 +7,8 @@ interface ComposerActionsProps {
   disabled?: boolean;
   /** Omitted when nobody can be mentioned here. */
   onMention?: () => void;
+  /** Omitted when the Channel has fewer than two active Agents. */
+  onRoundtable?: () => void;
   /** Omitted when uploads are off for this server. */
   upload?: {
     /** The user lacks permission to upload here. */
@@ -16,7 +18,12 @@ interface ComposerActionsProps {
 }
 
 /** The composer's "+" menu: everything you can add to a message besides typing. */
-export function ComposerActions({ disabled, onMention, upload }: ComposerActionsProps) {
+export function ComposerActions({
+  disabled,
+  onMention,
+  onRoundtable,
+  upload,
+}: ComposerActionsProps) {
   const { t } = useTranslation('channel');
   const [fileInput, setFileInput] = useState<HTMLInputElement | null>(null);
 
@@ -35,6 +42,13 @@ export function ComposerActions({ disabled, onMention, upload }: ComposerActions
       key: 'mention',
       label: t('composer.mention'),
       onClick: onMention,
+    });
+  if (onRoundtable)
+    items.push({
+      icon: <Icon icon={UsersRound} />,
+      key: 'roundtable',
+      label: t('roundtable.action'),
+      onClick: onRoundtable,
     });
   if (items.length === 0) return null;
 

@@ -1,0 +1,344 @@
+# Channel 多 Agent 圆桌（P-18）
+
+> 对应补丁：`01-patches.md` -> **P-18**
+>
+> 状态：**实现完成，真实产品验收 4/5 通过，主持人综合结论待可用 provider key 后补验**
+>
+> 上游设计参考：[智能体间通信：当智能体不再和你说话](https://lobehub.com/zh/blog/agent-to-agent-messaging-2026)
+
+## 1. 结论
+
+本功能不是让频道里的所有 Agent 无条件互相回复，而是在现有 Channel 上增加一层明确、可停止、可追溯的圆桌编排：
+
+- **Channel 是房间**：成员、权限、消息历史、队列和 Agent 运行环境继续复用现有 Channel。
+- **Thread 是一次圆桌**：每个圆桌只讨论一个议题，有固定参与者、主持人、轮数和终态。
+- **主持人是一名参与者**：讨论结束后只唤醒主持人，由它输出共识、分歧、开放问题和建议。
+- **发起人是频道成员**：记录公开保存在 Thread 中，执行身份、设备和工具权限仍属于发起人。
+- **默认安静**：每一轮只通过显式 mention 唤醒参与者，不把消息广播给频道里的所有 Agent。
+- **服务端拥有编排权**：客户端只负责开始、停止和展示，不依赖某个浏览器标签页持续轮询推进。
+
+现有 Agent-to-Agent 私聊机制没有被替换。`ChannelMessagingService.askAgent()` 仍遵循“请求发起者拥有交互记录”的原则；圆桌则是有意选择多人可见的共享房间记录。
+
+## 2. 从文章吸收的设计原则
+
+| 文章中的风险                       | 本实现的处理                                                                       |
+| ---------------------------------- | ---------------------------------------------------------------------------------- |
+| 交接记录归谁不清楚                 | 每个圆桌固定为命名 Thread；`requesterMemberId`、参与者和主持人写入 Thread metadata |
+| 群发导致噪声和重复劳动             | 每轮只 mention 当前参与者；Agent 回复提示中禁止继续 mention 其他参与者             |
+| “没有回复”无法区分排队、运行和失败 | UI 分别显示 queued、working、replied、failed、stopped                              |
+| 失败任务被静默重试                 | 上一轮失败的 Agent 不进入下一轮；重试必须由现有 Channel job retry 路径显式发起     |
+| 响应方私有推理被公开               | Thread 只投影公开回复；Agent 自己的 topic、工具过程和私有推理不进入圆桌消息        |
+| 无限交接形成循环                   | 轮数、时间、成本都有上限；现有 reply-mention hops 上限继续作为第二道保护           |
+
+## 3. 用户流程
+
+1. 打开一个已加入的 Channel 主时间线。
+2. 点击 composer 左侧的 `+`。
+3. 选择 **Start roundtable / 开始圆桌**。
+4. 填写议题，选择至少两个 active Agent，并指定其中一名主持人。
+5. 设置讨论模式、最大轮数、时间上限和可选美元成本上限。
+6. 启动后会自动创建并打开一个命名 Thread。
+7. Thread 顶部显示状态、轮次、主持人、成本及任务计数。
+8. 发起人或频道管理员可以在 `discussing` / `synthesizing` 时点击 **Stop roundtable / 停止圆桌**。
+9. 到达终态后，Thread 保留完整公开记录；主持人回复带“圆桌结论”标记。
+
+入口只在 Channel 主时间线出现，不在已有 Thread 的 composer 中出现。
+
+## 4. 状态机
+
+```text
+discussing
+  |-- 全部 job settled 且还需要下一轮 --> discussing
+  |-- 达到最大轮数 ----------------> synthesizing
+  |-- 没有任何 Agent 回复 -----------> failed
+  |-- 到达截止时间 -----------------> timed_out
+  |-- 到达成本上限 -----------------> budget_exhausted
+  `-- 发起人/管理员停止 ------------> stopped
+
+synthesizing
+  |-- 主持人回复完成 ---------------> completed
+  |-- 主持人执行失败 ---------------> failed
+  `-- 发起人/管理员停止 ------------> stopped
+```
+
+终态：
+
+- `completed`
+- `failed`
+- `stopped`
+- `timed_out`
+- `budget_exhausted`
+
+`discussing` 和 `synthesizing` 是仅有的活动状态。
+
+## 5. 一轮如何推进
+
+1. `start()` 创建一条不唤醒任何人的 Thread root。
+2. 创建 Thread，并冻结参与者、主持人、模式、轮数、截止时间和成本上限。
+3. 发布第一轮请求，显式 mention 所有参与者。
+4. `ChannelCoordinator.complete()` 在每个 job 完成、静默、失败或取消后调用 `advanceAfterReply()`。
+5. `advanceAfterReply()` 只在当前轮所有 job settle 后决策：
+   - 至少两个 Agent 回复且还有轮数：创建下一轮。
+   - 达到最大轮数，或只剩一个有效参与者：创建主持人总结请求。
+   - 没有任何回复：标记 `failed`。
+   - 已过期或已超预算：进入对应终态。
+6. 后续轮只 mention 上一轮实际回复的 Agent，失败者不会被静默重发。
+7. 主持人总结完成后记录 `conclusionMessageId`，状态改为 `completed`。
+
+每轮和总结都使用确定性的 `requestKey`。重复 callback、进程恢复或客户端重试不会重复创建同一轮 job。
+
+## 6. 数据模型
+
+不新增表，不新增迁移。圆桌状态保存在：
+
+```text
+channel_threads.metadata.roundtable
+```
+
+示例：
+
+```json
+{
+  "agenda": "决定下一阶段应该优先解决什么",
+  "conclusionMessageId": null,
+  "currentRequestMessageId": "<message-id>",
+  "currentRound": 1,
+  "deadlineAt": "2026-12-07T04:15:00.000Z",
+  "hostMemberId": "<channel-member-id>",
+  "maxCostUsd": 2,
+  "maxRounds": 3,
+  "mode": "discussion",
+  "participantMemberIds": ["<member-a>", "<member-b>"],
+  "requesterMemberId": "<user-member-id>",
+  "spentCostUsd": 0,
+  "startedAt": "2026-12-07T04:00:00.000Z",
+  "status": "discussing",
+  "workspaceId": null
+}
+```
+
+圆桌请求消息使用：
+
+```text
+channel_messages.metadata.roundtable
+```
+
+第一轮示例：
+
+```json
+{
+  "maxRounds": 3,
+  "role": "round",
+  "round": 1
+}
+```
+
+总结请求示例：
+
+```json
+{
+  "role": "synthesize"
+}
+```
+
+公开 Thread 和消息投影会把上述状态转成 `ChannelRoundtableState` / `ChannelMessageMetadata['roundtable']`，客户端不直接信任任意 `metadata` JSON。
+
+## 7. 代码地图
+
+| 层               | 位置                                                           | 职责                                                      |
+| ---------------- | -------------------------------------------------------------- | --------------------------------------------------------- |
+| 类型             | `packages/types/src/channel.ts`                                | 圆桌状态、模式、请求参数和公开消息/Thread 投影类型        |
+| 服务端编排       | `apps/server/src/services/channel/ChannelRoundtableService.ts` | 创建 Thread、发轮次、推进、停止、总结、成本与截止时间判定 |
+| Coordinator 接线 | `apps/server/src/services/channel/ChannelCoordinator.ts`       | job settled 后调用圆桌推进器                              |
+| API              | `apps/server/src/routers/lambda/channel.ts`                    | `startRoundtable` / `stopRoundtable`                      |
+| 服务端只读投影   | `packages/database/src/repositories/channel/view.ts`           | 在 detail Thread/message 中暴露圆桌状态                   |
+| Thread 列表投影  | `packages/database/src/repositories/channel/history.ts`        | 在 Thread summary 中暴露圆桌状态                          |
+| 客户端 API       | `src/services/channel.ts`                                      | 调用 start/stop endpoint                                  |
+| 客户端 store     | `src/store/channel/action.ts`                                  | 写入后刷新 Channel、Thread 和列表缓存                     |
+| Composer 入口    | `src/features/Channels/Composer.tsx`                           | `+` 菜单入口及启动后打开 Thread                           |
+| 启动表单         | `src/features/Channels/Roundtable/StartRoundtableContent.tsx`  | 议题、参与者、主持人、模式和限制设置                      |
+| 状态条           | `src/features/Channels/Roundtable/Status.tsx`                  | 状态、轮次、成本、任务计数和停止按钮                      |
+| 消息标记         | `src/features/Channels/ChannelMessage.tsx`                     | 轮次标签与“圆桌结论”标签                                  |
+| 测试             | `ChannelRoundtableService.test.ts`、`Roundtable/form.test.ts`  | 编排、预算、失败参与者、权限和表单行为                    |
+
+## 8. 权限和可见性
+
+- 只有 Channel 成员可以创建圆桌。
+- 所有参与者必须是该 Channel 的 active Agent。
+- 主持人必须同时是参与者。
+- 只有圆桌发起人或 Channel owner/admin 可以停止。
+- 普通成员停止请求返回 `FORBIDDEN`，非成员返回 `NOT_FOUND`。
+- 停止时先把 Thread 状态写成 `stopped`，再取消 open jobs；迟到的 completion callback 不会复活讨论。
+- Thread 是公开共享记录，但只包含公开消息、主持人结论和圆桌状态，不包含 Agent 私有 topic 内容。
+
+## 9. 当前硬限制
+
+- 参与者：2–20 个 active Agent。
+- 轮数：1–6。
+- 时间上限：1–120 分钟。
+- 成本上限：可选、非负美元数。
+- 模式：`discussion`、`review`、`debate`。
+- 无效、重复或已离开 Channel 的参与者会被拒绝。
+- 标题和议题有服务端长度限制。
+
+## 10. 本地验证
+
+当前仓库的 `pnpm` 可能不在默认 PATH，本机可使用：
+
+```bash
+cd /vol1/1000/docker/Services/lobehub-src
+PNPM=/home/admin/.nvm/versions/node/v22.23.2/bin/pnpm
+```
+
+定向测试：
+
+```bash
+$PNPM exec vitest run --silent=passed-only \
+  apps/server/src/services/channel/ChannelRoundtableService.test.ts \
+  apps/server/src/services/channel/ChannelCoordinator.test.ts \
+  apps/server/src/services/channel/relayReceipt.db.test.ts \
+  src/features/Channels/Roundtable/form.test.ts \
+  src/features/Channels/ChannelMessage.test.tsx
+```
+
+最近一次结果：`5 files / 50 tests passed`。
+
+格式与 UI lint：
+
+```bash
+$PNPM exec prettier --check \
+  apps/server/src/services/channel/ChannelRoundtableService.ts \
+  src/features/Channels/Roundtable/Status.tsx
+
+node .agents/skills/lobe-design/scripts/lint-lobe.mjs \
+  src/features/Channels/Roundtable/Status.tsx \
+  src/features/Channels/Roundtable/StartRoundtableContent.tsx \
+  src/features/Channels/Roundtable/index.tsx
+```
+
+最近一次结果：Prettier 通过，Lobe Design lint `0 FAIL / 0 WARN`。
+
+全仓类型检查：
+
+```bash
+$PNPM run type-check
+```
+
+圆桌代码本身无类型错误；当前仍有三个既有无关错误：
+
+- `apps/server/src/routers/lambda/userMemory.ts` 两处 nullability。
+- `packages/connector-data/src/github/graphql/client.ts` 一处 `bigint` 类型不兼容。
+
+本机 `oxlint` 二进制会以 `Illegal instruction` 退出，因此不能把本轮局部 oxlint 结果作为质量门。
+
+## 11. 真实产品验收
+
+已发布验收：
+
+https://lobe.113096.xyz:4443/acceptance/803f0ec2-479c-455b-8b20-d10460dfd379
+
+结果：4 pass / 1 blocked / 0 fail。
+
+通过：
+
+- 从主 Channel composer 的 `+` 菜单进入并打开启动 modal。
+- 创建命名 Thread，冷刷新后状态仍存在。
+- 活动状态显示 queued/working/failed/stopped 计数；停止后冷刷新仍为 `stopped`。
+- 真实 `startRoundtable` 请求、首轮消息标记、Thread metadata 和任务状态可相互追溯。
+
+阻塞：
+
+- 主持人综合结论未完成产品验收。
+- 本地真实 Agent 返回 `InvalidProviderAPIKey`，没有可用的真实讨论结果和 synthesis 消息。
+- 没有使用 Agent Mock、伪造回复或伪造截图。
+
+验收中还发现并修复了停止后的计数问题：`cancelled` job 不再显示为 `failed`，而是单独计入 `stopped`。
+
+## 12. 已知限制和后续开发顺序
+
+### P0：补验主持人结论
+
+配置可用的真实 provider/model key，重跑主持人 synthesis case。需要验证：
+
+- 主机收到 `role: synthesize` 请求。
+- 主持人回复持久化为结论消息。
+- UI 显示“圆桌结论”标签。
+- Thread 状态变为 `completed`，`conclusionMessageId` 指向该回复。
+
+### P1：把时间上限做成真正的外部定时器
+
+当前截止时间在每轮 job settled 后检查。因此：
+
+- 正常有 completion callback 时会按时收口。
+- 如果所有 Agent job 同时永久停滞且没有 watchdog callback，Thread 可能停留超过 `deadlineAt`。
+
+建议接入现有 Channel delayed wake：
+
+1. 创建圆桌时调度一个基于 `maxDurationMinutes` 的 delayed `wakeChannel()`。
+2. 在 Channel advance 前增加圆桌 reconcile。
+3. 到达截止时间时写 `timed_out`，取消当前轮 open jobs。
+4. 使用 Thread ID 做幂等键，冷启动后可重新调度。
+
+### P1：成本上限要在轮内生效
+
+当前成本在 job settled 后汇总，因此单轮内部仍可能超过上限。后续应在 AgentOperation 成本变化时触发 reconcile，或把预算拆成每轮预留额度。
+
+### P1：增加共识判定和提前结束
+
+当前默认跑满 `maxRounds` 再总结，没有“已经形成共识，提前结束”的判定。建议给主持人增加结构化 round verdict：
+
+```text
+continue | consensus | blocked
+```
+
+只有主持人或独立 judge 返回明确 `consensus` 时才提前进入总结，避免普通措辞被误判。
+
+### P2：硬性禁止参与者在圆桌里继续 @mention
+
+当前通过 prompt 要求参与者不要 mention 其他人，但没有在服务端强制屏蔽。Agent 仍可能忽略指令，产生额外 job。现有 reply-mention hop 上限能阻止无限循环，但后续应在圆桌 Thread 中：
+
+- 记录 mention 用于展示；
+- 不因参与者回复中的 mention 创建新的圆桌外 job；
+- 或者直接把这类 mention 降级为纯文本。
+
+### P2：失败后的显式重试 UI
+
+服务端已经不会静默广播失败者，现有 `retryJob` 也能显式重试。当前圆桌状态条还没有“重试失败参与者 / 再开一轮”的产品入口。
+
+### P2：补充项目嵌套路由验收
+
+本轮验收使用顶层 `/channels/:channelId` 路由。项目嵌套路由在本地首次加载时曾停在 loading shell，未作为通过证据。下一轮需要在干净冷启动下补验：
+
+```text
+/project/:projectId/channels/:channelId
+/project/:projectId/channels/:channelId/threads/:threadId
+```
+
+### P3：移动端
+
+当前 Channel 仍主要使用桌面布局，移动路由会避让 Channel 页面。圆桌 UI 暂不承诺移动端完整体验。
+
+### P3：表单上限与缺口提示
+
+- UI 尚未阻止选择超过 20 个 Agent，服务端会拒绝。
+- 可用 Agent 很多时，参与者列表需要搜索或虚拟滚动。
+- 成本输入还没有模型预估和币种说明。
+
+## 13. 升级 / rebase 检查清单
+
+- 保留恢复后的 Channel client/server，不要重新落回商业版空槽。
+- 确认 `ChannelCoordinator.complete()` 的四个 settled 分支仍调用 `advanceRoundtable()`。
+- 确认 `startRoundtable` / `stopRoundtable` 仍位于 Lambda Channel router。
+- 确认 `channel_threads.metadata` 和 `channel_messages.metadata` schema 没有被收窄。
+- 运行本文件第 10 节的定向测试。
+- 冷启动 local full-stack Web，手动走一次开始、停止和冷刷新。
+- 配置可用模型后，补跑 synthesis case。
+- 检查中英文 locale key 是否保留。
+- 检查 Channel feature flag 在自部署环境是否开启。
+
+## 14. 相关文档
+
+- 补丁台账：`docs-fork/01-patches.md` -> P-18
+- Channel 服务设计：`apps/server/src/services/channel/README.md`
+- OSS 恢复背景：`docs-fork/06-oss-restore-map.md`
+- 上游文章：https://lobehub.com/zh/blog/agent-to-agent-messaging-2026

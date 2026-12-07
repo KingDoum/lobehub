@@ -14,6 +14,7 @@ import { DraftThreadConversation } from './DraftThreadConversation';
 import { MemberAvatar } from './MemberAvatar';
 import { memberName } from './memberName';
 import type { ReplyTopic } from './ReplyTopicPanel';
+import { RoundtableStatus } from './Roundtable/Status';
 import { styles } from './styles';
 import { type ChannelThreadDraft, draftThreadFollowerIds } from './threadDraft';
 import { threadTitle } from './threadTitle';
@@ -182,6 +183,16 @@ export function ThreadPanel({
             }
             {...stylex.props(styles.threadHeader)}
           />
+          {openThread?.roundtable && (
+            <RoundtableStatus
+              channelId={detail.channel.id}
+              jobs={(threadView?.jobs ?? detail.jobs).filter(
+                (job) => job.threadId === openThread.id,
+              )}
+              members={detail.members}
+              thread={openThread}
+            />
+          )}
           {typeof lastTarget === 'string' ? (
             <ChannelConversation
               channelId={detail.channel.id}

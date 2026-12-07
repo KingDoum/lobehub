@@ -55,8 +55,11 @@ const getRuntimeEnv = () => ({
   ...process.env,
   DESKTOP_APP_ID: process.env.DESKTOP_APP_ID,
   DESKTOP_BACKEND_PROXY_RETHROW_ERRORS: process.env.DESKTOP_BACKEND_PROXY_RETHROW_ERRORS,
+  DESKTOP_DISABLE_AUTO_UPDATE: process.env.DESKTOP_DISABLE_AUTO_UPDATE,
   DESKTOP_EXTERNAL_NAVIGATION_HOSTS: process.env.DESKTOP_EXTERNAL_NAVIGATION_HOSTS,
   DESKTOP_PROTOCOL_SCHEME: process.env.DESKTOP_PROTOCOL_SCHEME,
+  DESKTOP_REMOTE_SERVER_URL: process.env.DESKTOP_REMOTE_SERVER_URL,
+  DEVICE_GATEWAY_URL: process.env.DEVICE_GATEWAY_URL,
   UPDATE_CHANNEL: process.env.UPDATE_CHANNEL,
   UPDATE_SERVER_URL: process.env.UPDATE_SERVER_URL,
 });
@@ -90,11 +93,24 @@ export const getDesktopEnv = memoize(() =>
       // Windows AppUserModelID; unset keeps upstream's.
       DESKTOP_APP_ID: z.string().optional(),
 
+      // Private distributions without a Desktop update feed can ship as a
+      // manually distributed installer instead of falling back to GitHub.
+      DESKTOP_DISABLE_AUTO_UPDATE: envBoolean(false),
+
       DESKTOP_EXTERNAL_NAVIGATION_HOSTS: z.string().optional().default(''),
 
       // Deep-link / OAuth-handoff scheme the OS routes to this app; unset keeps
       // the channel-derived `lobehub*` scheme.
       DESKTOP_PROTOCOL_SCHEME: z.string().optional(),
+
+      // Default remote app server for this distribution. Cloud mode keeps its
+      // existing state shape, but OIDC, backend proxying and device gateway
+      // discovery all target this URL.
+      DESKTOP_REMOTE_SERVER_URL: z
+        .string()
+        .url()
+        .optional()
+        .default(process.env.DESKTOP_REMOTE_SERVER_URL || OFFICIAL_CLOUD_URL),
 
       // device gateway url override (dev: point at a local `wrangler dev` instance,
       // e.g. http://localhost:8787). Falls back to the stored value, then the
@@ -111,8 +127,14 @@ export const getDesktopEnv = memoize(() =>
       // - unset NODE_ENV should behave like "not production" in logger runtime paths
       NODE_ENV: z.enum(['development', 'production', 'test']).optional(),
 
-      // cloud server url (can be overridden for selfhost/dev)
-      OFFICIAL_CLOUD_SERVER: z.string().optional().default(OFFICIAL_CLOUD_URL),
+      // Legacy field used by the sync stack. Its default is the distribution's
+      // configured remote server, so branded builds never fall back to the
+      // upstream cloud by accident.
+      OFFICIAL_CLOUD_SERVER: z
+        .string()
+        .url()
+        .optional()
+        .default(process.env.DESKTOP_REMOTE_SERVER_URL || OFFICIAL_CLOUD_URL),
 
       // updater
       // process.env.xxx will replace in build stage

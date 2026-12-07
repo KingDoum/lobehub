@@ -55,6 +55,8 @@ const hasAppleCertificate = Boolean(process.env.CSC_LINK);
 const appId = process.env.DESKTOP_APP_ID || 'com.lobehub.lobehub-desktop';
 const brandName = process.env.DESKTOP_PRODUCT_NAME || 'LobeHub';
 const executableName = process.env.DESKTOP_EXECUTABLE_NAME || 'LobeHub';
+const autoUpdateDisabled = process.env.DESKTOP_DISABLE_AUTO_UPDATE === '1';
+const downloadUrl = process.env.DESKTOP_DOWNLOAD_URL || 'https://lobehub.com/downloads';
 // Communication notifications need the restricted
 // `com.apple.developer.usernotifications.communication` entitlement, and
 // macOS refuses to launch an app carrying it without a provisioning profile
@@ -115,6 +117,11 @@ const stripChannelSuffix = (url) => url.replace(/\/(stable|nightly|canary|beta)\
 // - 无 UPDATE_SERVER_URL: 回退到 GitHub (本地开发)
 const getPublishConfig = () => {
   const channelPath = isStable ? 'stable' : isNightly ? 'nightly' : channel || 'stable';
+
+  if (autoUpdateDisabled) {
+    console.info('📦 Auto-update disabled for this distribution; no publish provider is embedded');
+    return [];
+  }
 
   if (updateServerUrl) {
     const baseUrl = stripChannelSuffix(updateServerUrl);
@@ -369,6 +376,9 @@ const config = {
   // Electron uses underscores for macOS .lproj directories and hyphens for
   // Windows/Linux locale packs. Keep the English variants on every platform.
   electronLanguages: ['en', 'en_GB', 'en_US', 'en-GB', 'en-US'],
+  extraMetadata: {
+    downloadUrl,
+  },
 
   files: [
     'shell/**',

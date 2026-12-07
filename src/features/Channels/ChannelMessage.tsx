@@ -7,6 +7,7 @@ import {
   DropdownMenu,
   Flexbox,
   Icon,
+  Tag,
   Text,
   toast,
 } from '@lobehub/ui';
@@ -351,21 +352,34 @@ export const ChannelMessage = ({
             {submittedAction ? (
               <ActionMessageCard fields={submittedAction.fields} title={submittedAction.title} />
             ) : (
-              body &&
-              (collapsible ? (
-                <CollapsibleContent
-                  hideCollapseToggle
-                  collapsed={collapsed}
-                  key={message.id}
-                  maxHeight={160}
-                  onCollapsedChange={setCollapsed}
-                  onOverflowChange={setOverflowing}
-                >
-                  <MessageText content={body} names={mentionNames} />
-                </CollapsibleContent>
-              ) : (
-                <MessageText content={body} names={mentionNames} />
-              ))
+              <>
+                {message.roundtable?.role === 'synthesize' && (
+                  <Tag color="success">{t('roundtable.conclusion')}</Tag>
+                )}
+                {message.roundtable?.role === 'round' && message.roundtable.round && (
+                  <Text fontSize={12} type="secondary">
+                    {t('roundtable.round', {
+                      current: message.roundtable.round,
+                      max: message.roundtable.maxRounds ?? message.roundtable.round,
+                    })}
+                  </Text>
+                )}
+                {body &&
+                  (collapsible ? (
+                    <CollapsibleContent
+                      hideCollapseToggle
+                      collapsed={collapsed}
+                      key={message.id}
+                      maxHeight={160}
+                      onCollapsedChange={setCollapsed}
+                      onOverflowChange={setOverflowing}
+                    >
+                      <MessageText content={body} names={mentionNames} />
+                    </CollapsibleContent>
+                  ) : (
+                    <MessageText content={body} names={mentionNames} />
+                  ))}
+              </>
             )}
             {!!message.surfaces?.length && (
               <MessageSurfaces detail={detail} message={message} threadId={threadId} />

@@ -15,13 +15,16 @@
 
 ## 文档地图
 
-| 文件 | 内容 | 什么时候读 |
-|-|-|-|
-| [`docs-fork/01-patches.md`](docs-fork/01-patches.md) | **补丁台账**：每个补丁的动机、改动、验证方式、rebase 风险 | 想改代码 / 升级前预检 / 怀疑某个行为是补丁造成的 |
-| [`docs-fork/02-build-release.md`](docs-fork/02-build-release.md) | 构建触发、GHA 产物获取、镜像命名 | 改完代码要出镜像 |
-| [`docs-fork/03-deploy-topology.md`](docs-fork/03-deploy-topology.md) | 容器、卷、端口、环境变量、回滚点 | 部署 / 回滚 / 排查环境问题 |
-| [`docs-fork/04-troubleshooting.md`](docs-fork/04-troubleshooting.md) | 踩坑索引（症状 → 原因 → 处理） | 出问题时先查这里 |
-| [`docs-fork/05-mcp-connector.md`](docs-fork/05-mcp-connector.md) | MCP 连接器的描述透传（补丁 P-13）专项 | 关心「模型看不到连接器功能描述」 |
+| 文件                                                                       | 内容                                                                   | 什么时候读                                       |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------ |
+| [`docs-fork/01-patches.md`](docs-fork/01-patches.md)                       | **补丁台账**：每个补丁的动机、改动、验证方式、rebase 风险              | 想改代码 / 升级前预检 / 怀疑某个行为是补丁造成的 |
+| [`docs-fork/02-build-release.md`](docs-fork/02-build-release.md)           | 构建触发、GHA 产物获取、镜像命名                                       | 改完代码要出镜像                                 |
+| [`docs-fork/03-deploy-topology.md`](docs-fork/03-deploy-topology.md)       | 容器、卷、端口、环境变量、回滚点                                       | 部署 / 回滚 / 排查环境问题                       |
+| [`docs-fork/04-troubleshooting.md`](docs-fork/04-troubleshooting.md)       | 踩坑索引（症状 → 原因 → 处理）                                         | 出问题时先查这里                                 |
+| [`docs-fork/05-mcp-connector.md`](docs-fork/05-mcp-connector.md)           | MCP 连接器的描述透传（补丁 P-13）专项                                  | 关心「模型看不到连接器功能描述」                 |
+| [`docs-fork/06-oss-restore-map.md`](docs-fork/06-oss-restore-map.md)       | 商业版功能抽离与 OSS 恢复地图                                          | 判断某个能力为何消失、是否值得恢复               |
+| [`docs-fork/07-channel-roundtable.md`](docs-fork/07-channel-roundtable.md) | Channel 多 Agent 圆桌（补丁 P-18）专项：设计、使用、状态机、验收和待办 | 继续开发 / 排查 / 升级 Channel 圆桌              |
+| [`docs-fork/08-windows-desktop.md`](docs-fork/08-windows-desktop.md)       | Windows Desktop 私有分发、自建后端、构建和更新策略                     | 构建 / 安装 / 排查 Desktop 或调整默认服务器      |
 
 ## 三条硬规则
 

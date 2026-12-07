@@ -40,6 +40,7 @@ import { evaluateShareAccess } from './agentAccess/resolve';
 import { reportAgentExchange } from './agentExchange';
 import { resolveChannelAttachments } from './attachments';
 import { ChannelRoutingService } from './ChannelRoutingService';
+import { ChannelRoundtableService } from './ChannelRoundtableService';
 import { announceDeviceGrants } from './deviceGrantCard';
 import { notifyChannelMentions } from './mention';
 import { notifyChannel } from './notify';
@@ -638,6 +639,7 @@ export class ChannelCoordinator {
     // only the writer to release.
     if (job.publicationRevoked || (operation.status === 'done' && job.status === 'silent')) {
       await this.stopWriters([job]);
+      await this.advanceRoundtable(job);
       await notifyChannel(this.db, channelId);
       return;
     }
@@ -678,6 +680,7 @@ export class ChannelCoordinator {
             : detectNoReply({ content, wakeKind: job.wake?.kind });
         if (silence && (await this.executions.silence(channelId, jobId, silence.reason))) {
           await this.stopWriters([job]);
+          await this.advanceRoundtable(job);
           await notifyChannel(this.db, channelId);
           return;
         }
@@ -720,6 +723,7 @@ export class ChannelCoordinator {
       await reportAgentExchange(this.db, { channelId, jobId, replyMessageId }).catch((error) =>
         console.error('[channel:agent-exchange]', error),
       );
+      await this.advanceRoundtable(job, replyMessageId);
       this.summarizeTopicTitle(channelId, jobId, {
         lastAssistantContent: reply,
         topicId: job.topicId,
@@ -734,11 +738,28 @@ export class ChannelCoordinator {
       await this.executions.fail(channelId, jobId, {
         message: 'Agent execution ended without a reply',
       });
+      await this.advanceRoundtable(job);
       await this.reportFailure(channelId, jobId);
       if (job.writerHeld) await this.stopWriters([job]);
       // Device cancellation/unknown outcomes keep the physical writer until confirmed by stop.
       await notifyChannel(this.db, channelId);
     }
+  };
+
+  /** Advances a server-owned roundtable after a participant or host settles. */
+  private advanceRoundtable = async (
+    job: { channelId: string; id: string; threadId: string | null },
+    replyMessageId?: string,
+  ) => {
+    if (!job.threadId) return;
+    await new ChannelRoundtableService(this.db)
+      .advanceAfterReply({
+        channelId: job.channelId,
+        jobId: job.id,
+        replyMessageId,
+        threadId: job.threadId,
+      })
+      .catch((error) => console.error('[channel:roundtable]', error));
   };
 
   /**

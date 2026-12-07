@@ -15,6 +15,7 @@ import { router } from '@/libs/trpc/lambda';
 import type { AuthContext } from '@/libs/trpc/lambda/context';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { AgentAccessService } from '@/server/services/channel/agentAccess';
+import { ChannelRoundtableService } from '@/server/services/channel/ChannelRoundtableService';
 import { ChannelService } from '@/server/services/channel/ChannelService';
 import { isChannelEnabled } from '@/server/services/channel/featureGate';
 import {
@@ -54,6 +55,7 @@ const channelBaseProcedure = wsExternalCompatProcedure
           ctx.workspaceId ?? undefined,
           projectModelOptions(ctx),
         ),
+        roundtableService: new ChannelRoundtableService(ctx.serverDB),
       },
     });
     if (!result.ok && result.error.cause instanceof ChannelError) {
@@ -113,6 +115,38 @@ export const channelRouter = router({
       data: await ctx.channelService.createThread(input.channelId, input),
       success: true,
     })),
+  startRoundtable: channelProcedure
+    .input(
+      z.object({
+        agenda: z.string().trim().min(1).max(12_000),
+        channelId,
+        hostMemberId: z.uuid(),
+        maxCostUsd: z.number().finite().nonnegative().optional(),
+        maxDurationMinutes: z.number().int().min(1).max(120).optional(),
+        maxRounds: z.number().int().min(1).max(6).optional(),
+        mode: z.enum(['debate', 'discussion', 'review']).optional(),
+        participantMemberIds: z.array(z.uuid()).min(2).max(20),
+        requestKey: z.string().min(1).max(200),
+        title: z.string().trim().min(1).max(CHANNEL_LIMITS.titleLength),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => ({
+      data: await ctx.roundtableService.start(ctx.userId, ctx.workspaceId ?? undefined, input),
+      success: true,
+    })),
+  stopRoundtable: channelProcedure
+    .input(z.object({ channelId, threadId }))
+    .mutation(async ({ ctx, input }) => {
+      const state = await ctx.roundtableService.stop(
+        ctx.userId,
+        ctx.workspaceId ?? undefined,
+        input.channelId,
+        input.threadId,
+      );
+      if (state.status === 'stopped')
+        await ctx.channelService.stop(input.channelId, { threadId: input.threadId });
+      return { success: true };
+    }),
   /** In a project Channel, `joinProject` seats an Agent from outside in the project first. */
   addAgent: channelProcedure
     .input(z.object({ channelId, agent: agentSelection, joinProject: z.boolean().optional() }))

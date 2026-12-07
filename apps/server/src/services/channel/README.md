@@ -275,3 +275,28 @@ cutoff, membership, live operation). `sendMessage` does take a Channel id, but o
 requester is a member of, posted as the requester. Folding Channel into `lobe-message` would either weaken that to
 model-chosen ids or add a second authorisation mode to a tool built around the first, so the two
 stay separate and share only the model-facing projection.
+
+## Roundtable Threads
+
+A Channel roundtable is a named Thread with `metadata.roundtable`. The Channel remains the room;
+the Thread is one bounded discussion. `ChannelRoundtableService.start()` creates the Thread,
+posts one explicit-mention request per round, and freezes the participants, host, mode, deadline
+and optional cost ceiling on the Thread.
+
+- Every round asks all active participant Agents to answer in parallel. Later rounds instruct
+  them to read the earlier public replies, avoid repetition and focus on disagreements.
+- One participant is also the host. After the final discussion round, the service asks only the
+  host for a conclusion with sections for consensus, disagreements, open questions and a
+  recommendation. The host reply is the conclusion message.
+- `ChannelCoordinator.complete()` calls `advanceAfterReply()` after a participant or host settles.
+  The service advances only after every job for the current request has settled. Deterministic
+  request keys make concurrent completion callbacks and recovery idempotent.
+- `maxRounds`, `maxDurationMinutes` and optional `maxCostUsd` are server-enforced. A spent limit
+  ends the Thread as `timed_out` or `budget_exhausted`; it does not queue another round.
+- A participant whose job failed is not silently re-broadcast in the next round. Later rounds
+  only mention Agents that answered the previous round; explicit retry remains the recovery path.
+- `stopRoundtable` marks the Thread stopped before cancelling its open jobs, so a late completion
+  cannot revive the discussion.
+
+The public Thread projection exposes the current round, status, host, participants and spend;
+the Channel client uses that state for its status strip and stop control.

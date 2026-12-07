@@ -7,23 +7,24 @@
 
 ## 一览
 
-| 编号 | 补丁 | 文件数 | 状态 |
-|-|-|-|-|
-| P-01 | 工具结果截断上限可配（`TOOL_RESULT_MAX_LENGTH`） | 2 | 已部署 |
-| P-02 | 网页抓取大页面（`MAX_HTML_SIZE`）+ title 回退 | 2 | 已部署 |
-| P-03 | mini 模型默认值改为 `deepseek-v4-flash` | 1 | 已部署 |
-| P-04 | `runCommand` 默认超时 600s | 1 | 已部署 |
-| P-05 | Agent Signal 开关 + 内置 agent 覆盖 | 6 | 已部署 |
-| P-06 | 定时任务原子锁（防并发 QStash 投递） | 1 | 已部署 |
-| P-07 | 记忆抽取改为同步执行 | 1 | 已部署 |
-| P-08 | downstash 不支持 QStash schedule API → 跳过 | 1 | 已部署 |
-| P-09 | Gotify 通知桩充填（5 个事件） | 6 | 已部署 |
-| P-10 | 站内通知 inbox 投递 | 2 | 已部署 |
-| P-11 | mirror persist（成员事件写入 supervisor stream） | 2 | 已部署 |
-| P-12 | 自定义构建 CI（GHA → GHCR） | 1 | 已部署 |
-| P-13 | MCP 连接器描述透传 | 2 | 已部署 / 已验证 |
-| P-14 | 定时任务成功推送独立开关（`GOTIFY_NOTIFY_SCHEDULED_TASK_OK`） | 1 | 已部署 |
-| P-17 | 搜索 provider 网络级失败重试（含回归测试） | 2 | 待部署 |
+| 编号 | 补丁                                                          | 文件数 | 状态            |
+| ---- | ------------------------------------------------------------- | ------ | --------------- |
+| P-01 | 工具结果截断上限可配（`TOOL_RESULT_MAX_LENGTH`）              | 2      | 已部署          |
+| P-02 | 网页抓取大页面（`MAX_HTML_SIZE`）+ title 回退                 | 2      | 已部署          |
+| P-03 | mini 模型默认值改为 `deepseek-v4-flash`                       | 1      | 已部署          |
+| P-04 | `runCommand` 默认超时 600s                                    | 1      | 已部署          |
+| P-05 | Agent Signal 开关 + 内置 agent 覆盖                           | 6      | 已部署          |
+| P-06 | 定时任务原子锁（防并发 QStash 投递）                          | 1      | 已部署          |
+| P-07 | 记忆抽取改为同步执行                                          | 1      | 已部署          |
+| P-08 | downstash 不支持 QStash schedule API → 跳过                   | 1      | 已部署          |
+| P-09 | Gotify 通知桩充填（5 个事件）                                 | 6      | 已部署          |
+| P-10 | 站内通知 inbox 投递                                           | 2      | 已部署          |
+| P-11 | mirror persist（成员事件写入 supervisor stream）              | 2      | 已部署          |
+| P-12 | 自定义构建 CI（GHA → GHCR + Windows Desktop）                 | 1      | 已部署          |
+| P-13 | MCP 连接器描述透传                                            | 2      | 已部署 / 已验证 |
+| P-14 | 定时任务成功推送独立开关（`GOTIFY_NOTIFY_SCHEDULED_TASK_OK`） | 1      | 已部署          |
+| P-17 | 搜索 provider 网络级失败重试（含回归测试）                    | 2      | 已部署 / 已验证 |
+| P-18 | Channel 多 Agent 圆桌（Thread 持久编排）                      | 23     | 部分验收        |
 
 ---
 
@@ -179,11 +180,15 @@
 ## P-12 自定义构建 CI
 
 - **commits**：`5dbe156546`、`7550b043c6`、`7cc71bf327`、`0114741602`、`af80209dc7`
-- **文件**：`.github/workflows/build-custom.yml`（77 行）
+- **文件**：`.github/workflows/build-custom.yml`
 
-**动机**：不依赖上游 release 流程，push 到 `release/v2.3.*` 即构建并推 `ghcr.io/kingdoum/lobehub:sha-<短sha7>`，同时上传 artifact 便于手动下载。
+**动机**：不依赖上游 release 流程，push 到 `release/v2.3.*` 即构建并推 `ghcr.io/kingdoum/lobehub:sha-<短sha7>`，同时构建当前 fork 的 Windows Desktop，两个 job 独立运行并分别上传 artifact。
 
-**踩坑**：`docker save` 必须用 image **ID** 而不是 tag（tag 里的 `/` 会破坏文件名）；artifact 必须 `load: true` 才是真镜像。
+**Windows Desktop**：使用 `windows-2025` runner 和仓库现有的 `desktop-build-setup`；不提供 Cloud token，因此按 OSS/fork 源码构建。当前只发布未签名 EXE artifact，不接自动更新服务器。
+
+**专项文档**：[`08-windows-desktop.md`](08-windows-desktop.md)
+
+**踩坑**：`docker save` 必须用 image **ID** 而不是 tag（tag 里的 `/` 会破坏文件名）；artifact 必须 `load: true` 才是真镜像。Windows Desktop 必须在 Windows runner 上构建；产物位于 `apps/desktop/release/`，缺少 EXE 时 workflow 会直接失败。
 
 **rebase 风险**：低（上游不会创建同名 workflow）。
 
@@ -197,6 +202,7 @@
 **动机**：agent 侧 `buildConnectorManifest` 只用 `connector.name` 拼 `"${name} connector with N tools"` 作为描述，用户在连接器里写的描述到不了模型；而 UI 侧 `buildStreamableMcpManifest` 早已读 `metadata.description`。补上透传。
 
 **改动**：
+
 - `ConnectorFacts` 增加 `metadata?: Record<string, unknown> | null`
 - `meta.description` 优先取 `metadata.description`，否则回退原文案
 - `buildConnectorManifests` 调用处补 `metadata: connector.metadata`
@@ -251,14 +257,15 @@
 
 首次部署后频道消息「回复失败」，连查四个坑，全部是编译期无感、运行期才炸：
 
-| # | 症状 | 根因 | 修复 |
-|---|---|---|---|
-| 1 | `build:docker` 报 module not found | 根 `package.json` 的 `@lobechat/builtin-tool-channel` 依赖也随源文件一起被删 | 补回 workspace 依赖 |
-| 2 | 构建报 `Export xxx was not found in module` | 聚合文件导出行未恢复（`prompts/src/chains/index.ts`、`serverRuntimes/index.ts`、`builtin-tools/src/index.ts`） | 逐条补回 export/注册项 |
-| 3 | `[channel:dispatch] TypeError: Cannot read properties of undefined (reading 'length')` | `types.ts` 与 `manifest.ts` 取自不同快照，`ChannelApiName` 缺 `addReaction`/`postMessage`/`removeReaction` → `api.name` 为 undefined | 补齐常量表，校验「引用集 ⊆ 定义集」 |
-| 4 | `400 matched user group has no available model instance`，消息 `routing_status=unassigned` | `business/const/src/llm.ts` 的 `DEFAULT_CHANNEL_ROUTING_MODEL/PROVIDER` 指向云版 `typesafe`/`jev-1.14.0`；`DEFAULT_MINI_MODEL` 指向 `deepseek-v4-flash` | 两处改本部署可服务的 `newapi/deepseek-flash` |
+| #   | 症状                                                                                       | 根因                                                                                                                                                    | 修复                                         |
+| --- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| 1   | `build:docker` 报 module not found                                                         | 根 `package.json` 的 `@lobechat/builtin-tool-channel` 依赖也随源文件一起被删                                                                            | 补回 workspace 依赖                          |
+| 2   | 构建报 `Export xxx was not found in module`                                                | 聚合文件导出行未恢复（`prompts/src/chains/index.ts`、`serverRuntimes/index.ts`、`builtin-tools/src/index.ts`）                                          | 逐条补回 export/注册项                       |
+| 3   | `[channel:dispatch] TypeError: Cannot read properties of undefined (reading 'length')`     | `types.ts` 与 `manifest.ts` 取自不同快照，`ChannelApiName` 缺 `addReaction`/`postMessage`/`removeReaction` → `api.name` 为 undefined                    | 补齐常量表，校验「引用集 ⊆ 定义集」          |
+| 4   | `400 matched user group has no available model instance`，消息 `routing_status=unassigned` | `business/const/src/llm.ts` 的 `DEFAULT_CHANNEL_ROUTING_MODEL/PROVIDER` 指向云版 `typesafe`/`jev-1.14.0`；`DEFAULT_MINI_MODEL` 指向 `deepseek-v4-flash` | 两处改本部署可服务的 `newapi/deepseek-flash` |
 
 **下次恢复同类整包，固定加做三项检查**：
+
 1. `grep -c <pkg> package.json` 与包目录存在性一致
 2. `git diff v2.3.6 HEAD | grep "^-" | grep -i <feature> | grep -E "export \|import "` 逐条确认
 3. 所有 `XxxApiName` / `XxxIdentifier` 常量表做引用⊆定义校验；`packages/business/const/src/llm.ts` 里相关默认模型逐个核对可用性
@@ -341,3 +348,49 @@
 
 **rebase 风险**：低（搜索服务文件独立，上游改动集中在 impls 目录）。
 
+**部署记录（2026-12-07）**：
+
+- 代码 commit `b9c6181c0b` → 推送 `release/v2.3.7` → GHA 构建 19.5 分钟成功，产物 `ghcr.io/kingdoum/lobehub:sha-b9c6181`，label `revision=b9c6181c0bf93e7f90b27fee077f3ea3793a1825` 与本地 HEAD 一致。
+- 本地 tag `lobe-custom:release-v2.3.7-p17`；`lobe-chat-db/docker-compose.yml` 的 `lobe.image` 已切换，容器 `lobe-database` 重建（Up 12h+，48 容器全部正常）。
+- **同批带上抓正文配置**（非代码补丁）：`CRAWLER_IMPLS=browserless,tavily,naive`。原因见下节「抓正文顺序」。
+- **回退点**：`lobe-custom:release-v2.3.7-nb21` + `docker-compose.yml.bak.pre-p17-*`。
+- 迁移水位：本次无迁移（只改 search 服务 + 环境变量）。
+
+**产物级验证**：
+
+```
+docker exec lobe-database grep -l 'query retry provider' /app/.next/server/chunks/*.js  → 3 个 chunk 命中
+docker exec lobe-database sh -c 'echo $CRAWLER_IMPLS'  → browserless,tavily,naive
+```
+
+**线上验证**：切镜像后 3 次真实搜索（LobeHub release notes / Tavily 定价 / 独立 query）全部首次成功，`costTime` 正常，日志无 `query retry`（说明正常网络不触发重试，符合设计）。jina 请求在 20 小时日志中计数为 **0**（此前每次抓取必发一次并 401）。
+
+**未验证**：3 个单测未在本地执行（仓库依赖不完整，`vitest` 缺失），仅由 GHA 构建通过；重试路径的线上触发需等真实网络抖动，暂未复现。
+
+## 抓正文顺序（配套配置，P-17 同批上线）
+
+- **改动**：`docker-compose.yml` 增加 `CRAWLER_IMPLS=browserless,tavily,naive`（不改代码）。原默认链路首项是 `jina`，长期 401 且日志刷错误。
+- **为什么不是 `naive` 第一**：naive 是直连 `fetch`，对 JS 渲染站只拿到壳。实测 `sspai.com/post/78961` 在 `naive,browserless,tavily` 顺序下只返回 76 字符并被判成功（阈值 100），不触发回退——**静默残缺比失败更糟**。
+- **为什么不是 `tavily` 第一**：extract 已有额度成本，且对 CF 站点同样空结果。
+- **实测结论**：`browserless` 对 JS 站内容完整（GitHub release 页 9815 字符、wiki 25864 字符），偶发 500 由 `crawlWithRetry` 兜住。`npmjs.com` / `sspai.com` 抓不到是站点反爬（Cloudflare `Just a moment...` / 前端壳），链路顺序无法解决，属上游限制，不视为缺陷。
+
+---
+
+## P-18 Channel 多 Agent 圆桌
+
+- **专项文档**：[`07-channel-roundtable.md`](07-channel-roundtable.md)
+- **目标**：让一个 Channel 中的多个 Agent 在命名 Thread 内自动进行有轮次上限的讨论，并由一名参与者作为主持人输出共识、分歧、未解决问题和建议。
+- **状态存储**：不新增表；`channel_threads.metadata.roundtable` 保存参与者、主持人、模式、轮次、截止时间、成本上限、累计成本和结论消息 ID。
+- **服务端编排**：`ChannelRoundtableService` 负责创建 Thread、发布每轮请求和主持人总结请求；`ChannelCoordinator.complete()` 在参与者或主持人结束后调用推进器。只有当前轮全部 job settled 后才进入下一轮。
+- **硬限制**：最多 6 轮、最长 120 分钟；可选美元成本上限。超时或超预算进入终态，不再排队。停止时先写 `stopped`，再取消 Thread 内开放 job，晚到回调不能复活讨论；只有发起人或频道管理员可以停止。
+- **幂等**：每轮和总结使用确定性的 `requestKey`；重复 completion callback 不会重复创建 job。
+- **UI**：频道主输入框“更多操作”提供“开始圆桌”；创建后打开 Thread。Thread 顶部显示状态、轮次、主持人、成本和排队/运行中/已回复/失败/已停止计数，并向发起人或管理员提供停止操作。总结回复带“圆桌结论”标记。
+- **验证**：
+  - `apps/server/src/services/channel/ChannelRoundtableService.test.ts`
+  - `src/features/Channels/Roundtable/form.test.ts`
+  - 既有 `ChannelCoordinator.test.ts`、`ChannelMessage.test.tsx`、channel repository `view.test.ts`
+  - 定向测试 `5 files / 50 tests passed`；Lobe Design lint `0 FAIL / 0 WARN`。
+  - 真实产品验收 4 pass / 1 blocked / 0 fail：入口、Thread 持久化、进度与停止、请求标记通过；主持人 synthesis 因本地 `InvalidProviderAPIKey` 阻塞。
+  - 验收：https://lobe.113096.xyz:4443/acceptance/803f0ec2-479c-455b-8b20-d10460dfd379
+  - 全仓 `type-check` 仅剩仓库原有 3 个无关错误（`userMemory` 两处、connector GitHub 一处）。
+- **rebase 风险**：中。核心落在恢复后的 Channel 模块和 `ChannelCoordinator`，升级时需重跑上述测试。
