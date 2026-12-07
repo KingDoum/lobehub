@@ -7,24 +7,24 @@
 
 ## 一览
 
-| 编号 | 补丁                                                          | 文件数 | 状态            |
-| ---- | ------------------------------------------------------------- | ------ | --------------- |
-| P-01 | 工具结果截断上限可配（`TOOL_RESULT_MAX_LENGTH`）              | 2      | 已部署          |
-| P-02 | 网页抓取大页面（`MAX_HTML_SIZE`）+ title 回退                 | 2      | 已部署          |
-| P-03 | mini 模型默认值改为 `deepseek-v4-flash`                       | 1      | 已部署          |
-| P-04 | `runCommand` 默认超时 600s                                    | 1      | 已部署          |
-| P-05 | Agent Signal 开关 + 内置 agent 覆盖                           | 6      | 已部署          |
-| P-06 | 定时任务原子锁（防并发 QStash 投递）                          | 1      | 已部署          |
-| P-07 | 记忆抽取改为同步执行                                          | 1      | 已部署          |
-| P-08 | downstash 不支持 QStash schedule API → 跳过                   | 1      | 已部署          |
-| P-09 | Gotify 通知桩充填（5 个事件）                                 | 6      | 已部署          |
-| P-10 | 站内通知 inbox 投递                                           | 2      | 已部署          |
-| P-11 | mirror persist（成员事件写入 supervisor stream）              | 2      | 已部署          |
-| P-12 | 自定义构建 CI（GHA → GHCR + Windows Desktop）                 | 1      | 已部署          |
-| P-13 | MCP 连接器描述透传                                            | 2      | 已部署 / 已验证 |
-| P-14 | 定时任务成功推送独立开关（`GOTIFY_NOTIFY_SCHEDULED_TASK_OK`） | 1      | 已部署          |
-| P-17 | 搜索 provider 网络级失败重试（含回归测试）                    | 2      | 已部署 / 已验证 |
-| P-18 | Channel 多 Agent 圆桌（Thread 持久编排）                      | 23     | 部分验收        |
+| 编号 | 补丁                                                          | 文件数 | 状态              |
+| ---- | ------------------------------------------------------------- | ------ | ----------------- |
+| P-01 | 工具结果截断上限可配（`TOOL_RESULT_MAX_LENGTH`）              | 2      | 已部署            |
+| P-02 | 网页抓取大页面（`MAX_HTML_SIZE`）+ title 回退                 | 2      | 已部署            |
+| P-03 | mini 模型默认值改为 `deepseek-v4-flash`                       | 1      | 已部署            |
+| P-04 | `runCommand` 默认超时 600s                                    | 1      | 已部署            |
+| P-05 | Agent Signal 开关 + 内置 agent 覆盖                           | 6      | 已部署            |
+| P-06 | 定时任务原子锁（防并发 QStash 投递）                          | 1      | 已部署            |
+| P-07 | 记忆抽取改为同步执行                                          | 1      | 已部署            |
+| P-08 | downstash 不支持 QStash schedule API → 跳过                   | 1      | 已部署            |
+| P-09 | Gotify 通知桩充填（5 个事件）                                 | 6      | 已部署            |
+| P-10 | 站内通知 inbox 投递                                           | 2      | 已部署            |
+| P-11 | mirror persist（成员事件写入 supervisor stream）              | 2      | 已部署            |
+| P-12 | 自定义构建 CI（GHA → GHCR + Windows Desktop）                 | 1      | 已部署            |
+| P-13 | MCP 连接器描述透传                                            | 2      | 已部署 / 已验证   |
+| P-14 | 定时任务成功推送独立开关（`GOTIFY_NOTIFY_SCHEDULED_TASK_OK`） | 1      | 已部署            |
+| P-17 | 搜索 provider 网络级失败重试（含回归测试）                    | 2      | 已部署 / 已验证   |
+| P-18 | Channel 多 Agent 圆桌（Thread 持久编排）                      | 23     | 已部署 / 部分验收 |
 
 ---
 
@@ -384,6 +384,7 @@ docker exec lobe-database sh -c 'echo $CRAWLER_IMPLS'  → browserless,tavily,na
 - **目标**：让一个 Channel 中的多个 Agent 在命名 Thread 内自动进行有轮次上限的讨论，并由一名参与者作为主持人输出共识、分歧、未解决问题和建议。
 - **状态存储**：不新增表；`channel_threads.metadata.roundtable` 保存参与者、主持人、模式、轮次、截止时间、成本上限、累计成本和结论消息 ID。
 - **服务端编排**：`ChannelRoundtableService` 负责创建 Thread、发布每轮请求和主持人总结请求；`ChannelCoordinator.complete()` 在参与者或主持人结束后调用推进器。只有当前轮全部 job settled 后才进入下一轮。
+- **证据优先**：圆桌首轮强制要求现场使用项目工具或网页来源，并要求在回复开头列出 `Evidence checked`；知识库只作为线索。圆桌 turn 额外注入 `lobe-local-system`，普通 Channel 不受影响。
 - **硬限制**：最多 6 轮、最长 120 分钟；可选美元成本上限。超时或超预算进入终态，不再排队。停止时先写 `stopped`，再取消 Thread 内开放 job，晚到回调不能复活讨论；只有发起人或频道管理员可以停止。
 - **幂等**：每轮和总结使用确定性的 `requestKey`；重复 completion callback 不会重复创建 job。
 - **UI**：频道主输入框“更多操作”提供“开始圆桌”；创建后打开 Thread。Thread 顶部显示状态、轮次、主持人、成本和排队/运行中/已回复/失败/已停止计数，并向发起人或管理员提供停止操作。总结回复带“圆桌结论”标记。
@@ -395,4 +396,9 @@ docker exec lobe-database sh -c 'echo $CRAWLER_IMPLS'  → browserless,tavily,na
   - 真实产品验收 4 pass / 1 blocked / 0 fail：入口、Thread 持久化、进度与停止、请求标记通过；主持人 synthesis 因本地 `InvalidProviderAPIKey` 阻塞。
   - 验收：https://lobe.113096.xyz:4443/acceptance/803f0ec2-479c-455b-8b20-d10460dfd379
   - 全仓 `type-check` 仅剩仓库原有 3 个无关错误（`userMemory` 两处、connector GitHub 一处）。
+- **部署记录（2026-12-07）**：
+  - GHA run `47766320236`，commit `f46d1d6dd1a60e2b7192a8cd0b01ca1bc28d6cb4`，Docker job 18m16s success。
+  - 生产镜像 `lobe-custom:release-v2.3.7-roundtable-f46d1d6`，label `org.opencontainers.image.revision=f46d1d6dd1a60e2b7192a8cd0b01ca1bc28d6cb4`。
+  - Docker 从旧提交 `b9c6181c0b` 切换后，未认证调用 `channel.startRoundtable` 返回 `401 UNAUTHORIZED`，不再返回 `No procedure found`。
+  - 迁移水位保持 `235`；备份为 `backups/lobe_pre_roundtable.20261207_160430.dump`。回退镜像保留 `lobe-custom:release-v2.3.7-p17`。
 - **rebase 风险**：中。核心落在恢复后的 Channel 模块和 `ChannelCoordinator`，升级时需重跑上述测试。

@@ -145,6 +145,13 @@ export const openChannelReply = async (
     )
       return;
 
+    // A roundtable already asks for one explicit evidence-bearing reply. A synthetic opening
+    // would duplicate the first sentence or, as happened in production, publish a stray "true".
+    if (candidate.roundtable) {
+      log('job %s is a roundtable turn; starting without an opener', jobId);
+      return;
+    }
+
     // The Agent's last reply on the same login was refused by a usage window that is still
     // closed: an acknowledgement would promise work the run cannot do. It opens with nothing and
     // starts where it was asked, so the refusal shows as its failure instead; a window that

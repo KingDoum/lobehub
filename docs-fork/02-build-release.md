@@ -40,6 +40,29 @@ docker pull ghcr.io/kingdoum/lobehub:sha-<短sha7>
 
 镜像 tag 规则：`sha-` + **7 位短 sha**（`git log --oneline -1` 的前 7 位）。
 
+### GHCR 在 `/v2/` 阶段直接报 `EOF`
+
+2026-12-07 实测 `docker pull` 和普通 `skopeo copy` 都在
+`Get "https://ghcr.io/v2/": EOF` 阶段失败，但 `curl` 和 token/tags API 正常。
+这是 Go HTTP/2 握手在当前代理链路上被断开，不是鉴权或 tag 不存在。`skopeo`
+加 `GODEBUG=http2client=0` 后可直接拉取：
+
+```bash
+GODEBUG=http2client=0 \
+HTTPS_PROXY=http://127.0.0.1:7890 \
+HTTP_PROXY=http://127.0.0.1:7890 \
+/tmp/skopeo copy --policy /tmp/policy.json \
+  --src-authfile "$HOME/.docker/config.json" \
+  --dest-daemon-host unix:///var/run/docker.sock \
+  --retry-times 5 \
+  docker://ghcr.io/kingdoum/lobehub:sha-<短sha7位> \
+  docker-daemon:lobe-custom:release-vX.X.X-<后缀>
+```
+
+本次 `sha-f46d1d6` 约 1.2 GB，复制耗时约 1 分钟。优先顺序仍是：
+`docker pull` → 重试一次 → `ghcr.nju.edu.cn` → `skopeo + 代理 + http2client=0`
+→ GitHub artifact。
+
 ## 3. 打本地 tag
 
 ```bash

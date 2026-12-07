@@ -66,6 +66,7 @@ export const buildManifest = (params: {
       requestMessageIds: [request.id, ...merged.map((next) => next.id)],
     }),
     requesterMemberId: job.requesterMemberId,
+    ...(request.metadata?.roundtable && { roundtable: request.metadata.roundtable }),
     ...(resumed && { resumed: true }),
     self: { agentId: member.agentId!, memberId: member.id, name: member.name ?? 'Agent' },
     threadId: job.threadId,

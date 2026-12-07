@@ -99,6 +99,8 @@ export interface ChannelOpeningCandidate {
   memberId: string;
   /** The message the request replies to, when its branch can read it. */
   quoted?: ChannelContextMessage;
+  /** Roundtable requests start directly; their synthetic opening adds no information. */
+  roundtable: boolean;
   /** Public messages just before the request, oldest first. */
   recent: ChannelContextMessage[];
   request: ChannelContextMessage;
@@ -288,6 +290,7 @@ export const findOpeningCandidate = async (
     recent: messages.filter((message) => message.id !== job.messageId),
     request: requestMessage,
     requesterUserId: requester.userId,
+    roundtable: !!request.metadata?.roundtable,
     share,
     // Agents asked together share one new Thread under the request instead.
     threads:
