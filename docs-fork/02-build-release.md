@@ -27,6 +27,9 @@ GIT_SSL_NO_VERIFY=1 git push mine release/v2.3.4 --force
 - 当前没有 Desktop 更新 feed，因此自动更新显式关闭，避免回落到官方 GitHub 更新源。
 - 详细配置、安装后验证和以后恢复自动更新的步骤见 [`08-windows-desktop.md`](08-windows-desktop.md)。
 
+2026-12-07 首次 Windows 构建成功：run `47766320236`，artifact
+`lobehub-desktop-windows-2.3.7-48`，安装包 `LobeHub Fork-2.3.7-setup.exe`。
+
 ## 2. 获取产物：优先 GHCR
 
 ```bash

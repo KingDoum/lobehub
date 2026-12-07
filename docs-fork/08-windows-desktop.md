@@ -10,11 +10,15 @@
 
 截至 2026-12-07：
 
-- 当前工作区**没有**已生成的 `.exe` / `.msi`。
-- NAS 现行知识库只记录了 Docker/Fork 镜像构建，没有历史 Windows Desktop 产物或构建成功记录。
-- 本机是 Linux，且没有 Wine，不能在这里直接产出 Windows 安装包。
-- GitHub Actions 已有 `windows-2025` 构建 job，但最新远端成功 run（`b9c6181c0b`）发生在 Windows job 合入前，因此没有 Windows artifact。
-- 需要提交并推送当前工作区后触发新的 `Build Custom LobeHub Artifacts` run，才会生成可下载的 Windows artifact。
+- GitHub Actions 已成功生成 Windows Desktop artifact。
+- 构建 run：`47766320236`，commit `f46d1d6dd1`。
+- Windows job 耗时 `11m53s`，Docker job 耗时 `18m16s`。
+- artifact 名称：`lobehub-desktop-windows-2.3.7-48`。
+- 安装包已下载到 NAS：
+
+  ```text
+  apps/desktop/release/github-run-47766320236/LobeHub Fork-2.3.7-setup.exe
+  ```
 
 NAS 现行知识库中的《LobeHub Fork 当前维护与升级 SOP》和《LobeHub Fork
 升级历史记录》也确认了同一套生产地址与 GHA 运维经验：
@@ -167,6 +171,17 @@ DESKTOP_DISABLE_AUTO_UPDATE: '0'
 
 ## 9. 构建与验证
 
+2026-12-07 实际构建结果：
+
+| 项                    | 值                                                                 |
+| --------------------- | ------------------------------------------------------------------ |
+| GitHub run            | `47766320236`                                                      |
+| commit                | `f46d1d6dd1a60e2b7192a8cd0b01ca1bc28d6cb4`                         |
+| Windows artifact      | `16036461907`，`lobehub-desktop-windows-2.3.7-48`，约 149 MiB      |
+| Windows installer     | `LobeHub Fork-2.3.7-setup.exe`，156,306,788 bytes                  |
+| SHA256                | `6b9d517995f2cf47d0c1dc71f681a11fc5ce8a5af4d71937de2361a71e7d9384` |
+| Docker image artifact | `16036962163`，`lobehub-custom-image`，约 326 MiB                  |
+
 远端构建：
 
 ```bash
@@ -240,10 +255,8 @@ pnpm --dir apps/desktop run type-check
 
 ## 11. 已知阻塞
 
-- 当前没有实际 Windows 构建产物。
-- 当前 GitHub workflow 变更未提交、未推送，因此远端仍不会执行 Windows job。
-- 本机 Linux 交叉构建已验证会因 Windows native module rebuild 失败，不能替代 Windows runner。
-- 当前没有 Windows 代码签名证书。
+- Windows 安装包尚未在真实 Windows 机器上完成安装、登录和 Channel 冒烟。
+- 当前没有 Windows 代码签名证书，可能出现 SmartScreen 提示。
 - 当前没有 Desktop update feed。
 - 这些都不影响用浏览器访问自建 LobeHub，但会影响 Windows 安装包的下载、信任和自动更新体验。
 
