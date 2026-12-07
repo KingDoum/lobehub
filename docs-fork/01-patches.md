@@ -188,6 +188,8 @@
 
 **专项文档**：[`08-windows-desktop.md`](08-windows-desktop.md)
 
+**Windows 产物记录（2026-12-07）**：GHA run `47766320236`，commit `f46d1d6dd1`，Windows job `11m53s` success；artifact `lobehub-desktop-windows-2.3.7-48`，安装包 `LobeHub Fork-2.3.7-setup.exe`，SHA256 `6b9d517995f2cf47d0c1dc71f681a11fc5ce8a5af4d71937de2361a71e7d9384`。
+
 **踩坑**：`docker save` 必须用 image **ID** 而不是 tag（tag 里的 `/` 会破坏文件名）；artifact 必须 `load: true` 才是真镜像。Windows Desktop 必须在 Windows runner 上构建；产物位于 `apps/desktop/release/`，缺少 EXE 时 workflow 会直接失败。
 
 **rebase 风险**：低（上游不会创建同名 workflow）。
