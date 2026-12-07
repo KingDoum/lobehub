@@ -250,7 +250,10 @@ export default defineConfig(async (env) => {
     },
     define: {
       ...sharedRendererDefine({ isElectron: true, isMobile: false }),
-      __MAIN_VERSION__: JSON.stringify(desktopPackageJson.version),
+      'process.env.NEXT_PUBLIC_DESKTOP_REMOTE_SERVER_URL': JSON.stringify(
+        process.env.DESKTOP_REMOTE_SERVER_URL || process.env.NEXT_PUBLIC_DESKTOP_REMOTE_SERVER_URL,
+      ),
+      '__MAIN_VERSION__': JSON.stringify(desktopPackageJson.version),
     },
     envDir: __dirname,
     envPrefix: ['RENDERER_VITE_', 'VITE_'],

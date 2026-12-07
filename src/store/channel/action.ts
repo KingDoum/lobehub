@@ -352,6 +352,17 @@ class ChannelActionImpl {
     if (cacheScope.get() === scope) await this.#refreshAfterSend(input, data.threadId);
     return data;
   };
+  startRoundtable = async (input: Parameters<typeof channelService.startRoundtable>[0]) => {
+    const result = await channelService.startRoundtable(input);
+    await this.#refreshAfterWrite(() =>
+      Promise.all([
+        this.refreshDetail({ channelId: input.channelId }),
+        this.refreshDetail({ channelId: input.channelId, threadId: result.threadId }),
+        this.refreshList(),
+      ]),
+    );
+    return result;
+  };
   /**
    * Sends without waiting: the message shows in its conversation at once, marked sending, and a
    * failure keeps it there to retry. One conversation's messages reach the server in order.
@@ -489,6 +500,16 @@ class ChannelActionImpl {
   stop = async (channelId: string, scope: Parameters<typeof channelService.stop>[1]) => {
     await channelService.stop(channelId, scope);
     await this.refreshDetail({ channelId, threadId: 'threadId' in scope ? scope.threadId : null });
+  };
+  stopRoundtable = async (channelId: string, threadId: string) => {
+    await channelService.stopRoundtable(channelId, threadId);
+    await this.#refreshAfterWrite(() =>
+      Promise.all([
+        this.refreshDetail({ channelId }),
+        this.refreshDetail({ channelId, threadId }),
+        this.refreshList(),
+      ]),
+    );
   };
   reset = () => {
     this.#private.resetThreadRemovals();

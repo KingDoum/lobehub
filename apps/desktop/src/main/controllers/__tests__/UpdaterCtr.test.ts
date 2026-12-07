@@ -5,6 +5,7 @@ import type { App } from '@/core/App';
 import UpdaterCtr from '../UpdaterCtr';
 
 vi.mock('@/modules/updater/configs', () => ({
+  AUTO_UPDATE_DISABLED: false,
   UPDATE_CHANNEL: 'stable',
 }));
 

@@ -186,11 +186,71 @@ export type ChannelMetadata = Record<string, unknown> & {
 /** Free-form grant state that does not need its own column. */
 export type ChannelMemberGrantMetadata = Record<string, unknown>;
 
+export type ChannelRoundtableMode = 'debate' | 'discussion' | 'review';
+
+export type ChannelRoundtableStatus =
+  | 'budget_exhausted'
+  | 'completed'
+  | 'discussing'
+  | 'failed'
+  | 'stopped'
+  | 'synthesizing'
+  | 'timed_out';
+
+/** One multi-Agent discussion stored on its Thread; this is public, bounded client state. */
+export interface ChannelRoundtableState {
+  agenda: string;
+  conclusionMessageId: string | null;
+  currentRequestMessageId: string | null;
+  currentRound: number;
+  deadlineAt: string;
+  hostMemberId: string;
+  maxCostUsd: number | null;
+  maxRounds: number;
+  mode: ChannelRoundtableMode;
+  participantMemberIds: string[];
+  requesterMemberId: string;
+  spentCostUsd: number;
+  startedAt: string;
+  status: ChannelRoundtableStatus;
+  workspaceId: string | null;
+}
+
 /** Free-form Thread state that does not need its own column. */
-export type ChannelThreadMetadata = Record<string, unknown>;
+export type ChannelThreadMetadata = Record<string, unknown> & {
+  roundtable?: ChannelRoundtableState;
+  title?: string;
+};
+
+/** Read the typed roundtable projection without trusting free-form Thread metadata. */
+export const channelRoundtableState = (
+  metadata: ChannelThreadMetadata | null | undefined,
+): ChannelRoundtableState | undefined => {
+  const state = metadata?.roundtable;
+  if (!state || typeof state !== 'object') return;
+  if (
+    typeof state.agenda !== 'string' ||
+    typeof state.currentRound !== 'number' ||
+    typeof state.deadlineAt !== 'string' ||
+    typeof state.hostMemberId !== 'string' ||
+    typeof state.maxRounds !== 'number' ||
+    !Array.isArray(state.participantMemberIds) ||
+    typeof state.requesterMemberId !== 'string' ||
+    typeof state.startedAt !== 'string' ||
+    typeof state.status !== 'string'
+  )
+    return;
+  return state;
+};
 
 /** Free-form public message state that does not need its own column. */
 export type ChannelMessageMetadata = Record<string, unknown> & {
+  /** Present on the synthetic requests a Channel roundtable posts between participant turns. */
+  roundtable?: {
+    maxRounds?: number;
+    role: 'round' | 'synthesize';
+    round?: number;
+  };
   /** Present while an Agent's reply slot shows why its reply failed; see {@link ChannelReplyError}. */
   replyError?: ChannelReplyError;
 };
@@ -340,6 +400,17 @@ export const channelMessageVia = (
   const via = metadata?.via as Partial<ChannelMessageVia> | undefined;
   return typeof via?.agentId === 'string' && typeof via.name === 'string'
     ? { agentId: via.agentId, name: via.name }
+    : undefined;
+};
+
+/** Where a relayed request came from, kept separately from the Agent label in `metadata.via`. */
+export const channelRelayOrigin = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): ChannelRelayOrigin | undefined => {
+  const via = metadata?.via as { origin?: Partial<ChannelRelayOrigin> } | undefined;
+  const origin = via?.origin;
+  return typeof origin?.channelId === 'string'
+    ? { channelId: origin.channelId, threadId: origin.threadId ?? null }
     : undefined;
 };
 
@@ -608,6 +679,8 @@ export interface ChannelThreadSummary {
   root: string;
   /** Your latest reply in this Thread, if any. */
   run: ChannelThreadRun | null;
+  /** Server-owned roundtable state, when this Thread is a roundtable. */
+  roundtable?: ChannelRoundtableState | null;
   status: ChannelThreadStatus;
   threadId: string;
 }
@@ -638,6 +711,31 @@ export interface ChannelCreatedThread {
 
 export interface ChannelStopThreadParams {
   reason?: string;
+  threadId: string;
+}
+
+export interface ChannelStartRoundtableParams {
+  agenda: string;
+  channelId: string;
+  hostMemberId: string;
+  maxCostUsd?: number;
+  maxDurationMinutes?: number;
+  maxRounds?: number;
+  mode?: ChannelRoundtableMode;
+  participantMemberIds: string[];
+  requestKey: string;
+  title: string;
+}
+
+export interface ChannelStartedRoundtable {
+  messageId: string;
+  rootMessageId: string;
+  threadId: string;
+  title: string;
+}
+
+export interface ChannelStopRoundtableParams {
+  channelId: string;
   threadId: string;
 }
 
@@ -964,6 +1062,8 @@ export interface ChannelPublicMessage {
   > | null;
   replyToId: string | null;
   routingStatus: ChannelMessageRoutingStatus;
+  /** The roundtable request or conclusion this message belongs to; null on ordinary messages. */
+  roundtable?: ChannelMessageMetadata['roundtable'] | null;
   sequence: number;
   /** The Agent topic behind a reply, only when the viewer ran it (owns that topic). */
   sourceTopicId?: string | null;
@@ -1050,6 +1150,8 @@ export interface ChannelPublicThread {
   replyCount?: number;
   rootMessageId: string;
   rootSequence: number;
+  /** Server-owned multi-Agent discussion state, when this Thread is a roundtable. */
+  roundtable?: ChannelRoundtableState | null;
   status: ChannelThreadStatus;
   /** Name an Agent gave the Thread when it moved its reply there; otherwise the root names it. */
   title?: string;

@@ -12,7 +12,20 @@ GIT_SSL_NO_VERIFY=1 git push mine release/v2.3.4 --force
 
 - `build-custom.yml` 的触发分支是 **`release/v2.3.*`**（`af80209dc7` 加的），别的分支不会触发。
 - `--force` 是因为 fork 分支常被 rebase 重写；只要确认远端没有别人的提交即可。
-- 推完去 Actions 页看 `Build Custom LobeHub Image`，正常耗时 **9–17 分钟**（有 layer cache 时约 9 分钟）。
+- 推完去 Actions 页看 `Build Custom LobeHub Artifacts`。workflow 会并行执行两个 job：
+  - `Build`：构建并推送 Docker 镜像，正常耗时 **9–17 分钟**（有 layer cache 时约 9 分钟）。
+  - `Build Windows Desktop`：在 `windows-2025` runner 上按当前 fork 源码构建 Windows 安装包，通常比 Docker 慢。
+- Windows Desktop job 不依赖私有 Cloud 覆盖层、签名密钥或更新服务器，只上传 Actions artifact。当前产物名格式为：
+
+  ```text
+  lobehub-desktop-windows-<package-version>-<run-number>
+  ```
+
+  下载后可直接安装；未签名 EXE 可能触发 Windows SmartScreen 提示。
+
+- Windows Desktop 默认连接 `https://lobe.113096.xyz:4443`，使用独立 app ID、产品名和 `kingdou-lobehub://` 协议。
+- 当前没有 Desktop 更新 feed，因此自动更新显式关闭，避免回落到官方 GitHub 更新源。
+- 详细配置、安装后验证和以后恢复自动更新的步骤见 [`08-windows-desktop.md`](08-windows-desktop.md)。
 
 ## 2. 获取产物：优先 GHCR
 
@@ -34,12 +47,13 @@ docker tag ghcr.io/kingdoum/lobehub:sha-<短sha7> lobe-custom:release-v2.3.4-<�
 
 ## 4. 构建失败的常见原因
 
-| 症状 | 原因 | 处理 |
-|-|-|-|
-| Actions 根本没有 run | 推送分支不匹配 `release/v2.3.*` | 确认分支名 |
-| API 返回 **422** | fork 仓库 Actions 被平台侧禁用 | 到仓库 Settings → Actions 重新启用；见飞书 §12.4 |
-| `pnpm patch` 失败 | 依赖漂移，patch 与新版依赖不再匹配 | 见飞书 §9：用 tarball 判定「最后可用版本」后重打 patch |
-| 构建 OOM / 超时 | GHA runner 资源 | 重跑；持续失败再查 layer cache |
+| 症状                          | 原因                               | 处理                                                              |
+| ----------------------------- | ---------------------------------- | ----------------------------------------------------------------- |
+| Actions 根本没有 run          | 推送分支不匹配 `release/v2.3.*`    | 确认分支名                                                        |
+| API 返回 **422**              | fork 仓库 Actions 被平台侧禁用     | 到仓库 Settings → Actions 重新启用；见飞书 §12.4                  |
+| `pnpm patch` 失败             | 依赖漂移，patch 与新版依赖不再匹配 | 见飞书 §9：用 tarball 判定「最后可用版本」后重打 patch            |
+| 构建 OOM / 超时               | GHA runner 资源                    | 重跑；持续失败再查 layer cache                                    |
+| Windows Desktop 没有 artifact | 安装包未生成或路径变化             | 查看 job 的 `Verify Windows installer` 和 `apps/desktop/release/` |
 
 ## 5. 验证镜像真的来自本次代码
 

@@ -3,6 +3,8 @@ import type {
   ChannelDetail,
   ChannelJoinableItem,
   ChannelListItem,
+  ChannelStartRoundtableParams,
+  ChannelStartedRoundtable,
   ChannelVisibility,
   ShareVisitorConversation,
   ShareVisitorTopicGroup,
@@ -133,6 +135,12 @@ class ChannelService {
     rootMessageId?: string;
     threadId?: string | null;
   }) => lambdaClient.channel.send.mutate(input);
+  startRoundtable = async (
+    input: ChannelStartRoundtableParams,
+  ): Promise<ChannelStartedRoundtable> =>
+    (await lambdaClient.channel.startRoundtable.mutate(input)).data;
+  stopRoundtable = (channelId: string, threadId: string) =>
+    lambdaClient.channel.stopRoundtable.mutate({ channelId, threadId });
   stop = (channelId: string, scope: { jobId: string } | { threadId: string | null }) =>
     lambdaClient.channel.stop.mutate({ channelId, scope });
 }

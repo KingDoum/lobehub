@@ -11,6 +11,7 @@ import {
   channelMessageReplyError,
   channelMessageSurfaces,
   channelMessageVia,
+  channelRoundtableState,
   type ChannelReplyError,
   type ChatMessageError,
   contactCardOf,
@@ -167,6 +168,7 @@ export const publicMessage = (
     })(),
     // An Agent's failed reply, shown as a card in its reply slot.
     replyError,
+    roundtable: message.metadata?.roundtable ?? null,
     // Cards the Agent drew in this reply.
     // A deleted reply is a tombstone: its cards are gone with its text.
     surfaces:
@@ -905,7 +907,11 @@ export const readChannelView = async (
     }),
     threads: threads.map((entry) => {
       const title = entry.metadata?.title;
-      const named = typeof title === 'string' && title ? { ...entry, title } : entry;
+      const named = {
+        ...entry,
+        roundtable: channelRoundtableState(entry.metadata) ?? null,
+        ...(typeof title === 'string' && title ? { title } : {}),
+      };
       return summarized.includes(entry.id)
         ? {
             ...named,

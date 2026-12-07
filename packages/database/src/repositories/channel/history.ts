@@ -19,7 +19,12 @@ import type {
   ChannelThreadRunActivity,
   ChannelThreadSummary,
 } from '@lobechat/types';
-import { channelAgentExchange, channelMessageVia, connectorRequestText } from '@lobechat/types';
+import {
+  channelAgentExchange,
+  channelMessageVia,
+  channelRoundtableState,
+  connectorRequestText,
+} from '@lobechat/types';
 import type { SQL } from 'drizzle-orm';
 import { and, count, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { isEqual } from 'es-toolkit';
@@ -408,6 +413,7 @@ export class ChannelHistoryRepository {
               : null,
           messageCount: counted?.value ?? 0,
           root: clip(root),
+          roundtable: channelRoundtableState(thread.metadata) ?? null,
           run: await this.latestRun(tx, channelId, manifest, thread.id),
           status: thread.status,
           threadId: thread.id,
