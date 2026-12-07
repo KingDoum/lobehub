@@ -2,7 +2,7 @@
 
 > 对应补丁：`01-patches.md` -> **P-18**
 >
-> 状态：**实现完成，真实产品验收 4/5 通过，主持人综合结论待可用 provider key 后补验**
+> 状态：**服务端已部署；真实产品验收 4/5 通过，主持人综合结论待可用 provider key 后补验**
 >
 > 上游设计参考：[智能体间通信：当智能体不再和你说话](https://lobehub.com/zh/blog/agent-to-agent-messaging-2026)
 
@@ -86,6 +86,16 @@ synthesizing
 7. 主持人总结完成后记录 `conclusionMessageId`，状态改为 `completed`。
 
 每轮和总结都使用确定性的 `requestKey`。重复 callback、进程恢复或客户端重试不会重复创建同一轮 job。
+
+### 证据优先规则
+
+圆桌请求不是普通频道问答。每轮请求会明确要求参与者：
+
+- 先研究，再给立场；知识库只作为线索，不作为当前项目状态的证明。
+- 有 `lobe-local-system` 时，必须用它查看当前仓库、配置、Git 状态、迁移或运行结果；外部事实使用 `lobe-web-browsing`。
+- 回复开头必须有 `Evidence checked`，列出实际使用的工具、文件、命令或来源及得到的证据。
+- 没有现场证据时明确写 `LIVE EVIDENCE UNAVAILABLE`，并把相关结论标为未验证。
+- 圆桌 turn 不生成普通 Channel 的自动 opening，避免重复预热句或无意义的 `true`。
 
 ## 6. 数据模型
 
@@ -253,6 +263,26 @@ https://lobe.113096.xyz:4443/acceptance/803f0ec2-479c-455b-8b20-d10460dfd379
 - 没有使用 Agent Mock、伪造回复或伪造截图。
 
 验收中还发现并修复了停止后的计数问题：`cancelled` job 不再显示为 `failed`，而是单独计入 `stopped`。
+
+### 2026-12-07 部署补记
+
+Windows 客户端已经是圆桌版本，但生产 Docker 原先仍运行旧提交
+`b9c6181c0b`，因此点击“开始圆桌”时服务端返回：
+
+```text
+No procedure found on path "channel.startRoundtable"
+```
+
+现已把主站切换到同一 GHA run 的镜像
+`lobe-custom:release-v2.3.7-roundtable-f46d1d6`，revision 为
+`f46d1d6dd1a60e2b7192a8cd0b01ca1bc28d6cb4`。切换后：
+
+- 未认证调用 `channel.startRoundtable` 返回 `401 UNAUTHORIZED`，证明 procedure 已注册。
+- `/api/version` 返回 `2.3.7`，数据库迁移水位保持 `235`。
+- 部署前备份：`backups/lobe_pre_roundtable.20261207_160430.dump`。
+- 回退镜像保留：`lobe-custom:release-v2.3.7-p17`。
+
+真实 UI 讨论和主持人 synthesis 仍需用当前可正常回复的两个 Agent 重新发起一次圆桌验证。
 
 ## 12. 已知限制和后续开发顺序
 

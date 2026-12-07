@@ -764,6 +764,8 @@ export interface ChannelInputManifest {
   threadId: string | null;
   /** Main-channel prefix visible to this branch; null for main. */
   threadRootSequence: number | null;
+  /** Present on synthetic requests created by a Channel roundtable. */
+  roundtable?: ChannelMessageMetadata['roundtable'];
 }
 
 /** Flat audit payload: routing decisions, claims, stops, isolation reasons. */

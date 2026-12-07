@@ -64,6 +64,13 @@ describe('ChannelRoundtableService', () => {
       role: 'round',
       round: 1,
     });
+    const firstRequest = view.messages.find((entry) => entry.id === started.messageId);
+    expect(firstRequest?.content).toContain('Evidence checked');
+    expect(firstRequest?.content).toContain('lobe-local-system');
+    expect(firstRequest?.content).toContain('lobe-web-browsing');
+    expect(firstRequest?.content).toContain('LIVE EVIDENCE UNAVAILABLE');
+    expect(firstRequest?.content).toContain('knowledge base is background');
+    expect(firstRequest?.content).toContain('under 800 Chinese characters');
 
     const firstJobs = await jobsOf(db, started.messageId);
     expect(firstJobs.map(({ memberId }) => memberId).sort()).toEqual(
@@ -94,6 +101,8 @@ describe('ChannelRoundtableService', () => {
       (message) => message.metadata?.roundtable?.role === 'synthesize',
     );
     expect(synthesis).toBeDefined();
+    expect(synthesis?.content).toContain('Evidence checked');
+    expect(synthesis?.content).toContain('knowledge-base recollection');
     expect(await jobsOf(db, synthesis!.id)).toEqual([
       expect.objectContaining({ memberId: reviewer.id }),
     ]);

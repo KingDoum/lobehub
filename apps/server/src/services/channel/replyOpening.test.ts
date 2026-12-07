@@ -39,6 +39,7 @@ const candidate = {
   ],
   request: { author: { id: 'user-1', name: 'Mia', type: 'user' }, content: 'Why?', id: 'm3' },
   requesterUserId: 'user-1',
+  roundtable: false,
   threads: [],
   workspaceId: null,
 };
@@ -166,6 +167,16 @@ describe('openChannelReply', () => {
       ack: undefined,
       threadTitle: undefined,
     });
+  });
+
+  it('starts a roundtable turn without an acknowledgement or an opening message', async () => {
+    executions.openingCandidate.mockResolvedValue({ ...candidate, roundtable: true });
+    const opener = vi.fn();
+
+    await openChannelReply({} as never, 'channel', 'job', { createOpener: () => opener });
+
+    expect(opener).not.toHaveBeenCalled();
+    expect(executions.open).not.toHaveBeenCalled();
   });
 
   it('records a slow opener as an opening that changed nothing', async () => {

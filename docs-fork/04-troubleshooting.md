@@ -18,6 +18,7 @@
 | 站内通知中心空白 | `deliverInbox` 未接线或 `notifications` 无新行 | 见下文 §4 |
 | 容器内访问内网服务超时 | `NO_PROXY` 漏加 | 把内网地址加进 `NO_PROXY` |
 | `docker pull ghcr.io/...` 长时间无输出，像卡死 | daemon 未配代理，直连 GHCR | 见下文 §8 |
+| 开始圆桌立即失败，日志含 `No procedure found on path "channel.startRoundtable"` | Docker 主站镜像仍是圆桌功能之前的旧提交 | 按 fork SOP 部署包含该 commit 的 GitHub 镜像；前端新不代表后端新 |
 | 本地 `npx vitest` 报找不到依赖 | 本仓库没有根 `node_modules` | 以 CI 结果为准，见下文 §5 |
 | `git status` 出现一堆 `.bak.*` | 编辑工具产生的备份 | 见下文 §6 |
 
@@ -118,4 +119,24 @@ du -sb /vol1/docker/tmp; sleep 25; du -sb /vol1/docker/tmp
 
 **要真正提速**：给 daemon 配代理后重启 docker。⚠️ 重启 docker daemon 会重建所有容器（`live-restore: true` 可缓解，但仍属高风险操作，需挑无人使用的时机并提前记录回滚点）。
 
-**注意**：`registry-mirrors` 只对 docker.io 生效，**对 ghcr.io 无效**，加镜像源解决不了这个问题。
+**2026-12-07 补充：`ghcr.io/v2` 直接 `EOF`**
+
+`docker pull` 与普通 `skopeo copy` 都可能在 `Get "https://ghcr.io/v2/": EOF`
+阶段失败，但 `curl`、token API 和 tag 列表正常。此时用 `skopeo` 并关闭 Go
+HTTP/2：
+
+```bash
+GODEBUG=http2client=0 \
+HTTPS_PROXY=http://127.0.0.1:7890 \
+HTTP_PROXY=http://127.0.0.1:7890 \
+/tmp/skopeo copy --policy /tmp/policy.json \
+  --src-authfile "$HOME/.docker/config.json" \
+  --dest-daemon-host unix:///var/run/docker.sock \
+  --retry-times 5 \
+  docker://ghcr.io/kingdoum/lobehub:sha-<短sha7位> \
+  docker-daemon:lobe-custom:release-vX.X.X-<后缀>
+```
+
+本次 `sha-f46d1d6` 在关闭 HTTP/2 后约 1 分钟拉取完成；在此之前默认
+HTTP/2 连续 5 次都在握手阶段报 `EOF`。`registry-mirrors` 本身不处理
+ghcr.io 的代理问题；`ghcr.nju.edu.cn` 只是可替换的匿名前缀源，本次实测返回 502。

@@ -67,17 +67,26 @@ const modeInstruction = (mode: ChannelRoundtableMode) => {
   }
 };
 
+const evidenceProtocol = [
+  'Research before taking a position. The knowledge base is background and a lead list, not proof of the current project state.',
+  'Use live primary tools when available. For the current repository, configuration, Git state, migrations or runtime, use lobe-local-system (globFiles, grepContent, readFile, runCommand) or lobe-skills.execScript. For current upstream documentation, releases or public APIs, use lobe-web-browsing.',
+  'Verify facts that can change the decision. Do not present remembered or knowledge-base details about the current revision, tool support, patch count, migration level or official behavior as current facts.',
+  'Start with a section named "Evidence checked". List the actual tools, files, commands or sources you used and the concrete fact each established. Explore at least one alternative interpretation or disconfirming check before settling.',
+  'If live evidence is unavailable or a check fails, write "LIVE EVIDENCE UNAVAILABLE" and label the affected claims as unverified. Never silently substitute knowledge-base text for live evidence.',
+];
+
 const roundPrompt = (state: ChannelRoundtableState) => {
   const action =
     state.currentRound === 1
-      ? 'Give your initial position. Do not merely restate the agenda.'
-      : 'Read the earlier replies in this Thread. Do not repeat them. Focus on corrections, disagreements, and missing evidence.';
+      ? 'Research first, then give your initial position. Do not merely restate the agenda.'
+      : 'Read the earlier replies and their Evidence checked sections. Do not repeat them. Inspect a new live source when it could change the decision, then focus on corrections, disagreements, and missing evidence.';
   return [
     `Round ${state.currentRound}/${state.maxRounds}: ${state.agenda}`,
+    ...evidenceProtocol,
     modeInstruction(state.mode),
     action,
     'Reply in the language of the agenda unless quoted source material requires another language.',
-    'Keep the reply concise and do not @mention other participants.',
+    'Keep the reply under 800 Chinese characters or 500 English words and do not @mention other participants.',
   ].join('\n\n');
 };
 
@@ -86,6 +95,7 @@ const synthesisPrompt = (state: ChannelRoundtableState) =>
     `You are the host. Conclude this roundtable after ${state.currentRound}/${state.maxRounds} rounds.`,
     `Topic: ${state.agenda}`,
     'Use the public discussion in this Thread. Do not invent agreement or evidence.',
+    'Treat only facts backed by an Evidence checked entry as live evidence. Mark conclusions that depend on knowledge-base recollection or reasoning alone as unverified, and put unresolved evidence gaps under open questions.',
     'Reply in the language of the agenda unless quoted source material requires another language.',
     'Return these sections:',
     '1. Consensus',

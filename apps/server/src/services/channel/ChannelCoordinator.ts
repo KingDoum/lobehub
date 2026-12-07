@@ -1,5 +1,6 @@
 import { A2uiIdentifier } from '@lobechat/builtin-tool-a2ui';
 import { ChannelIdentifier } from '@lobechat/builtin-tool-channel';
+import { LocalSystemIdentifier } from '@lobechat/builtin-tool-local-system';
 import {
   SHARE_VISITOR_MAX_FILE_SIZE,
   SHARE_VISITOR_MAX_FILES_PER_TURN,
@@ -547,7 +548,11 @@ export class ChannelCoordinator {
         throw new Error('The Channel dispatch lease expired before submission');
       const result = await this.service(topic.userId, workspaceId, !!share).execAgent({
         // A reply may answer with a card; its surfaces publish with the reply's text.
-        additionalPluginIds: [ChannelIdentifier, A2uiIdentifier],
+        additionalPluginIds: [
+          ChannelIdentifier,
+          A2uiIdentifier,
+          ...(job.manifest?.roundtable ? [LocalSystemIdentifier] : []),
+        ],
         agentId: member.agentId,
         agentConfigSnapshot: config,
         // No device picked in the Channel: the requester's own device for this Agent applies.

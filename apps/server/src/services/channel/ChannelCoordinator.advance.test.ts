@@ -374,6 +374,27 @@ describe('Channel concurrent startup', () => {
     expect(prompt).toContain('收到，我先翻一下昨天的报错日志。');
   });
 
+  it('adds project tools only for roundtable turns', async () => {
+    const claim = executions.claim.getMockImplementation()!;
+    executions.claim.mockImplementation(async (...args: Parameters<typeof claim>) => {
+      const claimed = await claim(...args);
+      return {
+        ...claimed,
+        job: {
+          ...claimed.job,
+          manifest: {
+            ...claimed.job.manifest,
+            roundtable: { maxRounds: 3, role: 'round', round: 1 },
+          },
+        },
+      };
+    });
+
+    await coordinator(1).advance('channel');
+
+    expect(execAgent.mock.calls[0][0].additionalPluginIds).toContain('lobe-local-system');
+  });
+
   it('tells the run which other Agents the request asked, by name and role', async () => {
     executions.coAddressed.mockResolvedValue([
       { name: 'Alien', title: 'Growth engineer' },
