@@ -40,9 +40,15 @@ export interface GotifyNotification {
   url?: string;
 }
 
-/** Whether this deployment has a usable Gotify configuration. */
+/**
+ * Whether this deployment has a usable push configuration (ntfy or Gotify).
+ * Both channels feed the same notification hooks, so "configured" means either.
+ */
 export const isGotifyConfigured = (): boolean =>
-  Boolean(process.env.GOTIFY_URL && process.env.GOTIFY_TOKEN);
+  Boolean(
+    (process.env.NTFY_URL && process.env.NTFY_TOKEN) ||
+      (process.env.GOTIFY_URL && process.env.GOTIFY_TOKEN),
+  );
 
 /** Renders a duration in milliseconds as a short human label, or nothing when unknown. */
 export const formatDuration = (duration: number | undefined): string | undefined => {
@@ -92,50 +98,119 @@ const shouldSkipByQuietPeriod = (dedupeKey: string): boolean => {
   return false;
 };
 
+/** Whether this deployment has a usable ntfy configuration. */
+export const isNtfyConfigured = (): boolean =>
+  Boolean(process.env.NTFY_URL && process.env.NTFY_TOKEN);
+
 /**
- * Delivers one notification to Gotify.
+ * ntfy uses a 1-5 priority scale; Gotify uses 0-10. Map into the ntfy range so
+ * existing call sites can keep passing Gotify-style values.
+ */
+const toNtfyPriority = (priority: number | undefined): number => {
+  if (priority === undefined) return 3;
+  if (priority >= 8) return 5;
+  if (priority >= 6) return 4;
+  if (priority >= 3) return 3;
+  if (priority >= 1) return 2;
+  return 1;
+};
+
+/** Delivers one notification through ntfy (native POST, no bridge involved). */
+const sendNtfy = async (
+  notification: GotifyNotification,
+  baseUrl: string,
+  token: string,
+  timeoutMs: number,
+): Promise<void> => {
+  const payload: Record<string, unknown> = {
+    message: notification.message,
+    priority: toNtfyPriority(notification.priority),
+    title: notification.title,
+    topic: process.env.NTFY_TOPIC || 'gotify',
+  };
+
+  if (notification.url) payload.click = notification.url;
+
+  const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/`, {
+    body: JSON.stringify(payload),
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    method: 'POST',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+
+  if (!response.ok) {
+    console.warn(`[ntfy] delivery failed with HTTP ${response.status}`);
+  }
+};
+
+/** Delivers one notification through Gotify (kept as a fallback channel). */
+const sendGotify = async (
+  notification: GotifyNotification,
+  baseUrl: string,
+  token: string,
+  timeoutMs: number,
+): Promise<void> => {
+  const payload: Record<string, unknown> = {
+    message: notification.message,
+    priority: notification.priority ?? 0,
+    title: notification.title,
+  };
+
+  if (notification.url) {
+    payload.extras = {
+      'client::display': { contentType: 'text/markdown' },
+      'client::notification': { click: { url: notification.url } },
+    };
+  }
+
+  const response = await fetch(
+    `${baseUrl.replace(/\/+$/, '')}/message?token=${encodeURIComponent(token)}`,
+    {
+      body: JSON.stringify(payload),
+      headers: { 'Content-Type': 'application/json' },
+      method: 'POST',
+      signal: AbortSignal.timeout(timeoutMs),
+    },
+  );
+
+  if (!response.ok) {
+    console.warn(`[gotify] delivery failed with HTTP ${response.status}`);
+  }
+};
+
+/**
+ * Delivers one notification.
+ *
+ * Channel order: **ntfy first**, then Gotify as a fallback. ntfy is the
+ * self-hosted primary channel since 2026-12-09 (native HTTP, no polling
+ * bridge); Gotify stays available for deployments that never migrated.
  *
  * Resolves regardless of outcome: unconfigured deployments return immediately,
  * and delivery failures are logged and swallowed.
  */
 export const sendGotifyNotification = async (notification: GotifyNotification): Promise<void> => {
-  const baseUrl = process.env.GOTIFY_URL;
-  const token = process.env.GOTIFY_TOKEN;
+  const ntfyUrl = process.env.NTFY_URL;
+  const ntfyToken = process.env.NTFY_TOKEN;
+  const gotifyUrl = process.env.GOTIFY_URL;
+  const gotifyToken = process.env.GOTIFY_TOKEN;
 
-  if (!baseUrl || !token) return;
+  const useNtfy = Boolean(ntfyUrl && ntfyToken);
+  if (!useNtfy && !(gotifyUrl && gotifyToken)) return;
 
   if (shouldSkipByQuietPeriod(notification.dedupeKey ?? notification.title)) return;
 
+  const timeoutMs = readNonNegativeNumber(process.env.GOTIFY_TIMEOUT_MS, DEFAULT_TIMEOUT_MS);
+
   try {
-    const payload: Record<string, unknown> = {
-      message: notification.message,
-      priority: notification.priority ?? 0,
-      title: notification.title,
-    };
-
-    if (notification.url) {
-      payload.extras = {
-        'client::display': { contentType: 'text/markdown' },
-        'client::notification': { click: { url: notification.url } },
-      };
+    if (useNtfy) {
+      await sendNtfy(notification, ntfyUrl as string, ntfyToken as string, timeoutMs);
+      return;
     }
-
-    const response = await fetch(
-      `${baseUrl.replace(/\/+$/, '')}/message?token=${encodeURIComponent(token)}`,
-      {
-        body: JSON.stringify(payload),
-        headers: { 'Content-Type': 'application/json' },
-        method: 'POST',
-        signal: AbortSignal.timeout(
-          readNonNegativeNumber(process.env.GOTIFY_TIMEOUT_MS, DEFAULT_TIMEOUT_MS),
-        ),
-      },
-    );
-
-    if (!response.ok) {
-      console.warn(`[gotify] delivery failed with HTTP ${response.status}`);
-    }
+    await sendGotify(notification, gotifyUrl as string, gotifyToken as string, timeoutMs);
   } catch (error) {
-    console.warn('[gotify] delivery error:', error instanceof Error ? error.message : error);
+    console.warn('[notify] delivery error:', error instanceof Error ? error.message : error);
   }
 };
