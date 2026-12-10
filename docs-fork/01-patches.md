@@ -276,6 +276,8 @@
 
 ## P-16 AIHubMix 补 Nano Banana 2.1 图片模型卡
 
+> **状态（2026-12-10）**：硬编码卡已移除，改由 P-19 的 `LOBE_EXTRA_IMAGE_MODELS` 提供；`aihubmix/image.ts` 回到上游两张卡（Nano Banana 2 Lite / GPT Image 2）。保留本节作为根因判据。
+
 - **commit**：`68c543c7eb`
 - **文件**：`packages/model-bank/src/aiModels/aihubmix/image.ts`（+30 / −1）
 - **上游状态**：未吸收。上游 canary（2026-12-05 抓取）的 `aihubmix/image.ts` 只有 Lite / GPT Image 2 两张卡，`IMAGE_GENERATION_MODEL_WHITELIST` 也不含 `gemini-nano-banana-2.1`。
@@ -403,3 +405,51 @@ docker exec lobe-database sh -c 'echo $CRAWLER_IMPLS'  → browserless,tavily,na
   - 迁移水位保持 `235`；备份为 `backups/lobe_pre_roundtable.20261207_160430.dump`。回退镜像保留 `lobe-custom:release-v2.3.7-p17`。
   - 证据优先版本：GHA run `47785394194`，commit `59161c92fe9b80926efcb62f371acbd277dddd20`，镜像 `lobe-custom:release-v2.3.7-evidence-59161c9` 已部署；备份 `backups/lobe_pre_evidence.20261207_171600.dump`。
 - **rebase 风险**：中。核心落在恢复后的 Channel 模块和 `ChannelCoordinator`，升级时需重跑上述测试。
+
+---
+
+## P-19 图片模型卡改由环境变量声明（取代 P-16 的硬编码卡）
+
+- **文件**：
+  - 新增 `apps/server/src/globalConfig/extraImageModels.ts`
+  - 修改 `apps/server/src/globalConfig/genServerAiProviderConfig.ts`
+  - 修改 `packages/model-bank/src/index.ts`（根导出图片参数 preset）
+  - 修改 `packages/model-bank/src/aiModels/aihubmix/image.ts`（删掉 2.1 与 3 的硬编码卡，回到上游两张）
+  - 新增测试 `apps/server/src/globalConfig/__tests__/extraImageModels.test.ts`、`extraImageModels.integration.test.ts`
+- **状态**：代码已改，待构建部署
+
+**动机**：上游每出一张新出图模型，旧做法都要改 `aihubmix/image.ts` + 重建镜像（P-16 一趟约 18 分钟）。改成一个环境变量后，新增模型只需改 env + 重启容器。
+
+**为什么现成机制不够**（三条，均已核对源码）：
+
+1. `AIHUBMIX_MODEL_LIST` 只控制启用/禁用，`src/utils/server/parseModels.ts` 的语法支持 `id=显示名` 与 `id<上下文:reasoning:vision:fc:file:video:search:imageOutput>`，**不能指定 `type`，也不能带 `parameters`**；
+2. `IMAGE_GENERATION_MODEL_WHITELIST` 是硬编码 `as const`，且派生卡只带 `CHAT_MODEL_IMAGE_GENERATION_PARAMS`（prompt + imageUrls），没有分辨率/画幅；
+3. 图片页数据源是 `enabledAiModels`（`src/store/aiInfra/slices/aiProvider/action.ts` 的 `getImageModelList`），它按 `type==='image'` 过滤，而该列表由 `packages/database/src/repositories/aiInfra/index.ts` 的 `fetchBuiltinModels` 从 `providerConfigs[provider].serverModelLists` 合并得出——所以注入点是 `genServerAiProviderConfig`，不是 runtime 的 `postProcessModelList`。
+
+**机制**：
+
+```bash
+LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","displayName":"Nano Banana 3","preset":"nanoBanana2","resolution":["1K","2K","4K"],"releasedAt":"2026-12-08","pricePerImage":0.0336}]'
+```
+
+- `id` 写**上游模型 id**（不带 `:image`）；卡注册为 `<id>:image`，出图运行时再剥离后缀。
+- `preset` 可选 `nanoBanana` / `nanoBanana2` / `nanoBanana2Lite` / `nanoBananaPro` / `gptImage2`，默认 `nanoBanana2`；`aspectRatio` / `resolution` 可覆盖。
+- `pricePerImage` 简写生成 `{ approximatePricePerImage, units: [] }`；需要细项时直接给 `pricing`。
+- 解析结果按 raw 值缓存，JSON 非法时 `console.error` 并降级为空列表，**不会阻断启动**。
+
+**两处必须守住的边界**：
+
+1. `enabledModels === undefined` 表示"没有允许清单、全部启用"。此时**不能**追加，否则会把 provider 变成"只启用这一张图"。代码只在 `enabledModels` 已存在时追加。
+2. 参数 preset 表必须**惰性求值**：`genServerAiProviderConfig.test.ts` 里 `vi.mock('model-bank')` 是完整 mock，模块顶层展开 `gptImage2Schema` 会在 import 阶段直接抛 `No "gptImage2Schema" export`，把无关测试全部带挂。
+
+**验证**：
+
+- `vitest run apps/server/src/globalConfig/__tests__/extraImageModels.test.ts`：7 passed（解析、后缀去重、非法项跳过、非法 JSON 降级、缓存）。
+- `vitest run apps/server/src/globalConfig/__tests__/extraImageModels.integration.test.ts`：5 passed（并入 `serverModelLists`、`enabledModels` 为 undefined 时不动、已有清单追加、`serverModelLists` 为 undefined 时仍生效、内置卡同 id 不重复）。
+- `vitest run apps/server/src/globalConfig/genServerAiProviderConfig.test.ts`：12 passed（未破坏既有行为）。
+- 类型：全量 `tsc -p apps/server/tsconfig.json` 在当前设备 OOM（4GB heap，机器剩余约 8GB），改用最小依赖图 `files` 定向检查 → 零错误；`packages/model-bank` 的 `tsc` 对本改动文件零错误。**本地未跑全量 type-check，以 CI 构建为准。**
+- `oxlint` 在当前设备报 `Illegal instruction`（CPU 指令集不兼容），本地未跑 lint，以 CI 为准。
+
+**rebase 风险**：低。主体是新增文件；`genServerAiProviderConfig.ts` 只加一段合并逻辑；`aihubmix/image.ts` 删到与上游一致，反而减少冲突面。
+
+**回退**：删掉 `.env` 里的 `LOBE_EXTRA_IMAGE_MODELS` 并重启容器即可回到"无 env 卡"状态；代码回退只需 revert 本补丁 commit。
