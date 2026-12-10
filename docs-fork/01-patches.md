@@ -1,9 +1,9 @@
 # 补丁台账
 
-> **基线**：`v2.3.4` ｜ **相对上游**：21 个 commit / 35 个文件 / +1686 −63  
-> **最后核对**：2026-11-23（`git log --oneline HEAD --not v2.3.4` ｜ `git diff --stat v2.3.4 HEAD`）
+> **基线**：`v2.3.7` ｜ **相对上游**：47 个 commit / 568 个文件（含 Channel 恢复 483 个）/ +76548 −311
+> **最后核对**：2026-12-10（`git log --oneline HEAD --not v2.3.7` ｜ `git diff --stat v2.3.7 HEAD` ｜ `lobehub-ops status`）
 
-本文件是 fork 补丁的**唯一事实源**。飞书 SOP 只记了其中约 11 个，以这里为准。
+本文件是 fork 补丁的**唯一事实源**。飞书《LobeHub Fork 维护指南》已滞后于代码，不再作为操作依据；部署与回滚统一走 `lobehub-ops`（见 `03-deploy-topology.md`）。
 
 ## 一览
 
@@ -23,8 +23,11 @@
 | P-12 | 自定义构建 CI（GHA → GHCR + Windows Desktop）                 | 1      | 已部署            |
 | P-13 | MCP 连接器描述透传                                            | 2      | 已部署 / 已验证   |
 | P-14 | 定时任务成功推送独立开关（`GOTIFY_NOTIFY_SCHEDULED_TASK_OK`） | 1      | 已部署            |
+| P-15 | 恢复开源版「频道（Channel）」                                 | 483    | 已部署            |
+| P-16 | AIHubMix 补 Nano Banana 2.1 图片模型卡                        | 1      | 已被 P-19 取代    |
 | P-17 | 搜索 provider 网络级失败重试（含回归测试）                    | 2      | 已部署 / 已验证   |
 | P-18 | Channel 多 Agent 圆桌（Thread 持久编排）                      | 23     | 已部署 / 部分验收 |
+| P-19 | 图片模型卡改由 `LOBE_EXTRA_IMAGE_MODELS` 声明（取代 P-16 硬编码卡） | 6      | 代码已改 / 待部署 |
 
 ---
 

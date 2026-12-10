@@ -1,6 +1,6 @@
 # 故障速查
 
-> 只记**本 fork 特有**或**反复踩过**的坑。通用 LobeHub 问题见飞书《LobeHub Fork 维护指南》。
+> 只记**本 fork 特有**或**反复踩过**的坑。补丁本身查 `01-patches.md`，升级/部署操作查 `lobehub-ops`（知识库手册）。
 
 ## 症状 → 原因 → 处理
 
@@ -72,11 +72,25 @@
 
 **已知边界**：手机**系统级**推送受 FCM SenderId 归属限制（官方 APP 的 token 属于 LobeHub 官方 EAS 项目），自部署实测 `403 SENDER_ID_MISMATCH`。站内通知通 ≠ 系统推送通。
 
-## §5 本地跑不了测试
+## §5 本地质量检查的真实边界（2026-12-10 修正）
 
-本仓库**没有根 `node_modules`**（依赖只在 GHA 里安装）。本地 `npx vitest` 会报找不到模块。
+旧版这里写「没有根 `node_modules`」，**已过期**。实测根 `node_modules` 在，测试可以本地跑：
 
-**处理**：用 CI 的类型检查 / 构建结果代替；在交付记录里明确写「本地未跑，以 CI 为准」。不要为了跑测试去装全量依赖（体积大、耗时长、收益低）。
+```bash
+# 包内测试（用包自己的 vitest 配置）
+cd packages/model-bank && ../../node_modules/.bin/vitest run src/aiModels/__tests__/index.test.ts
+# apps/server 测试（根配置只收 apps/server + src）
+./node_modules/.bin/vitest run apps/server/src/globalConfig/__tests__/xxx.test.ts
+```
+
+**本机确实不可用的两项，以 CI 为准**：
+
+| 项 | 现象 | 替代做法 |
+|-|-|-|
+| `tsc -p apps/server/tsconfig.json --noEmit` | 约 75 秒后 OOM（`Ineffective mark-compacts near heap limit`，4GB heap） | 建最小 tsconfig：`extends` 原配置 + `"include": []` + `files` 只列改动文件 + `types: []`，再用 `NODE_OPTIONS=--max-old-space-size=6000` 跑 |
+| `oxlint` | `Illegal instruction`（SIGILL，CPU 指令集不兼容），导致 pre-commit 失败 | `git commit --no-verify`，在交付记录写明「本地 lint 未跑，以 CI 为准」 |
+
+注意：定向 tsc 若报 `TS2688 Cannot find type definition file for 'vitest/globals'`，那是环境缺类型库；去掉测试文件或加 `"types": []` 后可看到真实错误——**不要把它当成唯一错误就收工**，本次就是靠这一步才发现 `providerId` 不存在于 `AiFullModelCard`。
 
 ## §6 `.bak.*` 文件混进 git
 
