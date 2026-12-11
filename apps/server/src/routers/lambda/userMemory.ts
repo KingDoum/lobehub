@@ -348,7 +348,7 @@ export const userMemoryRouter = router({
         const topicBatch = await executor.getTopicsForUser(
           {
             userId: ctx.userId,
-            workspaceId: ctx.workspaceId,
+            workspaceId: ctx.workspaceId ?? undefined,
             from: input.fromDate,
             to: input.toDate,
             forceAll: false,
@@ -384,7 +384,7 @@ export const userMemoryRouter = router({
             const extracted = await executor.extractTopic({
               topicId,
               userId: ctx.userId,
-              workspaceId: ctx.workspaceId,
+              workspaceId: ctx.workspaceId ?? undefined,
               source: MemorySourceType.ChatTopic,
               layers: [],
               forceAll: false,

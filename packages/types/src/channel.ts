@@ -1,9 +1,11 @@
-import type { LobeAgentConfig } from './agent';
+import type { LobeAgentAgencyConfig, LobeAgentConfig } from './agent';
 import {
   EXTERNAL_AGENT_TYPES,
   LocalExecutionHeterogeneousAgentTypeSchema,
 } from './agent/heterogeneousAgent';
 import type { ChannelAgentAccessCard } from './agentAccess';
+import type { ChannelReplyError } from './channelReplyError';
+import { getWorkingDirEffectivePath } from './workingDir';
 import type { ChannelAsk, ChannelMessageKind } from './channelAsk';
 import type { ChannelMessageCredential } from './channelCredential';
 import type { ChannelPublicMember } from './channelMember';
@@ -647,6 +649,8 @@ export interface ChannelThreadPage {
   /** Cursor for the next older page: the last threadId here. `null` when this is the last page. */
   nextBefore: string | null;
   threads: ChannelThreadSummary[];
+}
+
 export interface ChannelStopThreadParams {
   reason?: string;
   threadId: string;
@@ -1224,3 +1228,142 @@ export interface ChannelMessageFavoriteSnapshot {
   sequence: number;
   threadId: string | null;
 }
+
+// ---------------------------------------------------------------------------
+// fork: 上游 v2.3.8 起把这些 Channel 契约移出 OSS，而本部署恢复的 Channel 实现仍在用。
+// 按 v2.3.7 原样保留，避免升级后类型与行为一起消失。
+// ---------------------------------------------------------------------------
+export const CHANNEL_LIMITS = {
+  /** Files attached to one message. */
+  attachments: 20,
+  /** Characters in one message. */
+  contentLength: 100_000,
+  /** Characters in a channel name. */
+  titleLength: 100,
+} as const;
+
+export const CHANNEL_DELETED_USER_NAME = 'Deleted user';
+
+export const CHANNEL_DELETED_AGENT_NAME = 'Deleted agent';
+
+export interface ChannelJoinableItem {
+  createdAt: Date;
+  /** What clients show as its name; see `ChannelListItem.displayTitle`. */
+  displayTitle: string;
+  id: string;
+  /** Active people in it, Agents not counted. */
+  memberCount: number;
+  projectId: string | null;
+  title: string;
+}
+
+export interface ChannelAgentExchange {
+  hops: number;
+  origin: ChannelRelayOrigin;
+}
+
+export const channelAgentExchange = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): ChannelAgentExchange | undefined => {
+  const exchange = metadata?.exchange as
+    { hops?: unknown; origin?: Partial<ChannelRelayOrigin> } | undefined;
+  const { hops, origin } = exchange ?? {};
+  if (typeof origin?.channelId !== 'string') return;
+  return {
+    hops: typeof hops === 'number' && Number.isSafeInteger(hops) && hops > 0 ? hops : 1,
+    origin: { channelId: origin.channelId, threadId: origin.threadId ?? null },
+  };
+};
+
+export const isChannelRuntime = (runtime: string): runtime is ChannelRuntime =>
+  (CHANNEL_RUNTIMES as readonly string[]).includes(runtime);
+
+export const isRemoteChannelRuntime = (runtime: string) =>
+  ((EXTERNAL_RUNTIMES as readonly string[]) as readonly string[]).includes(runtime);
+
+export const defaultChannelAgentDirectory = (
+  agencyConfig: Pick<LobeAgentAgencyConfig, 'workingDirByDevice'> | null | undefined,
+  deviceId: string,
+  deviceDefaultCwd?: string | null,
+): string | undefined =>
+  getWorkingDirEffectivePath(agencyConfig?.workingDirByDevice?.[deviceId]) ||
+  deviceDefaultCwd ||
+  undefined;
+
+// ---------------------------------------------------------------------------
+// fork: 上游 v2.3.8 起把这些 Channel/类型契约移出 OSS，本部署恢复的 Channel 实现仍在用；
+// 按 v2.3.7 原名原样保留。上游若改名，两条并存不影响。
+// ---------------------------------------------------------------------------
+export interface ChannelDeviceGrantItem {
+  agentId: string | null;
+  agentName: string | null;
+  channelId: string;
+  channelTitle: string;
+  createdAt: Date;
+  decidedAt: Date | null;
+  deviceId: string;
+  deviceName: string | null;
+  id: string;
+  memberId: string;
+  requesterName: string | null;
+  requesterUserId: string | null;
+  status: ChannelMemberGrantStatus;
+  workingDirectory: string;
+}
+
+export interface ChannelRelayOrigin {
+  channelId: string;
+  threadId: string | null;
+}
+
+export type ChannelRoutingMode = 'decision' | 'fallback';
+
+export const channelMessageDeletedAt = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): Date | null => {
+  const deletedAt = metadata?.deletedAt;
+  return typeof deletedAt === 'string' ? new Date(deletedAt) : null;
+};
+
+export const channelMessageEditedAt = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): Date | null => {
+  const editedAt = metadata?.editedAt;
+  return typeof editedAt === 'string' ? new Date(editedAt) : null;
+};
+
+export const channelMessageReceipt = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): ChannelMessageReceipt | undefined => {
+  const receipt = metadata?.receipt as Partial<ChannelMessageReceipt> | undefined;
+  return typeof receipt?.channelId === 'string' &&
+    typeof receipt.channelTitle === 'string' &&
+    typeof receipt.messageId === 'string'
+    ? {
+        ...(typeof receipt.agent?.agentId === 'string' &&
+          typeof receipt.agent.name === 'string' && {
+            agent: { agentId: receipt.agent.agentId, name: receipt.agent.name },
+          }),
+        channelId: receipt.channelId,
+        channelTitle: receipt.channelTitle,
+        messageId: receipt.messageId,
+      }
+    : undefined;
+};
+
+export const channelMessageReplyError = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): ChannelReplyError | undefined => {
+  const error = metadata?.replyError as Partial<ChannelReplyError> | undefined;
+  return typeof error?.jobId === 'string' && typeof error.summary === 'string'
+    ? ({
+        ...error,
+        actions: Array.isArray(error.actions) ? error.actions : [],
+        attempts: typeof error.attempts === 'number' ? error.attempts : 1,
+        occurredAt: typeof error.occurredAt === 'string' ? error.occurredAt : '',
+      } as ChannelReplyError)
+    : undefined;
+};
+
+// fork: 以下为上游移出 OSS 的内部辅助函数/类型，按 v2.3.7 原样保留。
+const REMOTE_RUNTIMES = REMOTE_HETEROGENEOUS_AGENT_CONFIGS.map(({ type }) => type);

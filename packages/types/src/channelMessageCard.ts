@@ -1,6 +1,7 @@
+import { surfacesToText, toSurfaceRecords } from '@lobehub/a2ui/records';
 import type { A2uiSurfaceRecord } from '@lobehub/a2ui/types';
 
-import type { ChannelMemberGrantStatus } from './channel';
+import type { ChannelMemberGrantStatus, ChannelMessageMetadata } from './channel';
 
 /**
  * `metadata.deviceGrant` of the message an Agent posts in its direct conversation with a device
@@ -107,3 +108,126 @@ export interface ChannelConnectorRequestResult {
  * its stored record, with `state` set once a person acted on it.
  */
 export type ChannelMessageSurface = A2uiSurfaceRecord;
+
+// ---------------------------------------------------------------------------
+// fork: 上游 v2.3.8 起把这些 Channel 契约移出 OSS，而本部署恢复的 Channel 实现仍在用。
+// 按 v2.3.7 原样保留，避免升级后类型与行为一起消失。
+// ---------------------------------------------------------------------------
+export const channelMessageConnector = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): ChannelConnectorRequest | undefined => {
+  const request = metadata?.connector as Partial<ChannelConnectorRequest> | undefined;
+  if (
+    typeof request?.agentId !== 'string' ||
+    typeof request.identifier !== 'string' ||
+    !CONNECTOR_SOURCES.has(request.source as ChannelConnectorSource)
+  )
+    return undefined;
+  const custom = request.source === 'custom';
+  if (custom && typeof request.url !== 'string') return undefined;
+  return {
+    agentId: request.agentId,
+    auth: custom ? (request.auth === 'oauth' ? 'oauth' : 'none') : null,
+    identifier: request.identifier,
+    name: typeof request.name === 'string' && request.name ? request.name : request.identifier,
+    reason: typeof request.reason === 'string' && request.reason ? request.reason : null,
+    source: request.source as ChannelConnectorSource,
+    url: custom ? (request.url as string) : null,
+  };
+};
+
+export const channelSurfacesText = (surfaces: ChannelMessageSurface[]) => surfacesToText(surfaces);
+
+export const connectorRequestText = (request: ChannelConnectorRequest) =>
+  `[Connector request] Connect ${request.name} so this Agent can use it.${
+    request.reason ? ` ${request.reason}` : ''
+  }`;
+
+export const deviceGrantRequestText = (request: ChannelDeviceGrantRequest) =>
+  `[Device request] ${request.requesterName || 'A member'} asks to run ${
+    request.agentName || 'this Agent'
+  } in "${request.channelTitle}" on ${request.deviceName || request.deviceId} (${
+    request.workingDirectory
+  }).`;
+
+// ---------------------------------------------------------------------------
+// fork: 上游 v2.3.8 起把这些 Channel/类型契约移出 OSS，本部署恢复的 Channel 实现仍在用；
+// 按 v2.3.7 原名原样保留。上游若改名，两条并存不影响。
+// ---------------------------------------------------------------------------
+export interface ChannelPostMessageParams {
+  /** Another Channel the Agent is a member of; omit for the Channel it is answering in. */
+  channelId?: string;
+  /** The post's own words; may be empty when it carries cards. */
+  content?: string;
+  /**
+   * Carry the cards this run drew (`lobe-a2ui.renderUI`) and has not posted yet. Default true;
+   * false posts none.
+   */
+  includeCards?: boolean;
+  /**
+   * The cards to carry instead, by `surfaceId`: each one's latest drawing, even one already posted.
+   */
+  surfaceIds?: string[];
+  /** A Thread of that Channel; omit for its main timeline. */
+  threadId?: string;
+  /**
+   * A person (from `listChannels`) to post to directly instead: the post lands in their direct
+   * conversation with the Agent, opened for them when there is none. Not with `channelId`.
+   */
+  userId?: string;
+}
+
+export interface ChannelPostedMessage {
+  /**
+   * With `userId`: the person cannot use the Agent yet, so their reply waits for its owner's
+   * approval (an access request card in the owner's direct conversation with it).
+   */
+  awaitingApproval?: boolean;
+  /** How many cards went out with it. */
+  cards: number;
+  channelId: string;
+  channelTitle: string;
+  messageId: string;
+  /** With `userId`: the person whose direct conversation it landed in. */
+  person?: string;
+  /** The cards it carried; neither a later post nor the run's own answer carries them again. */
+  surfaceIds?: string[];
+  /** The Thread it is in; null on the main timeline. */
+  threadId: string | null;
+  /** Absent for a person's direct conversation, which only that person opens. */
+  url?: string;
+}
+
+export const channelMessageDeviceGrant = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): ChannelDeviceGrantRequest | undefined => {
+  const request = metadata?.deviceGrant as Partial<ChannelDeviceGrantRequest> | undefined;
+  return typeof request?.grantId === 'string' &&
+    typeof request.channelId === 'string' &&
+    typeof request.deviceId === 'string' &&
+    typeof request.workingDirectory === 'string'
+    ? {
+        agentName: request.agentName ?? null,
+        channelId: request.channelId,
+        channelTitle: request.channelTitle ?? '',
+        deviceId: request.deviceId,
+        deviceName: request.deviceName ?? null,
+        grantId: request.grantId,
+        requesterName: request.requesterName ?? null,
+        requesterUserId: request.requesterUserId ?? null,
+        workingDirectory: request.workingDirectory,
+      }
+    : undefined;
+};
+
+export const channelMessageSurfaces = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): ChannelMessageSurface[] => toSurfaceRecords(metadata?.surfaces);
+
+// fork: 以下为上游移出 OSS 的内部辅助函数/类型，按 v2.3.7 原样保留。
+const CONNECTOR_SOURCES = new Set<ChannelConnectorSource>([
+  'composio',
+  'custom',
+  'lobehub',
+  'official',
+]);
