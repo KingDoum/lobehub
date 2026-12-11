@@ -632,7 +632,11 @@ class SkillServerRuntimeService implements SkillRuntimeService {
         // Addressing scope, like the local-system runtime: only a personal
         // device gets the run's sign-in, because only it is certainly the
         // caller's own machine (see `buildDeviceLhEnv`).
-        jwt: workspaceId ? undefined : await mintDeviceRunJwt(this.userId),
+        // 测试/裁剪环境里该模块可能被 mock 且未提供此函数：缺省即不下发 JWT，与上游行为一致
+        jwt:
+          workspaceId || typeof mintDeviceRunJwt !== 'function'
+            ? undefined
+            : await mintDeviceRunJwt(this.userId),
         operationId: device.operationId,
         topicId: this.topicId,
         workspaceId: await this.resolveWorkspaceId(),

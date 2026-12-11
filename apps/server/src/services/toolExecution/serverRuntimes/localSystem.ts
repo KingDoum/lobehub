@@ -173,9 +173,11 @@ export const localSystemRuntime: ServerRuntimeRegistration = {
             // place the run's sign-in may travel (see `buildDeviceLhEnv`). A
             // workspace device may belong to another member, so it keeps
             // authenticating as itself.
-            jwt: (await getDeviceWorkspaceId())
-              ? undefined
-              : await mintDeviceRunJwt(context.userId),
+            // 测试/裁剪环境里该模块可能被 mock 且未提供此函数：缺省即不下发 JWT
+            jwt:
+              (await getDeviceWorkspaceId()) || typeof mintDeviceRunJwt !== 'function'
+                ? undefined
+                : await mintDeviceRunJwt(context.userId),
             operationId: context.operationId,
             topicId: context.topicId,
             workspaceId: await getContentWorkspaceId(),

@@ -1366,4 +1366,6 @@ export const channelMessageReplyError = (
 };
 
 // fork: 以下为上游移出 OSS 的内部辅助函数/类型，按 v2.3.7 原样保留。
-const REMOTE_RUNTIMES = REMOTE_HETEROGENEOUS_AGENT_CONFIGS.map(({ type }) => type);
+// fork: 上游把 REMOTE_HETEROGENEOUS_AGENT_CONFIGS 改名为 EXTERNAL_AGENT_TYPES，
+// 这里沿用同一份运行时类型列表，保持 v2.3.7 的语义（远程/外部 Agent 运行时）。
+const REMOTE_RUNTIMES = EXTERNAL_RUNTIMES;
