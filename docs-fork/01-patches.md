@@ -11,7 +11,7 @@
 | ---- | ------------------------------------------------------------- | ------ | ----------------- |
 | P-01 | 工具结果截断上限可配（`TOOL_RESULT_MAX_LENGTH`）              | 2      | 已部署            |
 | P-02 | 网页抓取大页面（`MAX_HTML_SIZE`）+ title 回退                 | 2      | 已部署            |
-| P-03 | mini 模型默认值改为 `deepseek-v4-flash`                       | 1      | 已部署            |
+| P-03 | 频道路由 / mini 模型默认值改指本部署可用的 `newapi/deepseek-flash` | 1      | 已部署            |
 | P-04 | `runCommand` 默认超时 600s                                    | 1      | 已部署            |
 | P-05 | Agent Signal 开关 + 内置 agent 覆盖                           | 6      | 已部署            |
 | P-06 | 定时任务原子锁（防并发 QStash 投递）                          | 1      | 已部署            |
@@ -57,16 +57,26 @@
 
 ---
 
-## P-03 mini 模型默认值
+## P-03 llm.ts 里的本部署可用模型默认值
 
-- **commit**：`7fe9990e4b`
+- **commit**：`7fe9990e4b`（初版）→ `2d6a5265be`（mini 改为 deepseek 系列）→ `06d99ab7d4`（定型为当前值）
 - **文件**：`packages/business/const/src/llm.ts`
 
-**动机**：`DEFAULT_MINI_MODEL` 从 `gpt-5.4-mini` 改为 `deepseek-v4-flash`，降低后台小任务的 API 成本。
+**动机**：上游把两个「后台小任务」的默认模型指向本部署跑不通的 provider，改成本部署实际启用的
+`newapi/deepseek-flash`。当前值与上游默认的差异：
 
-**验证**：`rg DEFAULT_MINI_MODEL packages/business/const/src/llm.ts`。
+| 常量 | 上游默认（v2.3.7 / v2.3.9） | 本 fork | 不改会怎样 |
+|-|-|-|-|
+| `DEFAULT_CHANNEL_ROUTING_MODEL` / `_PROVIDER` | `jev-1.14.0` / `typesafe`（v2.3.9 仍未变） | `deepseek-flash` / `newapi` | 云版专用决策模型，自部署无此 provider → 频道消息 `400 matched user group has no available model instance`，`routing_status=unassigned` |
+| `DEFAULT_MINI_MODEL` / `_PROVIDER` | `gpt-5.6-luna` / `openai`（v2.3.9 改为 `lobebase`） | `deepseek-flash` / `newapi` | 本部署 `ai_providers` 里 `openai` 是 `enabled=false`，频道开场白/错误摘要走 `generateObject` 会失败 |
 
-**rebase 风险**：低。⚠️ 注意：`3f8ddfb838` 的 commit message 也写着「将 mini 模型从 gpt-5.4-mini 切换到 deepseek-v4-flash」，**但它实际只改了 `scheduleTick.ts`**（见 P-06）。按 message 找文件会找错，务必按文件核对。
+⚠️ `DEFAULT_MODEL` / `DEFAULT_PROVIDER`（`deepseek-v4-flash` / `deepseek`）**不是本 fork 的补丁**，是 v2.3.7 上游原值；
+v2.3.9 上游把它改成了 `deepseek-flash` / `lobebase`（LobeBase 是官方网关，需要 lobebase.com 的 key）。
+
+**验证**：`rg -n "DEFAULT_(CHANNEL_ROUTING|MINI)_" packages/business/const/src/llm.ts`；行为验证 = 建一次频道圆桌，确认不出现 `routing_status=unassigned`。
+
+**rebase 风险**：**中**。v2.3.9 改过该文件（`+4/-6`），会与 P-03 冲突一次，必须手工合并并按上表定稿。
+⚠️ 另注意：`3f8ddfb838` 的 commit message 也写着「将 mini 模型切换到 deepseek-v4-flash」，**但它实际只改了 `scheduleTick.ts`**（见 P-06）。按 message 找文件会找错，务必按文件核对。
 
 ---
 
