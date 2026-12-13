@@ -3,6 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChannelMessagingService } from './ChannelMessagingService';
 
+const { inviteAgent, notifyChannel, wakeChannel } = vi.hoisted(() => ({
+  inviteAgent: vi.fn(),
+  notifyChannel: vi.fn(),
+  wakeChannel: vi.fn(),
+}));
+vi.mock('./queue', () => ({ wakeChannel }));
+vi.mock('./notify', () => ({ notifyChannel }));
+
 const { channelPeople, currentRun, directory, findChannelRunRequester, openAgentPair, send } =
   vi.hoisted(() => ({
     channelPeople: vi.fn(),
@@ -20,6 +28,7 @@ vi.mock('@/database/repositories/channel', async (original) => ({
   ...(await original<object>()),
   ChannelHistoryRepository: class {
     currentRun = currentRun;
+    inviteAgent = inviteAgent;
   },
   ChannelRepository: class {
     directory = directory;
@@ -93,6 +102,18 @@ describe('ChannelMessagingService', () => {
   });
   const service = () =>
     new ChannelMessagingService(db as never, 'user-1', 'op-current', 'workspace-1');
+
+  it('wakes the committed invitation but never schedules an existing member again', async () => {
+    const input = { agentId: 'critic', question: 'What could fail?', reason: 'Check assumptions' };
+    inviteAgent.mockResolvedValueOnce({ channelId: 'group', status: 'queued' });
+    await service().inviteAgent(input);
+    expect(inviteAgent).toHaveBeenCalledWith('op-current', input);
+    expect(wakeChannel).toHaveBeenCalledWith('group');
+    expect(notifyChannel).toHaveBeenCalledWith(db, 'group');
+    inviteAgent.mockResolvedValueOnce({ channelId: 'group', status: 'alreadyMember' });
+    await service().inviteAgent(input);
+    expect(wakeChannel).toHaveBeenCalledTimes(1);
+  });
 
   it('lists where Agents can be reached, marking the current Channel and filtering', async () => {
     expect(await service().listChannels()).toEqual({

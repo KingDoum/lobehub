@@ -38,6 +38,7 @@ export const channelRuntime: ServerRuntimeRegistration = {
         },
       },
       {
+        inviteAgent: messaging.inviteAgent,
         listChannels: messaging.listChannels,
         sendMessage: (params) => {
           // The tool call id keys the post, so a retried call returns what it already sent.

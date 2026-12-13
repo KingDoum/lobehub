@@ -1,8 +1,15 @@
+export interface ChannelInviteParams {
+  agentId: string;
+  question: string;
+  reason: string;
+}
+
 export const ChannelIdentifier = 'lobe-channel';
 export const ChannelApiName = {
   addReaction: 'addReaction',
   askUser: 'askUser',
   createThread: 'createThread',
+  inviteAgent: 'inviteAgent',
   listChannels: 'listChannels',
   listPeople: 'listPeople',
   listThreads: 'listThreads',

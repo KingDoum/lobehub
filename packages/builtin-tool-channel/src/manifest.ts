@@ -122,6 +122,21 @@ export const ChannelManifest: BuiltinToolManifest = {
       },
     },
     {
+      name: ChannelApiName.inviteAgent,
+      description:
+        'Only the designated coordinator may add a missing expert to this group on a direct owner request. Membership persists and gives access to Channel history. Use searchAgent (user source) to find the exact ID. Supply a public reason and one self-contained question. Queues a reply immediately. Do not ping again. Use @Name for existing members. At most three new experts per request.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['agentId', 'reason', 'question'],
+        properties: {
+          agentId: { type: 'string', minLength: 1, maxLength: 128 },
+          question: { type: 'string', minLength: 1, maxLength: 1200 },
+          reason: { type: 'string', minLength: 1, maxLength: 300 },
+        },
+      },
+    },
+    {
       name: ChannelApiName.listChannels,
       description:
         "List the Channels your requester belongs to, newest first, with each Channel's Agent members (agentId, name, description) and people (name and userId). Use it to find where to reach another Agent before sendMessage, or a person before postMessage. When you answer someone through your owner's share, it lists your owner's Channels you are a member of instead. The Channel you are answering in is marked current. Filter with agentId (Channels that Agent is in) or query (Channel title, Agent or person name). Default 10, maximum 20.",

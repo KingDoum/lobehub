@@ -29,6 +29,7 @@ import type { SQL } from 'drizzle-orm';
 import { and, count, desc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { isEqual } from 'es-toolkit';
 
+import type { ChannelItem, ChannelMemberItem } from '../../schemas';
 import {
   agentOperations,
   channelJobs,
@@ -45,6 +46,8 @@ import { isUuid } from '../../utils/uuid';
 import { normalizeWorkspaceId } from '../../utils/workspace';
 import { activeMembers, appendMessage, findThread } from './delivery';
 import { ChannelError } from './error';
+import type { Invitation } from './invite';
+import { inviteExpert } from './invite';
 import { readManifestMessages } from './manifest';
 import { channelUserNameSql } from './nickname';
 import { normalizeReactionEmoji, setReaction } from './reactions';
@@ -128,9 +131,20 @@ export class ChannelHistoryRepository {
     this.workspaceId = normalizeWorkspaceId(workspaceId);
   }
 
+  inviteAgent = (operationId: string, input: Invitation) =>
+    this.read(operationId, (tx, _id, manifest, channel, requester) =>
+      inviteExpert(tx, channel, requester, manifest, operationId, input),
+    );
+
   private async read<T>(
     operationId: string,
-    fn: (tx: Transaction, channelId: string, manifest: ChannelInputManifest) => Promise<T>,
+    fn: (
+      tx: Transaction,
+      channelId: string,
+      manifest: ChannelInputManifest,
+      channel: ChannelItem,
+      requester: ChannelMemberItem,
+    ) => Promise<T>,
     /**
      * Whether another person's shared Agent may use this read. History reads opt in, and so do
      * listing and posting where the Agent is itself a member, which narrow themselves to those
@@ -232,7 +246,7 @@ export class ChannelHistoryRepository {
               threadId: job.threadId,
               threadRootSequence: thread?.rootSequence ?? null,
             };
-      return fn(tx, channel.id, manifest);
+      return fn(tx, channel.id, manifest, channel, requester);
     });
   }
 

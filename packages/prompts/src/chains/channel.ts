@@ -279,6 +279,7 @@ export const buildChannelPrompt = (
     attachmentLinks?: Record<string, ChannelPromptAttachment[]>;
     boundary?: string;
     context?: ChannelContextMessage[];
+    canInvite?: boolean;
     mainFirst?: boolean;
     /** Saved credentials the requester attached, by key; `usable` is whether this run may use them. */
     credentials?: ChannelPromptCredentials;
@@ -433,6 +434,20 @@ export const buildChannelPrompt = (
             {},
             boundary,
             `You already posted this to the Channel before starting: "${opening.trim()}"\nDo not acknowledge again or repeat it. Do the work it announced and reply with the result.`,
+          ),
+        ]
+      : []),
+    ...(options.canInvite &&
+    !manifest.threadId &&
+    !manifest.roundtable &&
+    request?.author.type === 'user' &&
+    wake?.kind !== 'followup'
+      ? [
+          block(
+            'channel_coordinator',
+            {},
+            boundary,
+            'You are the designated coordinator. When the owner asks for a group discussion, identify missing expertise. Check current members with listChannels and find matching owned Agents with searchAgent (user source). For input already covered, do not invite. Otherwise use inviteAgent for up to three missing experts with distinct public reasons and focused questions. This adds persistent members who can see history. Respect a fixed roster or private discussion. Report queued vs already present accurately, without another ping.',
           ),
         ]
       : []),

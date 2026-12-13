@@ -1,3 +1,4 @@
+import type { ChannelInviteParams } from '@lobechat/builtin-tool-channel';
 import type {
   ChannelAgentExchange,
   ChannelDirectoryPage,
@@ -25,6 +26,8 @@ import { ChannelService } from './ChannelService';
 import { channelUrl } from './channelUrl';
 import { channelContacts } from './contacts';
 import { assertChannelEnabled } from './featureGate';
+import { notifyChannel } from './notify';
+import { wakeChannel } from './queue';
 
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 20;
@@ -91,6 +94,15 @@ export class ChannelMessagingService {
     this.history = new ChannelHistoryRepository(db, userId, workspaceId);
     this.channels = new ChannelRepository(db, userId, workspaceId, channelContacts);
   }
+
+  inviteAgent = async (params: ChannelInviteParams) => {
+    await assertChannelEnabled(this.userId);
+    const result = await this.history.inviteAgent(this.operationId, params);
+    if (result.status !== 'alreadyMember') {
+      await Promise.all([notifyChannel(this.db, result.channelId), wakeChannel(result.channelId)]);
+    }
+    return result;
+  };
 
   listChannels = async (params: ChannelListChannelsParams = {}): Promise<ChannelDirectoryPage> => {
     await assertChannelEnabled(this.userId);

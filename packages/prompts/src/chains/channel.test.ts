@@ -51,6 +51,19 @@ describe('Channel request prompt', () => {
   const caller = { id: 'caller', name: 'Mia', type: 'user' } as const;
   const coder = { id: 'coder', name: 'Coder', type: 'agent' } as const;
 
+  it('only guides a designated coordinator on a human main timeline request', () => {
+    const input = [message('current', 'Review with experts', caller)];
+    const options = { canInvite: true };
+    expect(buildChannelPrompt(manifest, input, options)).toContain('inviteAgent');
+    expect(buildChannelPrompt(manifest, input)).not.toContain('inviteAgent');
+    expect(
+      buildChannelPrompt(manifest, [message('current', 'Invite', coder)], options),
+    ).not.toContain('inviteAgent');
+    expect(buildChannelPrompt({ ...manifest, threadId: 'manual' }, input, options)).not.toContain(
+      'inviteAgent',
+    );
+  });
+
   it('invites focused handoffs only in opted-in main conversations', () => {
     const input = [message('current', 'Discuss this', caller)];
     const options = { mainFirst: true, peers: ['CEO'] };

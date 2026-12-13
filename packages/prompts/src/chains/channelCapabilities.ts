@@ -49,6 +49,7 @@ export type ChannelCapabilityId =
   | 'react'
   | 'listChannels'
   | 'mention'
+  | 'inviteAgent'
   | 'sendMessage'
   | 'requestConnector'
   | 'requestCredential'
@@ -110,6 +111,13 @@ const capabilities: Record<ChannelCapabilityId, ChannelCapability> = {
       `Writing \`@\` and a member's name as this Channel shows it, in the plain text of your final answer, mentions that member: a person is notified, and an Agent is woken to answer in this Channel (in this Thread, when you answer in one), where everyone can follow. When the person asks you to pass something to an Agent that is a member of this Channel, or to have it do some work, this is the way: end your answer with its @mention and a self-contained request, ${has('sendMessage') ? `not ${ref('sendMessage')} and not a task` : 'not a task'} (in a project, its coordination rules say which Channel a hand-off goes to). Write \`@Name\` only for someone you mean to call; inside code or a link it is only text. After a few Agent-to-Agent hops with no person speaking, mentions are recorded but wake no one. In a conversation between you and another Agent they never wake it.${has('sendMessage') ? ` When you asked that Agent and its answer woke you there, your answer is posted to the person where you asked, so to ask it again, call ${ref('sendMessage')}.` : ''} When it asked you, just answer: your answer reaches it.`,
     nativeLabel: '@mentions in your answer',
     title: '@mentions in your answer',
+  },
+  inviteAgent: {
+    group: 'conversation',
+    guide: () =>
+      'Only when designated as the coordinator, use inviteAgent for a missing expert needed for a group discussion. Check membership first. Adding a member is permanent until removed. A queued invitation already asks the question, so do not mention them again. For an existing member use @Name.',
+    native: ['inviteAgent'],
+    title: 'Invite a missing expert',
   },
   sendMessage: {
     cli: '`lh channel send <channelId> --agent <agentId> -c "<self-contained message>"`',

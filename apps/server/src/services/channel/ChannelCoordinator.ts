@@ -278,6 +278,7 @@ export class ChannelCoordinator {
     if (!channel.isDeleted && channel.status === 'active')
       await new ChannelRoutingService(this.db).advance(channelId);
     const { heads, inFlight } = await this.executions.candidates(channelId);
+    const inviterAgentId = channel.metadata?.inviterAgentId;
     const mainFirst = channel.metadata?.mainFirst === true;
     const pending = [...inFlight, ...heads];
 
@@ -384,7 +385,14 @@ export class ChannelCoordinator {
             await Promise.all([
               notifyChannel(this.db, channelId),
               claim
-                ? this.dispatch(claim, channel.workspaceId, channel.projectId, mainFirst)
+                ? this.dispatch(
+                    claim,
+                    channel.workspaceId,
+                    channel.projectId,
+                    mainFirst,
+                    inviterAgentId === claim.job.manifest?.self.agentId &&
+                      typeof inviterAgentId === 'string',
+                  )
                 : undefined,
             ]);
           }
@@ -443,6 +451,7 @@ export class ChannelCoordinator {
     channelWorkspaceId: string | null,
     channelProjectId?: string | null,
     mainFirst = false,
+    canInvite = false,
   ) {
     if (
       !job.operationId ||
@@ -568,6 +577,7 @@ export class ChannelCoordinator {
         hooks: [completion],
         instructions: CHANNEL_INSTRUCTIONS,
         prompt: buildChannelPrompt(job.manifest, input, {
+          canInvite: canInvite && !share && config.runtime === 'native',
           context: context.messages,
           mainFirst: mainFirst && !share,
           omitted: context.omitted,

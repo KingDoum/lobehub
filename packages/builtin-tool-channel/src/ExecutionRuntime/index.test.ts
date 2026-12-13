@@ -266,3 +266,26 @@ describe('Channel reactions', () => {
     });
   });
 });
+
+describe('Channel invitations', () => {
+  it('forwards the question and reports a refused invitation as a failure', async () => {
+    const inviteAgent = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 'queued' })
+      .mockRejectedValueOnce(new Error('Not designated'));
+    const runtime = new ChannelExecutionRuntime(
+      { readMessage: vi.fn(), readMessages: vi.fn() },
+      { inviteAgent, listChannels: vi.fn(), sendMessage: vi.fn() },
+    );
+    const input = { agentId: 'critic', question: 'Which risk?', reason: 'Review' };
+    expect(await runtime.inviteAgent(input)).toMatchObject({
+      state: { status: 'queued' },
+      success: true,
+    });
+    expect(inviteAgent).toHaveBeenCalledWith(input);
+    expect(await runtime.inviteAgent(input)).toMatchObject({
+      content: 'Not designated',
+      success: false,
+    });
+  });
+});
