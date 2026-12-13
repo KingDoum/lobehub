@@ -51,6 +51,19 @@ describe('Channel request prompt', () => {
   const caller = { id: 'caller', name: 'Mia', type: 'user' } as const;
   const coder = { id: 'coder', name: 'Coder', type: 'agent' } as const;
 
+  it('invites focused handoffs only in opted-in main conversations', () => {
+    const input = [message('current', 'Discuss this', caller)];
+    const options = { mainFirst: true, peers: ['CEO'] };
+    const prompt = buildChannelPrompt(manifest, input, options);
+    expect(prompt).toContain('channel_collaboration');
+    expect(prompt).toContain('@Name');
+    expect(prompt).toContain('CEO');
+    expect(buildChannelPrompt(manifest, input)).not.toContain('channel_collaboration');
+    expect(buildChannelPrompt({ ...manifest, threadId: 'manual' }, input, options)).not.toContain(
+      'channel_collaboration',
+    );
+  });
+
   it('asks for one answer to requests the same person sent in a row', () => {
     const prompt = buildChannelPrompt(
       { ...manifest, requestMessageIds: ['first', 'current'] },

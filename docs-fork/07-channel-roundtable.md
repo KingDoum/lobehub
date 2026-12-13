@@ -380,3 +380,12 @@ continue | consensus | blocked
 - Channel 服务设计：`apps/server/src/services/channel/README.md`
 - OSS 恢复背景：`docs-fork/06-oss-restore-map.md`
 - 上游文章：https://lobehub.com/zh/blog/agent-to-agent-messaging-2026
+
+## 主频道优先与公开协作
+
+单个频道的 `channels.metadata.mainFirst` 为布尔值 `true` 时开启，删除该字段即可恢复上游行为。无需迁移。仅在服务端配置，客户端没有新增开关。
+
+- 主时间线跳过自动开场，省去预回复，也不会由开场模型新建或续接线程。手动进入的线程和正式圆桌保留原流程。用户主动要求开线程时仍可使用相应工具。
+- 主频道的普通回复通过 `channel_collaboration` 提醒 Agent 对具体分歧、证据缺口和交接主动点名。按需让原提问者复核，不重复催促已在并行回答的成员。共享访客、可选跟进、线程和圆桌不注入。
+- 沿用原有公开提及解析、权限与三跳限制。模型决定是否提及，未增加自动广播或定时任务。
+- 验收时分别检查主频道讨论、单人简单提问、手动线程与正式圆桌。核对消息的 thread_id、mentions 与实际完成的 channel_jobs，区分点名与成功唤醒。

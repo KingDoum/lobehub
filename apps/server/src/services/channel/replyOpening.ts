@@ -24,6 +24,7 @@ export interface OpenChannelReplyDeps {
   createOpener?: (candidate: ChannelOpeningCandidate) => ChannelReplyOpener;
   /** When the Agent's usage window reopens, if a known one is still closed; see `knownQuotaReset`. */
   quotaReset?: (candidate: ChannelOpeningCandidate) => Promise<number | undefined>;
+  mainFirst?: boolean;
   timeoutMs?: number;
 }
 
@@ -144,6 +145,10 @@ export const openChannelReply = async (
       !(await deps.admitShare({ ...candidate, share: candidate.share }))
     )
       return;
+
+    // Skip the synthetic opener entirely so it cannot start or join a Thread.
+    // Requests already inside a manual Thread keep their usual opening.
+    if (deps.mainFirst && candidate.canOpenThread) return;
 
     // A roundtable already asks for one explicit evidence-bearing reply. A synthetic opening
     // would duplicate the first sentence or, as happened in production, publish a stray "true".

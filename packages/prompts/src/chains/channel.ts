@@ -84,6 +84,13 @@ const SILENT_REACTION_HINT = `Staying silent is not ignoring: when the message t
 const THREAD_HINT = `You are answering in a Thread: it is already this work's own conversation. Answer here, in as many rounds as it needs; do not open another Thread for it.`;
 
 /** What an Agent asked together with others is told, so the answers divide the work. */
+const collaborationHint = [
+  'Keep this discussion on the main timeline unless the person explicitly requests a Thread.',
+  'Build on a specific point from another Agent. For a group discussion, missing evidence, a disagreement or a handoff, proactively ask the best placed member one concrete question in your final reply using plain text @Name with their exact Channel display name. Check the member list if unsure.',
+  'When another Agent asks you, give the result and evidence. If they still need to decide or integrate it, @mention them with the specific next decision.',
+  'Avoid duplicate requests to peers already answering, blanket mentions and courtesy pings. Stop when resolved. Respect requests to work alone and never delegate beyond the person’s request.',
+].join(' ');
+
 const peersHint = (names: string[]) =>
   `This request also asked ${names.join(', ')} to answer. They answer it in parallel, in the same conversation, and the person reads all the answers together, so a second walk through the whole request is noise. Do not lay out the full picture end to end, even when the request asks for it: answer only the part your own role owns, in depth, and leave the rest to them. Do not describe this division or say what the others will do.`;
 
@@ -272,6 +279,7 @@ export const buildChannelPrompt = (
     attachmentLinks?: Record<string, ChannelPromptAttachment[]>;
     boundary?: string;
     context?: ChannelContextMessage[];
+    mainFirst?: boolean;
     /** Saved credentials the requester attached, by key; `usable` is whether this run may use them. */
     credentials?: ChannelPromptCredentials;
     /** Unseen messages older than `context` that the prompt leaves out. */
@@ -427,6 +435,9 @@ export const buildChannelPrompt = (
             `You already posted this to the Channel before starting: "${opening.trim()}"\nDo not acknowledge again or repeat it. Do the work it announced and reply with the result.`,
           ),
         ]
+      : []),
+    ...(options.mainFirst && !manifest.threadId && !manifest.roundtable && wake?.kind !== 'followup'
+      ? [block('channel_collaboration', {}, boundary, collaborationHint)]
       : []),
     ...(peers.length ? [block('channel_peers', {}, boundary, peersHint(peers))] : []),
     ...(activeWork.length

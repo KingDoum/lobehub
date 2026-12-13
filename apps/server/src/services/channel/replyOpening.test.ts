@@ -51,6 +51,37 @@ describe('openChannelReply', () => {
     executions.open.mockResolvedValue(true);
   });
 
+  it('keeps a main-first request in place even with an available Thread', async () => {
+    executions.openingCandidate.mockResolvedValue({
+      ...candidate,
+      threads: [{ id: 'cht_old', title: 'Earlier work' }],
+    });
+    const opener = vi.fn().mockResolvedValue({ placement: 'existing_thread', thread: 'T1' });
+
+    await openChannelReply({} as never, 'channel', 'job', {
+      createOpener: () => opener,
+      mainFirst: true,
+    });
+
+    expect(opener).not.toHaveBeenCalled();
+    expect(executions.open).not.toHaveBeenCalled();
+  });
+
+  it('preserves the opening inside an existing manual Thread in main-first mode', async () => {
+    executions.openingCandidate.mockResolvedValue({ ...candidate, canOpenThread: false });
+    const opener = vi.fn().mockResolvedValue({ ack: 'Checking', placement: 'inline' });
+
+    await openChannelReply({} as never, 'channel', 'job', {
+      createOpener: () => opener,
+      mainFirst: true,
+    });
+
+    expect(executions.open).toHaveBeenCalledWith('channel', 'job', {
+      ack: 'Checking',
+      threadTitle: undefined,
+    });
+  });
+
   it('asks the opener with the conversation and applies an acknowledgement and a Thread', async () => {
     const opener = vi.fn().mockResolvedValue({
       ack: 'Got it, I will check the deploy logs first.',

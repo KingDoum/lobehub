@@ -278,6 +278,7 @@ export class ChannelCoordinator {
     if (!channel.isDeleted && channel.status === 'active')
       await new ChannelRoutingService(this.db).advance(channelId);
     const { heads, inFlight } = await this.executions.candidates(channelId);
+    const mainFirst = channel.metadata?.mainFirst === true;
     const pending = [...inFlight, ...heads];
 
     // Persist recovery before dispatch; a worker can die after the device accepts a run.
@@ -346,6 +347,7 @@ export class ChannelCoordinator {
             // Before the claim: a reply that moves into a Thread runs there from the start. A
             // shared Agent's reply opens only once its share admits the request.
             await openChannelReply(this.db, channelId, job.id, {
+              mainFirst,
               admitShare: ({ agent, request, requesterUserId, share }) =>
                 // Only a refusal skips the opening; a failed check leaves it to dispatch.
                 this.shareGate(share, agent.id, requesterUserId, {
@@ -381,7 +383,9 @@ export class ChannelCoordinator {
             if (accessDenied) await this.reportFailure(channelId, job.id);
             await Promise.all([
               notifyChannel(this.db, channelId),
-              claim ? this.dispatch(claim, channel.workspaceId, channel.projectId) : undefined,
+              claim
+                ? this.dispatch(claim, channel.workspaceId, channel.projectId, mainFirst)
+                : undefined,
             ]);
           }
         },
@@ -438,6 +442,7 @@ export class ChannelCoordinator {
     { job, member, topic }: ChannelClaim,
     channelWorkspaceId: string | null,
     channelProjectId?: string | null,
+    mainFirst = false,
   ) {
     if (
       !job.operationId ||
@@ -564,6 +569,7 @@ export class ChannelCoordinator {
         instructions: CHANNEL_INSTRUCTIONS,
         prompt: buildChannelPrompt(job.manifest, input, {
           context: context.messages,
+          mainFirst: mainFirst && !share,
           omitted: context.omitted,
           opening,
           peers: coAddressed.map(describePeer).filter((peer): peer is string => !!peer),
