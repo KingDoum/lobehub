@@ -28,6 +28,13 @@ import type { LobeChatDatabase, Transaction } from '../../type';
 import type { ChannelClaim, ChannelClaimOptions } from './claim';
 import { claimJob, notAwaitingAccess } from './claim';
 import { activeMembers, appendMessage, deliver } from './delivery';
+import {
+  discussionMode,
+  discussionStop,
+  settleDiscussion,
+  settleEndedJob,
+  tracksDiscussion,
+} from './discussion';
 import { ChannelError } from './error';
 import { countManifestMessages, readManifestMessages } from './manifest';
 import { channelMemberNicknameSql } from './nickname';
@@ -48,7 +55,7 @@ import {
   replyRequestKey,
   upsertReplyError,
 } from './replyError';
-import { findTextMentions, MAX_REPLY_MENTION_HOPS, replyMentionHops } from './replyMentions';
+import { channelMentionHopLimit, findTextMentions, replyMentionHops } from './replyMentions';
 import type { ChannelRoutingDecision } from './routing';
 import { resolveRouting } from './routing';
 import type { ChannelStopScope } from './stop';
@@ -137,6 +144,13 @@ export interface ChannelMentionDelivery {
   mentions: string[];
   woke: boolean;
   workspaceId: string | null;
+  /** The Channel's Agent-to-Agent budget this delivery was judged against. */
+  hopLimit?: number;
+  /**
+   * True when the budget stopped this delivery: the mentions are recorded, but no Agent was
+   * woken. The caller hands the interruption to the Channel's coordinator instead of dropping it.
+   */
+  hopLimitReached?: boolean;
 }
 
 /** An Agent's message and its Channel, read under the Channel lock to record its mentions. */
@@ -153,15 +167,24 @@ const mentionSource = async (tx: Transaction, channelId: string, messageId: stri
 /**
  * Records the members an Agent's message names (`@Name` in its text) on it, and queues the
  * mentioned Agents on it for `requesterMemberId`, unless the Channel is a conversation between
- * two Agents or `hops` passed {@link MAX_REPLY_MENTION_HOPS}. The speaker naming itself is dropped.
+ * two Agents or `hops` passed {@link channelMentionHopLimit}. The speaker naming itself is dropped.
  */
 const recordMentions = async (
   tx: Transaction,
   row: NonNullable<Awaited<ReturnType<typeof mentionSource>>>,
-  input: { hops: number; requesterMemberId: string; speakerMemberId: string },
+  input: { hops: number; requesterMemberId: string; speakerMemberId: string; root?: string },
 ): Promise<ChannelMentionDelivery> => {
   const { channel, reply } = row;
-  const none = { mentions: [], woke: false, workspaceId: channel.workspaceId };
+  const hopLimit = channelMentionHopLimit(
+    !reply.threadId && tracksDiscussion(channel) ? channel.metadata : null,
+  );
+  const none = {
+    hopLimit,
+    hopLimitReached: false,
+    mentions: [],
+    woke: false,
+    workspaceId: channel.workspaceId,
+  };
   const members = await tx
     .select({
       actorType: channelMembers.actorType,
@@ -176,13 +199,27 @@ const recordMentions = async (
   const mentions = findTextMentions(reply.content, members).filter(
     (id) => id !== input.speakerMemberId,
   );
-  if (!mentions.length) return none;
+  const track = !reply.threadId && tracksDiscussion(channel);
+  if (!mentions.length && !track) return none;
 
   const agentIds = new Set(
     members.filter((member) => member.actorType === 'agent').map((member) => member.id),
   );
+  // A conversation between two Agents keeps its own exchange. Every other Channel wakes mentions
+  // up to its own budget (`metadata.maxMentionHops`), so a long discussion can be given more room.
+  const root = input.root ?? reply.id;
+  const count = mentions.filter((id) => agentIds.has(id)).length;
+  const stop =
+    !channel.agentPairKey && count > 0
+      ? input.hops > hopLimit
+        ? 'hops'
+        : track
+          ? await discussionStop(tx, channel, reply, root, count)
+          : undefined
+      : undefined;
+  const overBudget = !!stop;
   const targets =
-    channel.agentPairKey || input.hops > MAX_REPLY_MENTION_HOPS
+    channel.agentPairKey || overBudget
       ? []
       : await activeMembers(
           tx,
@@ -190,12 +227,21 @@ const recordMentions = async (
           mentions.filter((id) => agentIds.has(id)),
         );
 
+  // Past the budget the reply keeps its mentions and the hop it reached, so the interruption can
+  // be read, handed to the Channel's coordinator and resumed later; only the wake is skipped.
+  const metadata =
+    targets.length || overBudget || track
+      ? {
+          ...reply.metadata,
+          ...(targets.length || overBudget ? { mentionHops: input.hops } : {}),
+          ...(track || overBudget ? { discussionRoot: root } : {}),
+          ...(overBudget && { discussionRequester: input.requesterMemberId, discussionStop: stop }),
+          ...(overBudget && { mentionHopLimit: hopLimit }),
+        }
+      : undefined;
   await tx
     .update(channelMessages)
-    .set({
-      mentions,
-      ...(targets.length && { metadata: { ...reply.metadata, mentionHops: input.hops } }),
-    })
+    .set({ mentions, ...(metadata && { metadata }) })
     .where(eq(channelMessages.id, reply.id));
   if (reply.threadId) {
     // Like a person's mention, the mentioned follow the Thread they were called into.
@@ -212,13 +258,27 @@ const recordMentions = async (
   const woke = targets.length
     ? (await deliver(tx, { ...reply, mentions }, targets, input.requesterMemberId)).length > 0
     : false;
-  await audit(tx, channel.id, 'reply_mentioned', reply.id, {
-    hops: input.hops,
-    mentions,
-    woke: targets.map((target) => target.id),
-  });
+  if (mentions.length)
+    await audit(tx, channel.id, 'reply_mentioned', reply.id, {
+      hops: input.hops,
+      hopLimit,
+      hopLimitReached: overBudget,
+      ...(stop && { stop }),
+      mentions,
+      woke: targets.map((target) => target.id),
+    });
 
-  return { mentions, woke, workspaceId: channel.workspaceId };
+  const closing =
+    !woke &&
+    (track || overBudget) &&
+    (await settleDiscussion(tx, channel, root, reply.threadId, input.requesterMemberId));
+  return {
+    hopLimit,
+    hopLimitReached: stop === 'hops',
+    mentions,
+    woke: woke || closing,
+    workspaceId: channel.workspaceId,
+  };
 };
 
 /**
@@ -285,7 +345,7 @@ export class ChannelExecutionRepository {
     jobId: string,
     failure?: { message: string; type?: string },
   ): Promise<'error' | 'interrupted' | false> =>
-    withChannelLock(this.db, channelId, async (tx) => {
+    withChannelLock(this.db, channelId, async (tx, channel) => {
       const job = await claimed(tx, channelId, jobId, true);
       if (!job.operationId || !job.writerHeld) return false;
       const status = job.publicationRevoked ? 'interrupted' : 'error';
@@ -306,6 +366,7 @@ export class ChannelExecutionRepository {
         })
         .where(eq(channelJobs.id, job.id));
       await audit(tx, channelId, 'reservation_retired', job.id, { status });
+      if (status === 'error') await settleEndedJob(tx, channel, job);
       return status;
     });
 
@@ -501,10 +562,19 @@ export class ChannelExecutionRepository {
   recentContext = async (
     channelId: string,
     jobId: string,
-  ): Promise<{ messages: ChannelContextMessage[]; omitted: number }> => {
+  ): Promise<{
+    discussion?: 'resume' | 'wrapup';
+    messages: ChannelContextMessage[];
+    omitted: number;
+  }> => {
     const [job] = await this.db
-      .select({ manifest: channelJobs.manifest, topicId: channelJobs.topicId })
+      .select({
+        manifest: channelJobs.manifest,
+        topicId: channelJobs.topicId,
+        requestMetadata: channelMessages.metadata,
+      })
       .from(channelJobs)
+      .innerJoin(channelMessages, eq(channelMessages.id, channelJobs.messageId))
       .where(
         and(
           eq(channelJobs.channelId, channelId),
@@ -514,6 +584,15 @@ export class ChannelExecutionRepository {
       );
     if (!job?.manifest) throw new ChannelError('NOT_FOUND', 'Claimed job not found');
 
+    const discussion = discussionMode(job.requestMetadata);
+    const context = job.requestMetadata?.discussionContext as Record<string, string[]> | undefined;
+    const selected = context?.[job.manifest.self.memberId];
+    if (discussion && selected?.length) {
+      const focused = await readManifestMessages(this.db, channelId, job.manifest, {
+        messageIds: selected,
+      });
+      return { discussion, messages: focused, omitted: 0 };
+    }
     // The request the topic accepted last is the one with the latest cutoff. Claim order can
     // differ from it (a delayed routing decision), and the cutoff is what the topic saw.
     const [seen] = job.topicId
@@ -557,7 +636,11 @@ export class ChannelExecutionRepository {
       excludeIds: ownIds,
     });
 
-    return { messages, omitted: Math.max(0, unseen - messages.length) };
+    return {
+      ...(discussion && { discussion }),
+      messages,
+      omitted: Math.max(0, unseen - messages.length),
+    };
   };
 
   /**
@@ -801,7 +884,7 @@ export class ChannelExecutionRepository {
   /**
    * Turns the `@Name` text of a published reply into real mentions: records them on the reply,
    * so people are notified and see it in their mentions, and queues each mentioned Agent on it,
-   * for the same requester, unless the exchange already took {@link MAX_REPLY_MENTION_HOPS}
+   * for the same requester, unless the exchange already took {@link channelMentionHopLimit}
    * Agent-to-Agent hops since a person spoke. A conversation between two Agents has its own
    * exchange and only records them. Idempotent: a retry finds the mentions already recorded.
    */
@@ -811,7 +894,13 @@ export class ChannelExecutionRepository {
   ): Promise<ChannelMentionDelivery> =>
     withChannelLock(this.db, channelId, async (tx) => {
       const row = await mentionSource(tx, channelId, replyMessageId);
-      const none = { mentions: [], woke: false, workspaceId: row?.channel.workspaceId ?? null };
+      const none = {
+        hopLimit: channelMentionHopLimit(row?.channel.metadata),
+        hopLimitReached: false,
+        mentions: [],
+        woke: false,
+        workspaceId: row?.channel.workspaceId ?? null,
+      };
       if (!row || row.reply.routingStatus !== 'reply' || row.reply.mentions.length) return none;
       const [job] = await tx
         .select({
@@ -843,12 +932,17 @@ export class ChannelExecutionRepository {
             )
             .limit(1)
         : [];
+      if (request?.metadata?.discussionWrapUp || row.reply.metadata?.discussionRoot) return none;
       // Only a person's message resets the count; an Agent's reply carries the hops so far.
       const hops =
         (request?.routingStatus === 'reply' ? replyMentionHops(request.metadata) : 0) + 1;
 
       return recordMentions(tx, row, {
         hops,
+        root:
+          typeof request?.metadata?.discussionRoot === 'string'
+            ? request.metadata.discussionRoot
+            : (row.reply.replyToId ?? undefined),
         requesterMemberId: job.requesterMemberId,
         speakerMemberId: job.memberId,
       });
@@ -866,7 +960,7 @@ export class ChannelExecutionRepository {
         and(eq(channelMessages.channelId, channelId), eq(channelMessages.id, requestMessageId)),
       )
       .limit(1);
-    if (!request?.agentId) return 0;
+    if (!request?.agentId || request.metadata?.expertInvitation) return 0;
     return Math.max(replyMentionHops(request.metadata), 1);
   };
 
@@ -884,7 +978,13 @@ export class ChannelExecutionRepository {
   ): Promise<ChannelMentionDelivery> =>
     withChannelLock(this.db, channelId, async (tx) => {
       const row = await mentionSource(tx, channelId, messageId);
-      const none = { mentions: [], woke: false, workspaceId: row?.channel.workspaceId ?? null };
+      const none = {
+        hopLimit: channelMentionHopLimit(row?.channel.metadata),
+        hopLimitReached: false,
+        mentions: [],
+        woke: false,
+        workspaceId: row?.channel.workspaceId ?? null,
+      };
       if (
         !row?.reply.agentId ||
         row.reply.routingStatus !== 'reply' ||
@@ -914,7 +1014,7 @@ export class ChannelExecutionRepository {
    * job woken as `followup` may stay silent; anything else owes an answer and returns false.
    */
   silence = async (channelId: string, jobId: string, reason: string) =>
-    withChannelLock(this.db, channelId, async (tx) => {
+    withChannelLock(this.db, channelId, async (tx, channel) => {
       const job = await claimed(tx, channelId, jobId, true);
       if (job.status === 'silent') return true;
       if (
@@ -932,6 +1032,8 @@ export class ChannelExecutionRepository {
         .set({ acceptedAt: job.acceptedAt ?? new Date(), draft: '', status: 'silent' })
         .where(eq(channelJobs.id, job.id));
       await audit(tx, channelId, 'stayed_silent', job.id, { reason });
+      // A silent run publishes nothing, so this is the only place its discussion can be settled.
+      await settleEndedJob(tx, channel, job);
 
       return true;
     });
@@ -943,7 +1045,7 @@ export class ChannelExecutionRepository {
    * Settles the job and its operation by how the run ended; see {@link releaseOutcome}.
    */
   releaseWriter = async (channelId: string, jobId: string) =>
-    withChannelLock(this.db, channelId, async (tx) => {
+    withChannelLock(this.db, channelId, async (tx, channel) => {
       const job = await claimed(tx, channelId, jobId, true);
       if (!job.writerHeld) return;
 
@@ -961,6 +1063,8 @@ export class ChannelExecutionRepository {
         .where(eq(channelJobs.id, job.id));
       await advanceOperation(tx, job, outcome.operation, outcome.error);
       await audit(tx, channelId, 'writer_released', job.id, { status });
+      // A run released without a published reply ends its branch with nothing on the timeline.
+      if (status === 'failed' && isOpenJob(job)) await settleEndedJob(tx, channel, job);
     });
 
   /**
@@ -969,7 +1073,7 @@ export class ChannelExecutionRepository {
    * reply was published or the release settled the job changes nothing.
    */
   fail = async (channelId: string, jobId: string, failure: { message: string; type?: string }) =>
-    withChannelLock(this.db, channelId, async (tx) => {
+    withChannelLock(this.db, channelId, async (tx, channel) => {
       const job = await claimed(tx, channelId, jobId, true);
       if (job.publishedMessageId || (!job.writerHeld && job.status !== 'running')) return;
       if ((await operationStatus(tx, job)) === 'done') return;
@@ -991,6 +1095,9 @@ export class ChannelExecutionRepository {
       await audit(tx, channelId, 'execution_failed', job.id, {
         message: failure.message,
       });
+      // The failed run publishes nothing: settle the discussion here rather than waiting for a
+      // reply that will never come.
+      if (!stopping && isOpenJob(job)) await settleEndedJob(tx, channel, job);
     });
 
   /**
@@ -1000,7 +1107,7 @@ export class ChannelExecutionRepository {
    * termination is confirmed or it is isolated.
    */
   executionUnknown = async (channelId: string, jobId: string, message: string) =>
-    withChannelLock(this.db, channelId, async (tx) => {
+    withChannelLock(this.db, channelId, async (tx, channel) => {
       const job = await claimed(tx, channelId, jobId, true);
       if (!job.writerHeld || job.publishedMessageId || job.status === 'failed') return;
 
@@ -1013,13 +1120,18 @@ export class ChannelExecutionRepository {
         .where(eq(channelJobs.id, job.id));
       await advanceOperation(tx, job, 'abandoned', message);
       await audit(tx, channelId, 'execution_unknown', job.id, { message });
+      // An abandoned run never publishes, so its discussion is settled here.
+      if (isOpenJob(job)) await settleEndedJob(tx, channel, job);
     });
 
   /** Isolates a writer whose termination stayed unconfirmed. See {@link isolateWriter}. */
   isolate = async (channelId: string, jobId: string, reason: string) =>
-    withChannelLock(this.db, channelId, async (tx) =>
-      isolateWriter(tx, await claimed(tx, channelId, jobId, true), reason),
-    );
+    withChannelLock(this.db, channelId, async (tx, channel) => {
+      const job = await claimed(tx, channelId, jobId, true);
+      const isolated = await isolateWriter(tx, job, reason);
+      if (isolated && isOpenJob(job)) await settleEndedJob(tx, channel, job);
+      return isolated;
+    });
 
   /** System-initiated stop, e.g. a budget or reconcile decision. See {@link stopScope}. */
   stop = async (channelId: string, scope: ChannelStopScope) =>

@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { getTestDB } from '../../../core/getTestDB';
-import { channelMessages } from '../../../schemas';
+import { channelAudit, channelJobs, channelMessages, channels } from '../../../schemas';
 import { ChannelExecutionRepository } from '..';
 import { MAX_REPLY_MENTION_HOPS } from '../replyMentions';
 import { createChannelFixture, jobsOf, lease } from './testUtils';
@@ -100,7 +100,7 @@ describe('@mentions in Agent replies', () => {
     expect(await jobsOf(db, replyId)).toEqual([]);
   });
 
-  it('stops waking after the ping-pong limit but keeps the mention', async () => {
+  it('stops waking after the Channel budget but keeps the mention', async () => {
     const { alpha, answer, beta, channelId, reply, request } = await setup();
     let messageId = request.id;
     let speaker = alpha;
@@ -110,13 +110,272 @@ describe('@mentions in Agent replies', () => {
       const result = await execution.deliverReplyMentions(channelId, replyId);
       expect(result.mentions).toEqual([other.id]);
       expect(result.woke).toBe(hop <= MAX_REPLY_MENTION_HOPS);
+      expect(result.hopLimitReached).toBe(hop > MAX_REPLY_MENTION_HOPS);
       if (hop > MAX_REPLY_MENTION_HOPS) {
         expect(await jobsOf(db, replyId)).toEqual([]);
-        expect((await reply(replyId)).metadata).not.toHaveProperty('mentionHops');
+        // The reply keeps the hop it reached and the budget that stopped it, so the interruption
+        // can be read back, handed to a coordinator and resumed.
+        expect((await reply(replyId)).metadata).toMatchObject({
+          mentionHopLimit: MAX_REPLY_MENTION_HOPS,
+          mentionHops: hop,
+        });
       }
       messageId = replyId;
       speaker = other;
     }
+  });
+
+  it("honours the Channel's own budget, so a long discussion keeps waking", async () => {
+    const { alpha, answer, beta, channelId, request } = await setup();
+    await db
+      .update(channels)
+      .set({ metadata: { maxMentionHops: 10 } })
+      .where(eq(channels.id, channelId));
+
+    let messageId = request.id;
+    let speaker = alpha;
+    // The full ten handoffs must work.
+    for (let hop = 1; hop <= 10; hop++) {
+      const other = speaker.id === alpha.id ? beta : alpha;
+      const replyId = await answer(messageId, speaker.id, `@${other.name} your turn`);
+      expect(await execution.deliverReplyMentions(channelId, replyId)).toMatchObject({
+        hopLimit: 10,
+        hopLimitReached: false,
+        woke: true,
+      });
+      messageId = replyId;
+      speaker = other;
+    }
+    const eleventh = await answer(messageId, speaker.id, '@Beta one more');
+    expect(await execution.deliverReplyMentions(channelId, eleventh)).toMatchObject({
+      hopLimitReached: true,
+      woke: false,
+    });
+  });
+
+  it('consolidates parallel interruptions once without impersonating the owner or restarting', async () => {
+    const { alpha, answer, beta, channelId, request, reply } = await setup();
+    const coordinator = await fixture.addAgent(channelId, 'Coordinator');
+    const gamma = await fixture.addAgent(channelId, 'Gamma');
+    await db
+      .update(channels)
+      .set({ metadata: { inviterAgentId: coordinator.agentId, maxMentionHops: 1 } })
+      .where(eq(channels.id, channelId));
+    const first = await answer(request.id, alpha.id, '@Beta @Gamma review');
+    await execution.deliverReplyMentions(channelId, first);
+    const second = await answer(first, beta.id, '@Alpha why?');
+    const third = await answer(first, gamma.id, '@Beta sources?');
+    const wraps = () =>
+      db
+        .select()
+        .from(channelMessages)
+        .where(eq(channelMessages.requestKey, 'wrapup:' + request.id));
+    expect(await execution.deliverReplyMentions(channelId, second)).toMatchObject({
+      hopLimitReached: true,
+      woke: false,
+    });
+    expect(await wraps()).toHaveLength(0);
+    expect(await execution.deliverReplyMentions(channelId, third)).toMatchObject({
+      hopLimitReached: true,
+      woke: true,
+    });
+    await execution.deliverReplyMentions(channelId, third);
+    const summary = await wraps();
+    expect(summary).toHaveLength(1);
+    expect(summary[0]).toMatchObject({
+      userId: null,
+      agentId: coordinator.agentId,
+      threadId: null,
+    });
+    expect(summary[0].content).toContain('继续讨论');
+    const conclusion = await answer(summary[0].id, coordinator.id, '@Beta follow up');
+    expect((await execution.deliverReplyMentions(channelId, conclusion)).woke).toBe(false);
+    expect(await jobsOf(db, conclusion)).toHaveLength(0);
+    expect((await reply(second)).metadata?.mentionHopLimit).toBe(1);
+  });
+
+  it('resumes through a real message after a limit change and never replays a consumed interruption', async () => {
+    const { alpha, answer, beta, channelId, request, team } = await setup();
+    await db
+      .update(channels)
+      .set({ metadata: { maxMentionHops: 1 } })
+      .where(eq(channels.id, channelId));
+    const first = await answer(request.id, alpha.id, '@Beta review');
+    await execution.deliverReplyMentions(channelId, first);
+    const second = await answer(first, beta.id, '@Alpha I disagree');
+    await execution.deliverReplyMentions(channelId, second);
+    await db
+      .update(channels)
+      .set({ metadata: { maxMentionHops: 10 } })
+      .where(eq(channels.id, channelId));
+    const resume = (requestKey: string) =>
+      team.asOwner.send(channelId, {
+        content: '继续讨论',
+        mentions: [],
+        requestKey,
+        routing: 'decision',
+      });
+    const command = await resume('continue');
+    expect((await resume('continue')).id).toBe(command.id);
+    const jobs = await jobsOf(db, command.id);
+    expect(jobs.map((j) => j.memberId)).toEqual([alpha.id]);
+    await execution.claim(channelId, jobs[0].id, lease);
+    expect(await execution.recentContext(channelId, jobs[0].id)).toMatchObject({
+      discussion: 'resume',
+    });
+    expect(
+      (await execution.recentContext(channelId, jobs[0].id)).messages.map((m) => m.id),
+    ).toContain(second);
+    await expect(resume('again')).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('recovers pre-upgrade hop four from the audit even though the reply has no hop metadata', async () => {
+    const { alpha, answer, beta, channelId, request, team } = await setup();
+    const id = await answer(request.id, alpha.id, '@Beta pending');
+    await db
+      .update(channelMessages)
+      .set({ mentions: [beta.id], metadata: {} })
+      .where(eq(channelMessages.id, id));
+    await db.insert(channelAudit).values({
+      channelId,
+      event: 'reply_mentioned',
+      targetId: id,
+      details: { hops: 4, woke: [], mentions: [beta.id] },
+    });
+    await db
+      .update(channels)
+      .set({ metadata: { maxMentionHops: 10 } })
+      .where(eq(channels.id, channelId));
+    const command = await team.asOwner.send(channelId, {
+      content: '继续讨论',
+      mentions: [],
+      requestKey: 'resume',
+      routing: 'decision',
+    });
+    expect((await jobsOf(db, command.id)).map((j) => j.memberId)).toEqual([beta.id]);
+  });
+  it('applies a task-only budget without requiring a hop override', async () => {
+    const { alpha, answer, channelId, request, reply } = await setup();
+    await db
+      .update(channels)
+      .set({ metadata: { maxDiscussionTasks: 1 } })
+      .where(eq(channels.id, channelId));
+    const first = await answer(request.id, alpha.id, '@Beta review');
+    expect((await execution.deliverReplyMentions(channelId, first)).woke).toBe(false);
+    expect((await reply(first)).metadata?.discussionStop).toBe('tasks');
+  });
+
+  it('checks elapsed time independently of the hop setting', async () => {
+    const { alpha, answer, channelId, request, reply } = await setup();
+    await db
+      .update(channels)
+      .set({ metadata: { maxDiscussionMinutes: 1 } })
+      .where(eq(channels.id, channelId));
+    await db
+      .update(channelJobs)
+      .set({ createdAt: new Date(Date.now() - 120000) })
+      .where(eq(channelJobs.messageId, request.id));
+    const first = await answer(request.id, alpha.id, '@Beta review');
+    expect((await execution.deliverReplyMentions(channelId, first)).woke).toBe(false);
+    expect((await reply(first)).metadata?.discussionStop).toBe('time');
+  });
+
+  it('stops a repeated handoff without suppressing a distinct question', async () => {
+    const { alpha, beta, answer, channelId, request, reply } = await setup();
+    await db
+      .update(channels)
+      .set({ metadata: { stopRepeatedQuestions: true } })
+      .where(eq(channels.id, channelId));
+    const first = await answer(request.id, alpha.id, '@Beta review');
+    expect((await execution.deliverReplyMentions(channelId, first)).woke).toBe(true);
+    const second = await answer(first, beta.id, '@Alpha evidence?');
+    expect((await execution.deliverReplyMentions(channelId, second)).woke).toBe(true);
+    const third = await answer(second, alpha.id, '@Beta review');
+    expect((await execution.deliverReplyMentions(channelId, third)).woke).toBe(false);
+    expect((await reply(third)).metadata?.discussionStop).toBe('repeat');
+  });
+
+  it.each(['stop', 'retire', 'isolate', 'unknown'] as const)(
+    'checks final branch state on %s',
+    async (action) => {
+      const { alpha, answer, channelId, request, team } = await setup();
+      await db
+        .update(channels)
+        .set({ metadata: { inviterAgentId: alpha.agentId, maxMentionHops: 10 } })
+        .where(eq(channels.id, channelId));
+      const first = await answer(request.id, alpha.id, '@Beta review');
+      await execution.deliverReplyMentions(channelId, first);
+      const [job] = await jobsOf(db, first);
+      await execution.claim(channelId, job.id, lease);
+      if (action === 'stop') {
+        await team.asOwner.stop(channelId, { jobId: job.id });
+        await execution.releaseWriter(channelId, job.id);
+      } else if (action === 'retire') await execution.retireReservation(channelId, job.id);
+      else if (action === 'isolate') await execution.isolate(channelId, job.id, 'lost');
+      else await execution.executionUnknown(channelId, job.id, 'lost');
+      const wraps = await db
+        .select()
+        .from(channelMessages)
+        .where(eq(channelMessages.requestKey, 'wrapup:' + request.id));
+      expect(wraps).toHaveLength(action === 'stop' ? 0 : 1);
+    },
+  );
+  it('closes the discussion when its last branch fails instead of waiting for a reply', async () => {
+    const { alpha, answer, beta, channelId, request } = await setup();
+    const coordinator = await fixture.addAgent(channelId, 'Coordinator');
+    await db
+      .update(channels)
+      .set({ metadata: { inviterAgentId: coordinator.agentId, maxMentionHops: 10 } })
+      .where(eq(channels.id, channelId));
+
+    // Hop 1 wakes Beta, so the discussion is still going when Beta's run is the last one left.
+    const first = await answer(request.id, alpha.id, '@Beta your turn');
+    expect(await execution.deliverReplyMentions(channelId, first)).toMatchObject({ woke: true });
+
+    const job = (await jobsOf(db, first)).find((item) => item.memberId === beta.id)!;
+    await execution.claim(channelId, job.id, lease);
+    await execution.accepted(channelId, job.id);
+    await execution.fail(channelId, job.id, { message: 'ran out of steps' });
+
+    const wraps = await db
+      .select()
+      .from(channelMessages)
+      .where(eq(channelMessages.requestKey, 'wrapup:' + request.id));
+    expect(wraps).toHaveLength(1);
+    // The summary is the coordinator's, never the owner's own message.
+    expect(wraps[0]).toMatchObject({ agentId: coordinator.agentId, userId: null });
+    expect(wraps[0].content).toContain('本轮讨论已结束');
+    expect((await jobsOf(db, wraps[0].id)).map((item) => item.memberId)).toEqual([coordinator.id]);
+  });
+
+  it('closes the discussion when its last branch stays silent', async () => {
+    const { alpha, answer, beta, channelId, request } = await setup();
+    const coordinator = await fixture.addAgent(channelId, 'Coordinator');
+    await db
+      .update(channels)
+      .set({ metadata: { inviterAgentId: coordinator.agentId, maxMentionHops: 10 } })
+      .where(eq(channels.id, channelId));
+
+    const first = await answer(request.id, alpha.id, '@Beta your turn');
+    expect(await execution.deliverReplyMentions(channelId, first)).toMatchObject({ woke: true });
+
+    // Only a `followup` wake may stay silent, so Beta is woken as one here.
+    const job = (await jobsOf(db, first)).find((item) => item.memberId === beta.id)!;
+    await db
+      .update(channelJobs)
+      .set({ wake: { followup: { participants: [] }, kind: 'followup' } })
+      .where(eq(channelJobs.id, job.id));
+    await execution.claim(channelId, job.id, lease);
+    await execution.accepted(channelId, job.id);
+    expect(await execution.silence(channelId, job.id, 'nothing to add')).toBe(true);
+
+    const wraps = await db
+      .select()
+      .from(channelMessages)
+      .where(eq(channelMessages.requestKey, 'wrapup:' + request.id));
+    expect(wraps).toHaveLength(1);
+    expect(wraps[0]).toMatchObject({ agentId: coordinator.agentId, userId: null });
+    expect((await jobsOf(db, wraps[0].id)).map((item) => item.memberId)).toEqual([coordinator.id]);
   });
 });
 

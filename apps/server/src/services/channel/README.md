@@ -259,7 +259,9 @@ posted as the requester: Agents never write in a person's conversation or a grou
   image destinations, HTML and an autolink's own address never count; the replying Agent itself
   is skipped. People are notified; each mentioned Agent is queued on the reply for the same requester and follows the Thread. The reply records the
   Agent-to-Agent hops since a person spoke (`metadata.mentionHops`); past
-  `MAX_REPLY_MENTION_HOPS` (3) the mentions are still recorded but wake no one. A conversation
+  the configured main-timeline handoff limit (default 3), further mentions are recorded without waking their targets.
+  A pending question can be resumed by its requester with a standalone `继续讨论`. Summary and
+  resumption mode come from the request metadata during dispatch, before the operation is running. A conversation
   between two Agents only records them; its exchange has its own limit.
 - **External runtimes.** `lh channel list` and `lh channel send` call the same service through
   `channel.listChannels` / `channel.sendMessage`, authorised by the run's operation token with

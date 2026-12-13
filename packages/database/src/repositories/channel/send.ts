@@ -21,6 +21,7 @@ import {
 } from './delivery';
 import { ChannelError } from './error';
 import { isWorkspaceMember, peerOf, requirePeerRelation } from './peer';
+import { resumeDiscussion } from './resumeDiscussion';
 import { audit } from './transaction';
 import type { ChannelAccess } from './types';
 import { createChannelThread } from './view';
@@ -272,61 +273,89 @@ export const sendMessage = async (
             ),
           )
       : [];
-  const routed = input.silent
-    ? ({ reason: 'Posted for the record', source: 'explicit', status: 'skipped' } as const)
+  const resume =
+    !author &&
+    member.userId &&
+    !channel.agentPairKey &&
+    !channel.agentId &&
+    !channel.peerUserId &&
+    !input.metadata &&
+    !input.silent &&
+    !input.card &&
+    !input.replyToId &&
+    !input.rootMessageId &&
+    !fileIds.length &&
+    !mentions.length &&
+    input.content.trim() === '继续讨论'
+      ? await resumeDiscussion(tx, { channel, member }, threadId)
+      : undefined;
+  const routed = resume
+    ? ({ reason: 'Resume pending questions', source: 'explicit', status: 'directed' } as const)
+    : input.silent
+      ? ({ reason: 'Posted for the record', source: 'explicit', status: 'skipped' } as const)
+      : quoteOnly
+        ? ({ reason: 'Quoted human message', source: 'explicit', status: 'skipped' } as const)
+        : replyAgent
+          ? replyTarget
+            ? ({ reason: 'Reply to Agent', source: 'explicit', status: 'directed' } as const)
+            : ({ reason: 'The Agent is muted', source: 'explicit', status: 'skipped' } as const)
+          : paired
+            ? ({
+                reason: 'Only Agent in the Channel',
+                source: 'explicit',
+                status: 'directed',
+              } as const)
+            : mentions.length
+              ? ({ reason: 'Mentioned', source: 'explicit', status: 'directed' } as const)
+              : pendingRoot
+                ? {
+                    reason: 'Waiting for the root message routing decision',
+                    source: input.routing === 'fallback' ? ('fallback' as const) : null,
+                    status: 'pending' as const,
+                  }
+                : !candidates.length
+                  ? ({
+                      reason: 'No Agent can answer here',
+                      source: null,
+                      status: 'skipped',
+                    } as const)
+                  : direct
+                    ? ({
+                        reason: 'Direct conversation',
+                        source: 'explicit',
+                        status: 'directed',
+                      } as const)
+                    : input.routing === 'decision'
+                      ? ({ reason: null, source: null, status: 'pending' } as const)
+                      : ({
+                          reason: 'No decision model configured',
+                          source: 'fallback',
+                          status: 'assigned',
+                        } as const);
+  const recipients = resume
+    ? resume.targets
     : quoteOnly
-      ? ({ reason: 'Quoted human message', source: 'explicit', status: 'skipped' } as const)
+      ? []
       : replyAgent
         ? replyTarget
-          ? ({ reason: 'Reply to Agent', source: 'explicit', status: 'directed' } as const)
-          : ({ reason: 'The Agent is muted', source: 'explicit', status: 'skipped' } as const)
+          ? [replyTarget]
+          : []
         : paired
-          ? ({
-              reason: 'Only Agent in the Channel',
-              source: 'explicit',
-              status: 'directed',
-            } as const)
+          ? [paired]
           : mentions.length
-            ? ({ reason: 'Mentioned', source: 'explicit', status: 'directed' } as const)
-            : pendingRoot
-              ? {
-                  reason: 'Waiting for the root message routing decision',
-                  source: input.routing === 'fallback' ? ('fallback' as const) : null,
-                  status: 'pending' as const,
-                }
-              : !candidates.length
-                ? ({ reason: 'No Agent can answer here', source: null, status: 'skipped' } as const)
-                : direct
-                  ? ({
-                      reason: 'Direct conversation',
-                      source: 'explicit',
-                      status: 'directed',
-                    } as const)
-                  : input.routing === 'decision'
-                    ? ({ reason: null, source: null, status: 'pending' } as const)
-                    : ({
-                        reason: 'No decision model configured',
-                        source: 'fallback',
-                        status: 'assigned',
-                      } as const);
-  const recipients = quoteOnly
-    ? []
-    : replyAgent
-      ? replyTarget
-        ? [replyTarget]
-        : []
-      : paired
-        ? [paired]
-        : mentions.length
-          ? mentionedAgents
-          : direct || routed.status === 'assigned'
-            ? candidates
-            : [];
+            ? mentionedAgents
+            : direct || routed.status === 'assigned'
+              ? candidates
+              : [];
 
   // Resolved only for a new message: a retry returns the original card as it was sent.
   const card =
     input.card && (await contacts.resolveCard(tx, member.userId!, channel.workspaceId, input.card));
-  const metadata = card ? { ...input.metadata, card } : input.metadata;
+  const metadata = resume
+    ? { discussionResume: true, discussionContext: resume.context }
+    : card
+      ? { ...input.metadata, card }
+      : input.metadata;
 
   const message = await appendMessage(tx, {
     ...(author ? { agentId: author.agentId } : { userId: member.userId }),

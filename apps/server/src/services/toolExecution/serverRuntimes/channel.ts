@@ -1,6 +1,7 @@
 import { ChannelIdentifier } from '@lobechat/builtin-tool-channel';
 import { ChannelExecutionRuntime } from '@lobechat/builtin-tool-channel/executionRuntime';
 
+import { ChannelHistoryRepository } from '@/database/repositories/channel';
 import { ChannelHistoryService } from '@/server/services/channel/ChannelHistoryService';
 import { ChannelMessagingService } from '@/server/services/channel/ChannelMessagingService';
 import { ChannelPostService } from '@/server/services/channel/ChannelPostService';
@@ -26,6 +27,23 @@ export const channelRuntime: ServerRuntimeRegistration = {
       context.operationId,
       context.workspaceId,
     );
+    /**
+     * The run that closes a discussion may only read and summarise. Opening another Thread,
+     * posting elsewhere, asking another Agent or inviting an expert would start a new
+     * discussion and walk around the budget that just ran out, so those tools refuse here —
+     * the one place every Channel run passes through — instead of in each service.
+     */
+    const closing = new ChannelHistoryRepository(
+      context.serverDB,
+      context.userId,
+      context.workspaceId,
+    );
+    const refuseWhileClosing = async (api: string) => {
+      if ((await closing.runDiscussionMode(context.operationId!)) !== 'wrapup') return;
+      throw new Error(
+        `lobe-channel.${api} is unavailable while this run closes a discussion: summarise what the discussion reached instead of starting another one`,
+      );
+    };
     return new ChannelExecutionRuntime(
       {
         react: history.react,
@@ -38,11 +56,15 @@ export const channelRuntime: ServerRuntimeRegistration = {
         },
       },
       {
-        inviteAgent: messaging.inviteAgent,
+        inviteAgent: async (params) => {
+          await refuseWhileClosing('inviteAgent');
+          return messaging.inviteAgent(params);
+        },
         listChannels: messaging.listChannels,
-        sendMessage: (params) => {
+        sendMessage: async (params) => {
           // The tool call id keys the post, so a retried call returns what it already sent.
           if (!toolCallId) throw new Error('Sending a Channel message requires a tool call id');
+          await refuseWhileClosing('sendMessage');
           return messaging.sendMessage(params, toolCallId);
         },
       },
@@ -59,12 +81,21 @@ export const channelRuntime: ServerRuntimeRegistration = {
           return toolCallId;
         };
         return {
-          createThread: (params) => threads.createThread(params, keyed()),
+          createThread: async (params) => {
+            await refuseWhileClosing('createThread');
+            return threads.createThread(params, keyed());
+          },
           listThreads: threads.listThreads,
-          steerThread: (params) => threads.steerThread(params, keyed()),
+          steerThread: async (params) => {
+            await refuseWhileClosing('steerThread');
+            return threads.steerThread(params, keyed());
+          },
           stopThread: threads.stopThread,
           unwatchThreads: threads.unwatchThreads,
-          watchThreads: (params) => threads.watchThreads(params, keyed()),
+          watchThreads: async (params) => {
+            await refuseWhileClosing('watchThreads');
+            return threads.watchThreads(params, keyed());
+          },
         };
       })(),
       (() => {
@@ -75,9 +106,10 @@ export const channelRuntime: ServerRuntimeRegistration = {
           context.workspaceId,
         );
         return {
-          postMessage: (params) => {
+          postMessage: async (params) => {
             // The tool call id keys the post, so a retried call returns what it already posted.
             if (!toolCallId) throw new Error('Posting a Channel message requires a tool call id');
+            await refuseWhileClosing('postMessage');
             return posts.postMessage(params, toolCallId);
           },
         };

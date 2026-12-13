@@ -24,6 +24,7 @@ import { createNanoId } from '../../utils/idGenerator';
 import { resolveExecutionConfig } from './agent';
 import { fileAgentAccessRequest, resolveChannelAgentAccess } from './agentAccess';
 import { AWAITING_PRIMARY_REASON, findThread } from './delivery';
+import { settleEndedJob } from './discussion';
 import { requestMissingGrant } from './grants';
 import { buildManifest } from './manifest';
 import { findMergeableRequests, mergeJobs } from './merge';
@@ -434,6 +435,7 @@ export const claimJob = async (
   if (access.kind === 'request') {
     if (access.grant?.status === 'rejected') {
       await settleAccessDenied(tx, job, agentMember, request, thread ?? null);
+      await settleEndedJob(tx, channel, job);
       options.onAccessDenied?.(job.id);
       return null;
     }

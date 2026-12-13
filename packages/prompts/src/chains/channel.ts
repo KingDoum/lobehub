@@ -268,7 +268,7 @@ const createBoundary = (contents: string[]) => {
 export const buildChannelPrompt = (
   manifest: Pick<
     ChannelInputManifest,
-    'requestMessageId' | 'requestMessageIds' | 'self' | 'threadId'
+    'requestMessageId' | 'requestMessageIds' | 'roundtable' | 'self' | 'threadId'
   >,
   messages: ChannelContextMessage[],
   options: {
@@ -285,6 +285,11 @@ export const buildChannelPrompt = (
     credentials?: ChannelPromptCredentials;
     /** Unseen messages older than `context` that the prompt leaves out. */
     omitted?: number;
+    /**
+     * `resume` when this run answers the questions a discussion budget cut off, `wrapup` when it
+     * closes a discussion. Each is a different job, so each carries its own block.
+     */
+    discussion?: 'resume' | 'wrapup';
     /** The acknowledgement this member already posted before the run, to continue from. */
     opening?: string;
     /** The member's other open requests in this Channel, each in a run of its own. */
@@ -437,7 +442,28 @@ export const buildChannelPrompt = (
           ),
         ]
       : []),
-    ...(options.canInvite &&
+    ...(options.discussion === 'resume'
+      ? [
+          block(
+            'channel_discussion_resume',
+            {},
+            boundary,
+            'These questions came from a discussion that ran out of its Agent-to-Agent budget: they were asked and never answered. Answer every question addressed to you, oldest first — when several were carried over, respond to each one rather than only the last. Reuse the evidence that discussion already verified; do not redo work it finished. Where something cannot be answered, say what is missing instead of guessing.',
+          ),
+        ]
+      : []),
+    ...(options.discussion === 'wrapup'
+      ? [
+          block(
+            'channel_discussion_wrapup',
+            {},
+            boundary,
+            'You are closing this discussion. Reply with what it reached: the conclusions the evidence supports, what stays unresolved, and what the owner must decide. Do not @mention anyone, do not start a Thread, do not invite or ask another Agent, and do not hand out work — the discussion is over, and only a summary is expected.',
+          ),
+        ]
+      : []),
+    ...(!options.discussion &&
+    options.canInvite &&
     !manifest.threadId &&
     !manifest.roundtable &&
     request?.author.type === 'user' &&
@@ -451,7 +477,11 @@ export const buildChannelPrompt = (
           ),
         ]
       : []),
-    ...(options.mainFirst && !manifest.threadId && !manifest.roundtable && wake?.kind !== 'followup'
+    ...(!options.discussion &&
+    options.mainFirst &&
+    !manifest.threadId &&
+    !manifest.roundtable &&
+    wake?.kind !== 'followup'
       ? [block('channel_collaboration', {}, boundary, collaborationHint)]
       : []),
     ...(peers.length ? [block('channel_peers', {}, boundary, peersHint(peers))] : []),

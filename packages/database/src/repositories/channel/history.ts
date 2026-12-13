@@ -45,6 +45,7 @@ import { notTrashed } from '../../utils/softDelete';
 import { isUuid } from '../../utils/uuid';
 import { normalizeWorkspaceId } from '../../utils/workspace';
 import { activeMembers, appendMessage, findThread } from './delivery';
+import { discussionMode } from './discussion';
 import { ChannelError } from './error';
 import type { Invitation } from './invite';
 import { inviteExpert } from './invite';
@@ -249,6 +250,31 @@ export class ChannelHistoryRepository {
       return fn(tx, channel.id, manifest, channel, requester);
     });
   }
+
+  /**
+   * How this run takes part in a discussion, from the request it answers: `wrapup` for the
+   * summary request that closes one, `resume` for the request that picks its interrupted
+   * questions back up, else `normal`. A tool that would start another discussion reads this and
+   * refuses while one is being closed, so a summary cannot reopen it through another path.
+   */
+  runDiscussionMode = async (operationId: string): Promise<'normal' | 'resume' | 'wrapup'> =>
+    this.read(
+      operationId,
+      async (tx, channelId, manifest) => {
+        const [request] = await tx
+          .select({ metadata: channelMessages.metadata })
+          .from(channelMessages)
+          .where(
+            and(
+              eq(channelMessages.channelId, channelId),
+              eq(channelMessages.id, manifest.requestMessageId),
+            ),
+          )
+          .limit(1);
+        return discussionMode(request?.metadata) ?? 'normal';
+      },
+      { allowShared: true },
+    );
 
   /**
    * The live run's Channel and request, under the same checks as a history read: what a run may

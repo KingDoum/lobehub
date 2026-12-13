@@ -19,6 +19,7 @@ export const MAX_MERGED_REQUESTS = 10;
  */
 const isMergeable = (job: Pick<ChannelJobItem, 'wake'>, request: ChannelMessageItem) =>
   (!job.wake || (job.wake.kind !== 'followup' && !job.wake.afterMemberId)) &&
+  !request.metadata?.discussionResume &&
   !isAgentAuthored(request) &&
   !channelMessageVia(request.metadata) &&
   !channelMessageReceipt(request.metadata) &&

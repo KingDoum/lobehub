@@ -585,6 +585,7 @@ export class ChannelCoordinator {
           peers: coAddressed.map(describePeer).filter((peer): peer is string => !!peer),
           primaryReply,
           ...(resumed && { resume: { reason: failure?.summary } }),
+          discussion: context.discussion,
           wake: job.wake,
         }),
         reservedOperationId: job.operationId,

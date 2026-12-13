@@ -94,13 +94,28 @@ describe('Channel expert invitations', () => {
     const claim = await execution.claim(channel.id, job.id, lease);
     expect(claim?.job.manifest).toMatchObject({ requestMessageId: messageId, threadId: null });
     await execution.accepted(channel.id, job.id);
-    await execution.saveDraft(channel.id, job.id, 'A counterexample');
+    await execution.saveDraft(channel.id, job.id, '@CEO A counterexample');
     const reply = await execution.publish(channel.id, job.id);
     expect(
       await db.select().from(channelMessages).where(eq(channelMessages.id, reply!)),
     ).toMatchObject([
-      { agentId: targets[0].id, content: 'A counterexample', replyToId: messageId, threadId: null },
+      {
+        agentId: targets[0].id,
+        content: '@CEO A counterexample',
+        replyToId: messageId,
+        threadId: null,
+      },
     ]);
+    // The invitation spent no hop, so the expert's own hand-off is hop 1 of the exchange.
+    expect(await execution.deliverReplyMentions(channel.id, reply!)).toMatchObject({
+      hopLimitReached: false,
+      woke: true,
+    });
+    const [expertReply] = await db
+      .select()
+      .from(channelMessages)
+      .where(eq(channelMessages.id, reply!));
+    expect(expertReply.metadata).toMatchObject({ mentionHops: 1 });
   });
 
   it('queues one public invitation only once and limits new participants to three', async () => {
@@ -116,11 +131,9 @@ describe('Channel expert invitations', () => {
       .select()
       .from(channelMessages)
       .where(eq(channelMessages.id, first.messageId!));
-    expect(post).toMatchObject({
-      agentId: ceo.agentId,
-      mentions: [first.memberId],
-      metadata: { mentionHops: 1 },
-    });
+    expect(post).toMatchObject({ agentId: ceo.agentId, mentions: [first.memberId] });
+    // An invitation spends no hop: the expert's own hand-off starts the exchange at hop 1.
+    expect(post.metadata).not.toHaveProperty('mentionHops');
     expect(post.content).toContain('Review');
     const existing = await fixture.addAgent(channel.id, 'Member');
     expect((await invite(existing.agentId!)).status).toBe('alreadyMember');

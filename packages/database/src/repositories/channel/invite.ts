@@ -69,6 +69,7 @@ export const inviteExpert = async (
     request.threadId ||
     channelMessageVia(request.metadata) ||
     request.metadata?.roundtable ||
+    request.metadata?.discussionResume ||
     !request.recipientMemberIds.includes(manifest.self.memberId)
   )
     throw new ChannelError(
@@ -144,7 +145,14 @@ export const inviteExpert = async (
     channelId,
     content: `@${expert.name} ${reason}\n${question}`,
     mentions: [expert.id],
-    metadata: { mentionHops: 1, operationId, source: 'agent-post' },
+    // An invitation spends no hop: without `mentionHops` the expert's reply starts the exchange
+    // at hop 1, so inviting never eats into the Channel's discussion budget.
+    metadata: {
+      discussionRoot: request.id,
+      expertInvitation: true,
+      operationId,
+      source: 'agent-post',
+    },
     replyToId: request.id,
     requestKey,
     routingStatus: 'reply',

@@ -51,6 +51,30 @@ describe('Channel request prompt', () => {
   const caller = { id: 'caller', name: 'Mia', type: 'user' } as const;
   const coder = { id: 'coder', name: 'Coder', type: 'agent' } as const;
 
+  it('tells a run whether it closes a discussion or resumes its cut-off questions', () => {
+    const input = [message('current', 'Summarise what we reached', caller)];
+    const wrapup = buildChannelPrompt(manifest, input, {
+      discussion: 'wrapup',
+      mainFirst: true,
+      canInvite: true,
+    });
+    expect(wrapup).toContain('channel_discussion_wrapup');
+    expect(wrapup).toContain('Do not @mention anyone');
+    const resume = buildChannelPrompt(manifest, input, {
+      discussion: 'resume',
+      mainFirst: true,
+      canInvite: true,
+    });
+    expect(resume).toContain('channel_discussion_resume');
+    expect(resume).toContain('never answered');
+    for (const prompt of [wrapup, resume]) {
+      expect(prompt).not.toContain('channel_coordinator');
+      expect(prompt).not.toContain('channel_collaboration');
+    }
+    // An ordinary run gets neither block.
+    expect(buildChannelPrompt(manifest, input)).not.toContain('channel_discussion_');
+  });
+
   it('only guides a designated coordinator on a human main timeline request', () => {
     const input = [message('current', 'Review with experts', caller)];
     const options = { canInvite: true };

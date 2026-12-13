@@ -11,6 +11,27 @@ import { visit } from 'unist-util-visit';
  */
 export const MAX_REPLY_MENTION_HOPS = 3;
 
+/** The lowest budget a Channel may set: one hand-off still works. */
+export const MIN_REPLY_MENTION_HOPS = 1;
+
+/** The highest budget a Channel may set, so a loop cannot run unbounded by a typo. */
+export const MAX_REPLY_MENTION_HOPS_CEILING = 50;
+
+/**
+ * The Agent-to-Agent budget of one Channel: its own `metadata.maxMentionHops` when set, else
+ * {@link MAX_REPLY_MENTION_HOPS}. A long multi-Agent discussion sets 10 or more; a quiet Channel
+ * keeps the default. Out-of-range values are clamped rather than accepted, and a non-integer
+ * falls back to the default so a hand-edited metadata row cannot disable the limit.
+ */
+export const channelMentionHopLimit = (
+  metadata: Record<string, unknown> | null | undefined,
+): number => {
+  const configured = metadata?.maxMentionHops;
+  if (typeof configured !== 'number' || !Number.isSafeInteger(configured))
+    return MAX_REPLY_MENTION_HOPS;
+  return Math.min(Math.max(configured, MIN_REPLY_MENTION_HOPS), MAX_REPLY_MENTION_HOPS_CEILING);
+};
+
 export interface MentionableMember {
   id: string;
   name: string;
