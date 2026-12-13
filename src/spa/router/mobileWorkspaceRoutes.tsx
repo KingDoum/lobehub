@@ -7,6 +7,7 @@ import type { RouteObject } from 'react-router';
 import GenerationSkeleton from '@/components/Skeleton/Generation';
 import { createSurfaceSkeleton } from '@/components/Skeleton/Surface';
 import { taskRouteMeta } from '@/features/AgentTasks/routeMeta';
+import { channelRouteMeta, channelSettingsRouteMeta } from '@/features/Channels/routeMeta';
 import { dashboardRouteMeta, dashboardsRouteMeta } from '@/features/Dashboard/routeMeta';
 import { pagePermissionRouteMeta, pageRouteMeta } from '@/features/Pages/routeMeta';
 import { projectsRouteMeta } from '@/features/Projects/routeMeta';
@@ -289,6 +290,40 @@ const dashboardRoute: RouteObject = {
   path: 'dashboard',
 };
 
+/**
+ * One Channel on mobile. The desktop page keeps a thread panel, member roster and
+ * reply topic beside the feed; the mobile page is the feed and its composer alone,
+ * so it mounts its own segment instead of the desktop one.
+ */
+const channelRoute: RouteObject = {
+  children: [
+    // No collection page: the Channel list lives in the home sidebar on desktop.
+    { element: redirectElement('..'), index: true },
+    {
+      // A thread opened as the page: the Channel page reads it from the path.
+      children: [{ path: 'threads/:threadId' }],
+      element: dynamicElement(
+        () => import('@/routes/(mobile)/channels/[channelId]'),
+        'Mobile > Channel',
+      ),
+      handle: { meta: channelRouteMeta },
+      path: ':channelId',
+    },
+    {
+      // Reuses the desktop settings form; it has no second column to lose.
+      element: dynamicElement(
+        () => import('@/routes/(main)/channels/[channelId]/settings'),
+        'Mobile > Channel Settings',
+      ),
+      handle: { meta: channelSettingsRouteMeta },
+      path: ':channelId/settings',
+    },
+  ],
+  element: pageLayout('Mobile > Channel > Page Layout'),
+  errorElement: <ErrorBoundary resetPath=".." />,
+  path: 'channels',
+};
+
 export const mobileWorkspaceRoutes: RouteObject[] = [
   taskWorkspaceRoute,
   ...projectRoutes,
@@ -300,11 +335,10 @@ export const mobileWorkspaceRoutes: RouteObject[] = [
   generationRoute('video'),
   generationRoute('music'),
   dashboardRoute,
+  channelRoute,
 ];
 
 /** Desktop-only surfaces (no mobile entry on desktop either) leave for home instead of being read as a workspace slug. */
 export const mobileUnsupportedRoutes: RouteObject[] = [
-  // Multi-agent Channels currently use the desktop home sidebar and conversation layout.
-  { element: redirectElement('..'), path: 'channels/*' },
   { element: redirectElement('..'), path: 'eval/*' },
 ];
