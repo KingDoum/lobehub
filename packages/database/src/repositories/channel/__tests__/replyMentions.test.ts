@@ -419,7 +419,9 @@ describe('@mentions in Agent replies', () => {
     const audits = await db
       .select()
       .from(channelAudit)
-      .where(and(eq(channelAudit.channelId, channelId), eq(channelAudit.event, 'handoff_detected')));
+      .where(
+        and(eq(channelAudit.channelId, channelId), eq(channelAudit.event, 'handoff_detected')),
+      );
     expect(audits).toHaveLength(1);
 
     // The answer to that answer names nobody, so the exchange ends instead of ping-ponging.
@@ -496,7 +498,7 @@ describe('@mentions in Agent replies', () => {
     expect(await jobsOf(db, plain)).toEqual([]);
   });
 
-  it('takes no hand-off once the owner stopped the Channel', async () => {
+  it('takes no hand-off once the owner archived the Channel', async () => {
     const { alpha, beta, answer, channelId, request } = await setup();
     await db
       .update(channels)
@@ -530,6 +532,170 @@ describe('@mentions in Agent replies', () => {
     });
     expect(await jobsOf(db, plain)).toEqual([]);
   });
+
+  it.each(['Confirmed.', '@Alpha confirmed.'])(
+    'stops routing a published reply before its callback runs (%s)',
+    async (content) => {
+      const { alpha, answer, beta, channelId, request, team } = await setup();
+      await db
+        .update(channels)
+        .set({
+          metadata: { handoffDetection: true, inviterAgentId: alpha.agentId, maxMentionHops: 10 },
+        })
+        .where(eq(channels.id, channelId));
+      const ask = await answer(request.id, alpha.id, '@Beta confirm?');
+      await execution.deliverReplyMentions(channelId, ask);
+      const plain = await answer(ask, beta.id, content);
+      await team.asOwner.stop(channelId, { threadId: null });
+      for (let i = 0; i < 2; i++)
+        expect((await execution.deliverReplyMentions(channelId, plain)).woke).toBe(false);
+      expect(await jobsOf(db, plain)).toHaveLength(0);
+      expect(
+        await db
+          .select()
+          .from(channelMessages)
+          .where(eq(channelMessages.requestKey, 'wrapup:' + request.id)),
+      ).toHaveLength(0);
+      const next = await team.asOwner.send(channelId, {
+        content: '@Alpha start again',
+        mentions: [alpha.id],
+        requestKey: 'new',
+        routing: 'fallback',
+      });
+      expect(await jobsOf(db, next.id)).toHaveLength(1);
+    },
+  );
+
+  it.each(['hops', 'time', 'tasks', 'repeat'] as const)(
+    'audits a hand-off blocked by %s once without creating a resumable mention',
+    async (reason) => {
+      const { alpha, answer, beta, channelId, reply, request } = await setup();
+      await db
+        .update(channels)
+        .set({
+          metadata: {
+            handoffDetection: true,
+            maxDiscussionMinutes: 30,
+            maxDiscussionTasks: reason === 'tasks' ? 2 : 40,
+            maxMentionHops: reason === 'hops' ? 1 : 10,
+            stopRepeatedQuestions: true,
+          },
+        })
+        .where(eq(channels.id, channelId));
+      let ask = await answer(request.id, alpha.id, '@Beta confirm?');
+      await execution.deliverReplyMentions(channelId, ask);
+      if (reason === 'repeat') {
+        const first = await answer(ask, beta.id, 'Confirmed.');
+        await execution.deliverReplyMentions(channelId, first);
+        ask = await answer(first, alpha.id, '@Beta check the revision');
+        await execution.deliverReplyMentions(channelId, ask);
+      }
+      const plain = await answer(ask, beta.id, 'Confirmed.');
+      if (reason === 'time')
+        await db
+          .update(channelJobs)
+          .set({ createdAt: new Date(Date.now() - 3600000) })
+          .where(eq(channelJobs.messageId, request.id));
+      await execution.deliverReplyMentions(channelId, plain);
+      await execution.deliverReplyMentions(channelId, plain);
+      expect(await jobsOf(db, plain)).toHaveLength(0);
+      expect((await reply(plain)).metadata?.discussionStop).toBeUndefined();
+      const events = await db
+        .select()
+        .from(channelAudit)
+        .where(
+          and(
+            eq(channelAudit.channelId, channelId),
+            eq(channelAudit.targetId, plain),
+            eq(channelAudit.event, 'handoff_skipped'),
+          ),
+        );
+      expect(events).toMatchObject([{ details: { reason, root: request.id, quote: ask } }]);
+    },
+  );
+
+  it('leaves a pending user decision with its requester', async () => {
+    const { alpha, answer, beta, channelId, request, reply } = await setup();
+    await db
+      .update(channels)
+      .set({
+        metadata: { handoffDetection: true, inviterAgentId: alpha.agentId, maxMentionHops: 10 },
+      })
+      .where(eq(channels.id, channelId));
+    const ask = await answer(request.id, alpha.id, '@Beta confirm?');
+    await execution.deliverReplyMentions(channelId, ask);
+    const plain = await answer(ask, beta.id, 'Which option should I use?');
+    const { metadata } = await reply(plain);
+    await db
+      .update(channelMessages)
+      .set({ kind: 'ask', metadata: { ...metadata, ask: { status: 'pending' } } })
+      .where(eq(channelMessages.id, plain));
+    await execution.deliverReplyMentions(channelId, plain);
+    expect(await jobsOf(db, plain)).toHaveLength(0);
+    expect(
+      await db
+        .select()
+        .from(channelMessages)
+        .where(eq(channelMessages.requestKey, 'wrapup:' + request.id)),
+    ).toHaveLength(0);
+  });
+
+  it.each([false, true])(
+    'queues one summary for five branches and a retry (mixed: %s)',
+    async (mixed) => {
+      const { alpha, answer, beta, channelId, request } = await setup();
+      const experts = [beta];
+      for (const name of ['Gamma', 'Delta', 'Epsilon', 'Zeta'])
+        experts.push(await fixture.addAgent(channelId, name));
+      await db
+        .update(channels)
+        .set({
+          metadata: {
+            handoffDetection: true,
+            inviterAgentId: alpha.agentId,
+            maxMentionHops: 10,
+          },
+        })
+        .where(eq(channels.id, channelId));
+      const ask = await answer(request.id, alpha.id, '@Beta @Gamma @Delta @Epsilon @Zeta review');
+      await execution.deliverReplyMentions(channelId, ask);
+      const replies: string[] = [];
+      for (const expert of experts.slice(0, mixed ? 3 : 5))
+        replies.push(await answer(ask, expert.id, 'Done.'));
+      if (mixed) {
+        const jobs = await jobsOf(db, ask);
+        const failed = jobs.find((job) => job.memberId === experts[3].id)!;
+        const silent = jobs.find((job) => job.memberId === experts[4].id)!;
+        await execution.claim(channelId, failed.id, lease);
+        await execution.accepted(channelId, failed.id);
+        await execution.fail(channelId, failed.id, { message: 'ran out of steps' });
+        await db
+          .update(channelJobs)
+          .set({ wake: { followup: { participants: [] }, kind: 'followup' } })
+          .where(eq(channelJobs.id, silent.id));
+        await execution.claim(channelId, silent.id, lease);
+        await execution.accepted(channelId, silent.id);
+        expect(await execution.silence(channelId, silent.id, 'nothing to add')).toBe(true);
+      }
+      await Promise.all(
+        [...replies, replies[0]].map((id) => execution.deliverReplyMentions(channelId, id)),
+      );
+      const wraps = await db
+        .select()
+        .from(channelMessages)
+        .where(
+          and(
+            eq(channelMessages.channelId, channelId),
+            eq(channelMessages.requestKey, 'wrapup:' + request.id),
+          ),
+        );
+      expect(wraps).toHaveLength(1);
+      expect(await jobsOf(db, wraps[0].id)).toMatchObject([{ memberId: alpha.id }]);
+      expect(wraps[0].metadata?.discussionContext).toMatchObject({
+        [alpha.id]: expect.arrayContaining(replies),
+      });
+    },
+  );
 });
 
 // A coordinator hands work to a member by posting `@Name` in the project's group Channel

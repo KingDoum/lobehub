@@ -350,15 +350,12 @@ const detectMissedHandoff = async (
   // A closing discussion takes no new hand-offs, and an interrupted one is already at its budget.
   if (request.metadata?.discussionWrapUp || request.metadata?.discussionStop) return false;
   if (reply.metadata?.discussionRoot) return false;
-  // The quoted message must ask this speaker, and nobody else: a broadcast, a thank-you or a
-  // status note is not a pending question, so waking its author would be noise.
+  // Exclude broadcasts. A single mention alone cannot distinguish a question from thanks.
   if (!request.mentions.includes(input.speakerMemberId)) return false;
   if (!request.mentions.every((id) => id === input.speakerMemberId)) return false;
   if (request.agentId === reply.agentId) return false;
-  if (input.hops > input.hopLimit) return false;
-  // The same budget an explicit mention respects: time, tasks and repeated questions all apply.
-  const stop = await discussionStop(tx, channel, reply, input.root, 1);
-  if (stop) return false;
+  // An ask card belongs to its human requester, even when an Agent initiated this job.
+  if (reply.kind === 'ask' || reply.metadata?.ask || request.metadata?.ask) return false;
   const [asker] = await tx
     .select()
     .from(channelMembers)
@@ -385,6 +382,20 @@ const detectMissedHandoff = async (
     )
     .limit(1);
   if (queued) return false;
+  const stop =
+    input.hops > input.hopLimit ? 'hops' : await discussionStop(tx, channel, reply, input.root, 1);
+  if (stop) {
+    // An inferred hand-off is not an explicit unanswered mention. Keep it out of resume.
+    await audit(tx, channel.id, 'handoff_skipped', reply.id, {
+      asker: asker.id,
+      hopLimit: input.hopLimit,
+      hops: input.hops,
+      quote: request.id,
+      reason: stop,
+      root: input.root,
+    });
+    return false;
+  }
   await deliver(tx, reply, [asker], input.requesterMemberId);
   // `deliver` returns its recipients whether or not the row was inserted, so prove the job is
   // really there before reporting a hand-off as done.
@@ -872,7 +883,7 @@ export class ChannelExecutionRepository {
     /** Cards the run drew; they go out with its reply and keep their text in its content. */
     surfaces: ChannelMessageSurface[] = [],
   ): Promise<string> =>
-    withChannelLock(this.db, channelId, async (tx) => {
+    withChannelLock(this.db, channelId, async (tx, channel) => {
       const job = await claimed(tx, channelId, jobId);
       if (job.publishedMessageId) return job.publishedMessageId;
       if (job.draft === null || !job.acceptedAt)
@@ -903,6 +914,9 @@ export class ChannelExecutionRepository {
           }
         : undefined;
       const carded = !!ask || surfaces.length > 0;
+      // Publication and routing take separate channel locks. A stop between them must
+      // still be able to cancel routing after the completed job has released its writer.
+      const pending = !job.threadId && !job.manifest?.roundtable && tracksDiscussion(channel);
       const published = {
         // Cards keep a text form after the reply's own words, read by everything that can't
         // draw them (previews, notifications, an Agent reading history); views show only the body.
@@ -916,8 +930,9 @@ export class ChannelExecutionRepository {
               .join('\n\n')
           : job.draft,
         ...(ask && { kind: 'ask' as const }),
-        ...(carded && {
+        ...((carded || pending) && {
           metadata: {
+            ...(pending && { discussionRouting: 'pending' }),
             ...(ask && { ask }),
             ...(surfaces.length > 0 && { surfaces, surfacesBodyLength: body.length }),
           },
@@ -1062,7 +1077,20 @@ export class ChannelExecutionRepository {
             )
             .limit(1)
         : [];
-      if (request?.metadata?.discussionWrapUp || row.reply.metadata?.discussionRoot) return none;
+      if (row.reply.metadata?.discussionRouting === 'stopped') return none;
+      const skip = request?.metadata?.discussionWrapUp || row.reply.metadata?.discussionRoot;
+      if (row.reply.metadata?.discussionRouting === 'pending') {
+        // Normally recordMentions persists this change. Clean up here on an early
+        // return or if tracking was switched off between publication and routing.
+        row.reply.metadata = { ...row.reply.metadata };
+        delete row.reply.metadata.discussionRouting;
+        if (skip || !tracksDiscussion(row.channel))
+          await tx
+            .update(channelMessages)
+            .set({ metadata: row.reply.metadata })
+            .where(eq(channelMessages.id, replyMessageId));
+      }
+      if (skip) return none;
       // Only a person's message resets the count; an Agent's reply carries the hops so far.
       const hops =
         (request?.routingStatus === 'reply' ? replyMentionHops(request.metadata) : 0) + 1;

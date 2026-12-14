@@ -92,6 +92,14 @@ export const settleDiscussion = async (
     .where(and(scope(channel.id, root, threadId), messageStands()))
     .orderBy(channelMessages.sequence);
   if (!messages.length || channel.isDeleted || channel.status !== 'active') return false;
+  // A pending user decision is not a finished discussion, even if its last sibling just ended.
+  if (
+    messages.some(({ metadata }) => {
+      const ask = metadata?.ask;
+      return ask && typeof ask === 'object' && 'status' in ask && ask.status === 'pending';
+    })
+  )
+    return false;
   const ids = messages.map((m) => m.id);
   const jobs = await tx
     .select({

@@ -110,10 +110,29 @@ export const stopScope = async (
       .set({ publicationRevoked: true })
       .where(inArray(channelJobs.id, revocable));
 
-  if (cancelled.length || revocable.length)
+  // Only the published replies from the scope selected above can lose their pending
+  // routing. Never revoke an already published answer or block a future user request.
+  const published = jobs.flatMap((job) => (job.publishedMessageId ? [job.publishedMessageId] : []));
+  const stopped = published.length
+    ? await tx
+        .update(channelMessages)
+        .set({
+          metadata: sql`${channelMessages.metadata} || '{"discussionRouting":"stopped"}'::jsonb`,
+        })
+        .where(
+          and(
+            eq(channelMessages.channelId, channelId),
+            inArray(channelMessages.id, published),
+            sql`${channelMessages.metadata}->>'discussionRouting' = 'pending'`,
+          ),
+        )
+        .returning({ id: channelMessages.id })
+    : [];
+  if (cancelled.length || revocable.length || stopped.length)
     await audit(tx, channelId, 'stop_requested', 'jobId' in scope ? scope.jobId : channelId, {
       jobs: cancelled.map((job) => job.id),
       revoked: revocable,
+      ...(stopped.length && { stoppedReplies: stopped.map((reply) => reply.id) }),
       threadId: 'threadId' in scope ? scope.threadId : null,
     });
 

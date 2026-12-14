@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChannelCoordinator } from './ChannelCoordinator';
 import { notifyChannel } from './notify';
+import { wakeChannel } from './queue';
 
 const { executions, executeToolCall, interruptTask } = vi.hoisted(() => ({
   interruptTask: vi.fn().mockResolvedValue({ success: true }),
@@ -206,6 +207,19 @@ describe('Channel completion physical writer confirmation', () => {
     executeToolCall.mockResolvedValue({ success: true, state: { exited: false } });
     await build().complete('channel', 'job', 'op');
     expect(notifyChannel).toHaveBeenCalledWith(expect.anything(), 'channel');
+  });
+
+  it.each([false, true])('uses the routing result to wake the channel (woke: %s)', async (woke) => {
+    executeToolCall.mockResolvedValue({ success: true, state: { exited: true } });
+    executions.publish.mockResolvedValueOnce('answer');
+    executions.deliverReplyMentions.mockResolvedValueOnce({ mentions: [], woke, workspaceId: null });
+    executions.deliverAnswerToAsker.mockResolvedValueOnce(false);
+
+    await coordinator(false).complete('channel', 'job', 'op');
+
+    expect(executions.deliverReplyMentions).toHaveBeenCalledWith('channel', 'answer');
+    expect(wakeChannel).toHaveBeenCalledTimes(woke ? 1 : 0);
+    if (woke) expect(wakeChannel).toHaveBeenCalledWith('channel');
   });
 
   it('names an untitled topic from the request and the published reply', async () => {
