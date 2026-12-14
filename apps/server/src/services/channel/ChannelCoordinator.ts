@@ -403,9 +403,12 @@ export class ChannelCoordinator {
               claim
                 ? this.dispatch(claim, channel.workspaceId, channel.projectId, {
                     canInvite: !!coordinator && coordinator.agentId === claim.job.manifest?.self.agentId,
+                    collaboration: {
+                      enabled: policy.discussionEnabled,
+                      maxMentionHops: policy.maxMentionHops,
+                    },
                     coordinatorName: coordinator?.name ?? undefined,
                     mainFirst,
-                    maxMentionHops: policy.maxMentionHops,
                   })
                 : undefined,
             ]);
@@ -466,9 +469,9 @@ export class ChannelCoordinator {
     channelProjectId: string | null | undefined,
     options: {
       canInvite: boolean;
+      collaboration: { enabled: boolean; maxMentionHops: number };
       coordinatorName?: string;
       mainFirst: boolean;
-      maxMentionHops: number;
     },
   ) {
     if (
@@ -579,14 +582,19 @@ export class ChannelCoordinator {
       if (!(await this.executions.heartbeat(job.id, lease)))
         throw new Error('The Channel dispatch lease expired before submission');
       // Who asked and how much of the hop budget this request already used, resolved from real
-      // records instead of left to the model to infer.
+      // records instead of left to the model to infer. Only a Channel with collaboration tracking
+      // on, on the main timeline, gets it: with the enhancement off the prompt stays upstream.
       const request = input.find(({ id }) => id === job.manifest!.requestMessageId);
       const handoff =
-        request && !job.manifest!.roundtable
+        request &&
+        !job.manifest!.roundtable &&
+        !job.threadId &&
+        !share &&
+        options.collaboration.enabled
           ? {
               currentHop: await this.executions.requestMentionHops(job.channelId, request.id),
               discussionMode: context.discussion ?? ('open' as const),
-              maxHops: options.maxMentionHops,
+              maxHops: options.collaboration.maxMentionHops,
               requesterName: request.author.name,
               requesterType: request.author.type,
               ...(options.coordinatorName ? { coordinatorName: options.coordinatorName } : {}),

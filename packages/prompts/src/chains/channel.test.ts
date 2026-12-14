@@ -60,6 +60,10 @@ describe('Channel request prompt', () => {
     });
     expect(wrapup).toContain('channel_discussion_wrapup');
     expect(wrapup).toContain('Do not @mention anyone');
+    // The six closing parts, so a summary cannot pass with a bare "it went well".
+    expect(wrapup).toContain('exactly these six parts');
+    expect(wrapup).toContain('no agreement yet');
+    expect(wrapup).toContain('Never invent a consensus');
     const resume = buildChannelPrompt(manifest, input, {
       discussion: 'resume',
       mainFirst: true,

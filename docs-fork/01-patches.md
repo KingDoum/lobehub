@@ -520,3 +520,29 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 **rebase 风险**：中。`policy.ts` 为新增；`discussion.ts` / `replyMentions.ts` / `execution.ts` 是上游活跃文件，冲突集中在 `budgets()`、`channelMentionHopLimit()`、`recordMentions()`；`ChannelCoordinator.dispatch()` 参数由位置参数改为 options 对象，rebase 时需手工合并调用点。
 
 **回退**：不设任何 `CHANNEL_*` 环境变量、频道 metadata 不写新字段时，policy 解析结果等于原代码常量，行为与上游一致；`handoffDetection` 默认关闭；删除 metadata 字段即回默认。无需数据库迁移。
+
+## P-22 频道协作二期返工（Codex 审计 BUG-01～BUG-10）
+
+- **文件**：`packages/database/src/repositories/channel/{policy,execution,discussion}.ts`、`policy.test.ts`、`__tests__/replyMentions.test.ts`、`packages/prompts/src/chains/channel.ts`(+test)、`apps/server/src/services/channel/ChannelCoordinator.ts`、`docs-fork/09-channel-collaboration-phase2.md`
+
+**动机**：Codex 对 P-21 的审计发现 7 条实质缺陷，其中 3 条严重：补唤醒与收口顺序颠倒、补唤醒丢失 hop 计数、补唤醒绕过时间/任务/重复预算。
+
+**改动**：
+
+1. 顺序：补唤醒判定移入 `recordMentions`，在 `settleDiscussion` 之前完成；补唤醒成功后不再收口，避免 CEO 先总结、专家又被唤醒。
+2. 计数：`mentionHops` 写入条件加入 `handoff`，补唤醒后的下一跳仍按预算停止。
+3. 预算：补唤醒复用 `discussionStop(root, 1)`，与显式 @ 同一条时间/任务/重复检查。
+4. 判据收紧：父消息必须只 @ 当前回复者一人；广播、致谢类多地址消息不再补唤醒（仍无法区分致谢，故默认关闭）。
+5. 隔离：排除频道（Agent 之间/单 Agent/私聊/项目）不再读取环境层，`handoffDetection` 强制 false。
+6. 注入：`channel_handoff` 只在 `discussionEnabled` 且主时间线、非 share、非圆桌时注入；Thread 不再出现与真实预算不符的跳数。
+7. 收口：`discussion.ts` 与 `channel_discussion_wrapup` 都改为六项输出，并禁止造共识、要求标注证据不足。
+8. 预算校验：环境层严格区间（30–240 / 40–200 / 1–50），越界回退默认；频道 metadata 保留历史小预算。
+9. 投递证据：补唤醒改为插入后回查 `channel_jobs` 行，`deliver` 的返回值不再当作成功证据。
+
+**验证**：`policy.test.ts` 12 passed、`replyMentions.test.ts` 27 passed、`invite.test.ts` 5 passed、`channel.test.ts` 33 passed；`tsrs` 本补丁文件零错误。
+
+**仍未验证**：AC07–AC11 的模型行为、AC12 的五分支同时结束场景。
+
+**rebase 风险**：中。`recordMentions` 与 `detectMissedHandoff` 是上游 `execution.ts` 的活跃区域，冲突时以「先补唤醒、后收口」的顺序约束为准。
+
+**回退**：`handoffDetection` 默认关闭；不配置 `CHANNEL_*` 时策略解析等于原常量。

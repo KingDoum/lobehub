@@ -522,7 +522,7 @@ export const buildChannelPrompt = (
             'channel_discussion_wrapup',
             {},
             boundary,
-            'You are closing this discussion. Reply with what it reached: the conclusions the evidence supports, what stays unresolved, and what the owner must decide. Do not @mention anyone, do not start a Thread, do not invite or ask another Agent, and do not hand out work — the discussion is over, and only a summary is expected.',
+            'You are closing this discussion. Answer in exactly these six parts: (1) what was agreed; (2) conclusions the evidence supports, each with the evidence that backs it; (3) unresolved disagreements; (4) unfinished tasks; (5) what the owner must decide; (6) the next step you recommend. Where there is no agreement say "no agreement yet"; where the evidence is short say so plainly instead of filling the gap with a guess. Never invent a consensus to finish the summary. Do not @mention anyone, do not start a Thread, do not invite or ask another Agent, and do not hand out work — the discussion is over, and only a summary is expected.',
           ),
         ]
       : []),

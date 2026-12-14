@@ -429,6 +429,107 @@ describe('@mentions in Agent replies', () => {
       woke: false,
     });
   });
+
+  it('hands the answer back before any wrap-up can close the root', async () => {
+    const { alpha, beta, answer, channelId, request } = await setup();
+    const coordinator = await fixture.addAgent(channelId, 'Coordinator');
+    await db
+      .update(channels)
+      .set({
+        metadata: {
+          handoffDetection: true,
+          inviterAgentId: coordinator.agentId,
+          maxMentionHops: 10,
+        },
+      })
+      .where(eq(channels.id, channelId));
+    const ask = await answer(request.id, alpha.id, '@Beta confirm the count?');
+    await execution.deliverReplyMentions(channelId, ask);
+    const plain = await answer(ask, beta.id, 'Confirmed: 42.');
+    expect(await execution.deliverReplyMentions(channelId, plain)).toMatchObject({
+      mentions: [],
+      woke: true,
+    });
+    // The asking Agent got the answer, and the coordinator did not summarise the root first.
+    expect((await jobsOf(db, plain)).map((job) => job.memberId)).toEqual([alpha.id]);
+    const wraps = await db
+      .select()
+      .from(channelMessages)
+      .where(eq(channelMessages.requestKey, 'wrapup:' + request.id));
+    expect(wraps).toHaveLength(0);
+  });
+
+  it('keeps the hop count after a hand-off so the next hop still stops at the budget', async () => {
+    const { alpha, beta, answer, channelId, request, reply } = await setup();
+    await db
+      .update(channels)
+      .set({ metadata: { handoffDetection: true, maxMentionHops: 2 } })
+      .where(eq(channels.id, channelId));
+    const ask = await answer(request.id, alpha.id, '@Beta confirm?');
+    await execution.deliverReplyMentions(channelId, ask);
+    const plain = await answer(ask, beta.id, 'Confirmed.');
+    expect(await execution.deliverReplyMentions(channelId, plain)).toMatchObject({ woke: true });
+    expect((await reply(plain)).metadata).toMatchObject({ mentionHops: 2 });
+    // Hop 3 is past a two-hop budget: the mention is recorded, nobody is woken.
+    const third = await answer(plain, alpha.id, '@Beta one more question?');
+    expect(await execution.deliverReplyMentions(channelId, third)).toMatchObject({
+      woke: false,
+    });
+    expect((await reply(third)).metadata?.discussionStop).toBe('hops');
+  });
+
+  it('applies the task budget to a hand-off as well', async () => {
+    const { alpha, beta, answer, channelId, request } = await setup();
+    await db
+      .update(channels)
+      .set({
+        metadata: { handoffDetection: true, maxDiscussionTasks: 2, maxMentionHops: 10 },
+      })
+      .where(eq(channels.id, channelId));
+    const ask = await answer(request.id, alpha.id, '@Beta confirm?');
+    await execution.deliverReplyMentions(channelId, ask);
+    const plain = await answer(ask, beta.id, 'Confirmed.');
+    expect(await execution.deliverReplyMentions(channelId, plain)).toMatchObject({
+      mentions: [],
+      woke: false,
+    });
+    expect(await jobsOf(db, plain)).toEqual([]);
+  });
+
+  it('takes no hand-off once the owner stopped the Channel', async () => {
+    const { alpha, beta, answer, channelId, request } = await setup();
+    await db
+      .update(channels)
+      .set({ metadata: { handoffDetection: true, maxMentionHops: 10 } })
+      .where(eq(channels.id, channelId));
+    const ask = await answer(request.id, alpha.id, '@Beta confirm?');
+    await execution.deliverReplyMentions(channelId, ask);
+    const plain = await answer(ask, beta.id, 'Confirmed.');
+    // The owner archived the Channel before the reply's mentions were processed.
+    await db.update(channels).set({ status: 'archived' }).where(eq(channels.id, channelId));
+    expect(await execution.deliverReplyMentions(channelId, plain)).toMatchObject({
+      mentions: [],
+      woke: false,
+    });
+    expect(await jobsOf(db, plain)).toEqual([]);
+  });
+
+  it('does not treat a broadcast as a pending question', async () => {
+    const { alpha, beta, answer, channelId, request } = await setup();
+    await fixture.addAgent(channelId, 'Gamma');
+    await db
+      .update(channels)
+      .set({ metadata: { handoffDetection: true, maxMentionHops: 10 } })
+      .where(eq(channels.id, channelId));
+    const ask = await answer(request.id, alpha.id, '@Beta @Gamma check the total');
+    await execution.deliverReplyMentions(channelId, ask);
+    const plain = await answer(ask, beta.id, 'Confirmed.');
+    expect(await execution.deliverReplyMentions(channelId, plain)).toMatchObject({
+      mentions: [],
+      woke: false,
+    });
+    expect(await jobsOf(db, plain)).toEqual([]);
+  });
 });
 
 // A coordinator hands work to a member by posting `@Name` in the project's group Channel

@@ -56,12 +56,7 @@ import {
   replyRequestKey,
   upsertReplyError,
 } from './replyError';
-import {
-  channelMentionHopLimit,
-  findTextMentions,
-  MAX_REPLY_MENTION_HOPS,
-  replyMentionHops,
-} from './replyMentions';
+import { channelMentionHopLimit, findTextMentions, replyMentionHops } from './replyMentions';
 import type { ChannelRoutingDecision } from './routing';
 import { resolveRouting } from './routing';
 import type { ChannelStopScope } from './stop';
@@ -178,7 +173,19 @@ const mentionSource = async (tx: Transaction, channelId: string, messageId: stri
 const recordMentions = async (
   tx: Transaction,
   row: NonNullable<Awaited<ReturnType<typeof mentionSource>>>,
-  input: { hops: number; requesterMemberId: string; speakerMemberId: string; root?: string },
+  input: {
+    hops: number;
+    request?: {
+      agentId: string | null;
+      id: string;
+      mentions: string[];
+      metadata: ChannelMessageItem['metadata'];
+      routingStatus: string;
+    };
+    requesterMemberId: string;
+    root?: string;
+    speakerMemberId: string;
+  },
 ): Promise<ChannelMentionDelivery> => {
   const { channel, reply } = row;
   const hopLimit = mentionHopLimit(channel, {
@@ -233,13 +240,29 @@ const recordMentions = async (
           mentions.filter((id) => agentIds.has(id)),
         );
 
+  // A reply with no mention may still answer an Agent's question without naming it. It is decided
+  // before the wrap-up check: a hand-off must not race a summary that already closed this root,
+  // and it is the hand-off, not the summary, that should happen first.
+  const handoff =
+    !mentions.length && !overBudget && !reply.threadId
+      ? await detectMissedHandoff(tx, row, {
+          hops: input.hops,
+          hopLimit,
+          request: input.request,
+          requesterMemberId: input.requesterMemberId,
+          root,
+          speakerMemberId: input.speakerMemberId,
+        })
+      : false;
+
   // Past the budget the reply keeps its mentions and the hop it reached, so the interruption can
   // be read, handed to the Channel's coordinator and resumed later; only the wake is skipped.
+  // A hand-off writes the hop too, otherwise the next reply would restart the count at one.
   const metadata =
-    targets.length || overBudget || track
+    targets.length || overBudget || handoff || track
       ? {
           ...reply.metadata,
-          ...(targets.length || overBudget ? { mentionHops: input.hops } : {}),
+          ...(targets.length || overBudget || handoff ? { mentionHops: input.hops } : {}),
           ...(track || overBudget ? { discussionRoot: root } : {}),
           ...(overBudget && { discussionRequester: input.requesterMemberId, discussionStop: stop }),
           ...(overBudget && { mentionHopLimit: hopLimit }),
@@ -276,13 +299,14 @@ const recordMentions = async (
 
   const closing =
     !woke &&
+    !handoff &&
     (track || overBudget) &&
     (await settleDiscussion(tx, channel, root, reply.threadId, input.requesterMemberId));
   return {
     hopLimit,
     hopLimitReached: stop === 'hops',
     mentions,
-    woke: woke || closing,
+    woke: woke || handoff || closing,
     workspaceId: channel.workspaceId,
   };
 };
@@ -310,6 +334,7 @@ const detectMissedHandoff = async (
       metadata: ChannelMessageItem['metadata'];
       routingStatus: string;
     };
+    root: string;
     speakerMemberId: string;
   },
 ): Promise<boolean> => {
@@ -319,14 +344,21 @@ const detectMissedHandoff = async (
   // Detection is one extra wake inside an already tracked discussion, on the main timeline: it
   // never fires in a private, project or one-Agent Channel, nor in a Thread.
   if (!policy.discussionEnabled || !policy.handoffDetection || reply.threadId) return false;
+  // A stopped, archived or deleted Channel takes no new work.
+  if (channel.isDeleted || channel.status !== 'active') return false;
   if (!request?.agentId || request.routingStatus !== 'reply') return false;
-  // A closing discussion does not take new hand-offs, and a reply already inside one is past its
-  // own budget accounting.
-  if (request.metadata?.discussionWrapUp || reply.metadata?.discussionRoot) return false;
-  // The quoted message must be the one that asked this speaker, and not this speaker's own.
+  // A closing discussion takes no new hand-offs, and an interrupted one is already at its budget.
+  if (request.metadata?.discussionWrapUp || request.metadata?.discussionStop) return false;
+  if (reply.metadata?.discussionRoot) return false;
+  // The quoted message must ask this speaker, and nobody else: a broadcast, a thank-you or a
+  // status note is not a pending question, so waking its author would be noise.
   if (!request.mentions.includes(input.speakerMemberId)) return false;
+  if (!request.mentions.every((id) => id === input.speakerMemberId)) return false;
   if (request.agentId === reply.agentId) return false;
   if (input.hops > input.hopLimit) return false;
+  // The same budget an explicit mention respects: time, tasks and repeated questions all apply.
+  const stop = await discussionStop(tx, channel, reply, input.root, 1);
+  if (stop) return false;
   const [asker] = await tx
     .select()
     .from(channelMembers)
@@ -353,8 +385,21 @@ const detectMissedHandoff = async (
     )
     .limit(1);
   if (queued) return false;
-  const woke = await deliver(tx, reply, [asker], input.requesterMemberId);
-  if (!woke.length) return false;
+  await deliver(tx, reply, [asker], input.requesterMemberId);
+  // `deliver` returns its recipients whether or not the row was inserted, so prove the job is
+  // really there before reporting a hand-off as done.
+  const [created] = await tx
+    .select({ id: channelJobs.id })
+    .from(channelJobs)
+    .where(
+      and(
+        eq(channelJobs.channelId, channel.id),
+        eq(channelJobs.messageId, reply.id),
+        eq(channelJobs.memberId, asker.id),
+      ),
+    )
+    .limit(1);
+  if (!created) return false;
   await audit(tx, channel.id, 'handoff_detected', reply.id, {
     asker: asker.id,
     hops: input.hops,
@@ -1022,8 +1067,9 @@ export class ChannelExecutionRepository {
       const hops =
         (request?.routingStatus === 'reply' ? replyMentionHops(request.metadata) : 0) + 1;
 
-      const delivery = await recordMentions(tx, row, {
+      return recordMentions(tx, row, {
         hops,
+        request,
         root:
           typeof request?.metadata?.discussionRoot === 'string'
             ? request.metadata.discussionRoot
@@ -1031,16 +1077,6 @@ export class ChannelExecutionRepository {
         requesterMemberId: job.requesterMemberId,
         speakerMemberId: job.memberId,
       });
-      // A reply with no mention may still answer an Agent's question without naming it.
-      if (delivery.mentions.length) return delivery;
-      const handoff = await detectMissedHandoff(tx, row, {
-        hops,
-        hopLimit: delivery.hopLimit ?? MAX_REPLY_MENTION_HOPS,
-        request,
-        requesterMemberId: job.requesterMemberId,
-        speakerMemberId: job.memberId,
-      });
-      return handoff ? { ...delivery, woke: true } : delivery;
     });
 
   /**

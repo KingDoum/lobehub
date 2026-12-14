@@ -13,6 +13,9 @@ import {
 const group = (metadata: Record<string, unknown> | null = null) =>
   ({ agentId: null, agentPairKey: null, metadata, peerUserId: null, projectId: null }) as any;
 
+/** A Channel with a non-group kind set, for the exclusion rules. */
+const subject = (overrides: Record<string, unknown>) => ({ ...group(), ...overrides }) as any;
+
 describe('channel collaboration policy', () => {
   it('falls back to the code defaults when nothing is configured', () => {
     const policy = channelCollaborationPolicy(group(), {});
@@ -157,5 +160,48 @@ describe('channel collaboration policy', () => {
     const channel = group({ maxMentionHops: 10 });
     expect(mentionHopLimit(channel, { tracking: true }, {})).toBe(10);
     expect(mentionHopLimit(channel, { tracking: false }, {})).toBe(DEFAULT_MENTION_HOPS);
+  });
+
+  it('keeps the deployment layer out of a private, project or one-Agent Channel', () => {
+    const env = { handoffDetection: true, mainFirst: true, maxMentionHops: 10 };
+    for (const channel of [
+      subject({ projectId: 'prj_1' }),
+      subject({ agentId: 'agt_solo' }),
+      subject({ peerUserId: 'usr_peer' }),
+      subject({ agentPairKey: 'pair_1' }),
+    ]) {
+      const policy = channelCollaborationPolicy(channel, env);
+      expect(policy.mainFirst).toBe(false);
+      expect(policy.maxMentionHops).toBe(DEFAULT_MENTION_HOPS);
+      expect(policy.handoffDetection).toBe(false);
+      expect(policy.discussionEnabled).toBe(false);
+      expect(policy.coordinatorAgentId).toBeUndefined();
+    }
+  });
+
+  it('rejects an out-of-range deployment value instead of taking the maximum', () => {
+    const env = channelPolicyEnv({
+      CHANNEL_HANDOFF_DETECTION: 'maybe',
+      CHANNEL_MAIN_FIRST: '0',
+      CHANNEL_MAX_DISCUSSION_MINUTES: '999',
+      CHANNEL_MAX_DISCUSSION_TASKS: '1',
+      CHANNEL_MAX_MENTION_HOPS: '0',
+    });
+    expect(env.mainFirst).toBe(false);
+    expect(env.handoffDetection).toBeUndefined();
+    expect(env.maxDiscussionMinutes).toBeUndefined();
+    expect(env.maxDiscussionTasks).toBeUndefined();
+    expect(env.maxMentionHops).toBeUndefined();
+    const policy = channelCollaborationPolicy(group(), env);
+    expect(policy.maxDiscussionMinutes).toBe(DEFAULT_DISCUSSION_MINUTES);
+    expect(policy.maxDiscussionTasks).toBe(DEFAULT_DISCUSSION_TASKS);
+    expect(policy.maxMentionHops).toBe(DEFAULT_MENTION_HOPS);
+    expect(policy.discussionEnabled).toBe(false);
+  });
+
+  it('keeps a Channel-owned small budget, which an existing Channel may rely on', () => {
+    const policy = channelCollaborationPolicy(group({ maxDiscussionTasks: 1 }), {});
+    expect(policy.maxDiscussionTasks).toBe(1);
+    expect(policy.discussionEnabled).toBe(true);
   });
 });

@@ -20,8 +20,10 @@ export const MIN_MENTION_HOPS = 1;
 /** The highest hop budget a Channel may set, so a typo cannot unbound a loop. */
 export const MAX_MENTION_HOPS_CEILING = 50;
 export const DEFAULT_DISCUSSION_MINUTES = 30;
+export const MIN_DISCUSSION_MINUTES = 30;
 export const MAX_DISCUSSION_MINUTES_CEILING = 240;
 export const DEFAULT_DISCUSSION_TASKS = 40;
+export const MIN_DISCUSSION_TASKS = 40;
 export const MAX_DISCUSSION_TASKS_CEILING = 200;
 
 /** The server environment layer, already parsed. Absent keys mean "not configured". */
@@ -78,6 +80,16 @@ const integer = (value: string | undefined) => {
 };
 
 /**
+ * Global defaults are validated strictly: a typo such as `999` must fall back to the safe
+ * default instead of silently becoming the maximum budget. Channel metadata keeps its historical
+ * tolerance (see `bounded`), because existing Channels may legitimately run a smaller budget.
+ */
+const ranged = (value: string | undefined, min: number, max: number) => {
+  const parsed = integer(value);
+  return parsed !== undefined && parsed >= min && parsed <= max ? parsed : undefined;
+};
+
+/**
  * Read the environment layer directly: `packages/database` must not depend on the app's env
  * package, and these are process-wide settings rather than per-request config.
  */
@@ -87,9 +99,21 @@ export const channelPolicyEnv = (
   coordinatorAgentId: source.CHANNEL_DEFAULT_COORDINATOR_AGENT_ID?.trim() || undefined,
   handoffDetection: flag(source.CHANNEL_HANDOFF_DETECTION),
   mainFirst: flag(source.CHANNEL_MAIN_FIRST),
-  maxDiscussionMinutes: integer(source.CHANNEL_MAX_DISCUSSION_MINUTES),
-  maxDiscussionTasks: integer(source.CHANNEL_MAX_DISCUSSION_TASKS),
-  maxMentionHops: integer(source.CHANNEL_MAX_MENTION_HOPS),
+  maxDiscussionMinutes: ranged(
+    source.CHANNEL_MAX_DISCUSSION_MINUTES,
+    MIN_DISCUSSION_MINUTES,
+    MAX_DISCUSSION_MINUTES_CEILING,
+  ),
+  maxDiscussionTasks: ranged(
+    source.CHANNEL_MAX_DISCUSSION_TASKS,
+    MIN_DISCUSSION_TASKS,
+    MAX_DISCUSSION_TASKS_CEILING,
+  ),
+  maxMentionHops: ranged(
+    source.CHANNEL_MAX_MENTION_HOPS,
+    MIN_MENTION_HOPS,
+    MAX_MENTION_HOPS_CEILING,
+  ),
   stopRepeatedQuestions: flag(source.CHANNEL_STOP_REPEATED_QUESTIONS),
 });
 
@@ -169,23 +193,27 @@ export const channelCollaborationPolicy = (
   env: ChannelPolicyEnv = channelPolicyEnv(),
 ): ChannelCollaborationPolicy => {
   const metadata = channel.metadata;
-  const hops = setting(metadata, 'maxMentionHops', env.maxMentionHops);
-  const minutes = setting(metadata, 'maxDiscussionMinutes', env.maxDiscussionMinutes);
-  const tasks = setting(metadata, 'maxDiscussionTasks', env.maxDiscussionTasks);
-  const mainFirst = booleanSetting(metadata, 'mainFirst', env.mainFirst, false);
+  const excluded = excludedFromCollaboration(channel);
+  // A private, project or one-Agent Channel keeps upstream behaviour: the deployment-wide layer
+  // never reaches it, so `CHANNEL_MAIN_FIRST` cannot change a Channel it was not meant for.
+  const layer = excluded ? {} : env;
+  const hops = setting(metadata, 'maxMentionHops', layer.maxMentionHops);
+  const minutes = setting(metadata, 'maxDiscussionMinutes', layer.maxDiscussionMinutes);
+  const tasks = setting(metadata, 'maxDiscussionTasks', layer.maxDiscussionTasks);
+  const mainFirst = booleanSetting(metadata, 'mainFirst', layer.mainFirst, false);
   const stopRepeatedQuestions = booleanSetting(
     metadata,
     'stopRepeatedQuestions',
-    env.stopRepeatedQuestions,
+    layer.stopRepeatedQuestions,
     false,
   );
   const handoffDetection = booleanSetting(
     metadata,
     'handoffDetection',
-    env.handoffDetection,
+    layer.handoffDetection,
     false,
   );
-  const coordinatorSetting = coordinator(metadata, env.coordinatorAgentId);
+  const coordinatorSetting = coordinator(metadata, layer.coordinatorAgentId);
   const maxMentionHops =
     hops.value === undefined
       ? DEFAULT_MENTION_HOPS
@@ -207,12 +235,12 @@ export const channelCollaborationPolicy = (
     // Writing any budget (or `stopRepeatedQuestions: true`) turns tracking on, as before: one
     // Channel-level switch instead of a second enable flag that could disagree with it.
     discussionEnabled:
-      !excludedFromCollaboration(channel) &&
+      !excluded &&
       (hops.value !== undefined ||
         (minutes.value !== undefined && minutes.value > 0) ||
         (tasks.value !== undefined && tasks.value > 0) ||
         stopRepeatedQuestions.value === true),
-    handoffDetection: handoffDetection.value,
+    handoffDetection: excluded ? false : handoffDetection.value,
     mainFirst: mainFirst.value,
     maxDiscussionMinutes,
     maxDiscussionTasks,

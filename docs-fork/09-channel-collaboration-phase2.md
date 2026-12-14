@@ -98,3 +98,53 @@ P0-1 / P0-2 / P0-3 / P1-1 / P1-2 / P1-3 全部有代码落地与可运行测试�
 - 无数据库迁移（metadata jsonb），回退只需删 tab。
 
 结论：**二期不做界面**。运维侧用 `channels.metadata` + 环境变量已足够；若要做，先做"协调者 + handoffDetection + 三个预算数字"四项，去掉高级项可以把成本压到 3 人日左右。
+
+---
+
+# 返工记录（对照 Codex 2026-12-14 审计）
+
+审计 10 条逐条核对源码后的处置。判定标准：能给出代码行 + 复现路径的记为「成立」。
+
+| 编号 | 审计结论 | 我的判定 | 处置 |
+|-|-|-|-|
+| BUG-01 | 收口先于补唤醒 | **成立** | 补唤醒判定前移到 `settleDiscussion` 之前；命中则 `closing` 不再执行，收口与补唤醒不会同时发生 |
+| BUG-02 | 补唤醒丢 hop 计数 | **成立** | `mentionHops` 写入条件加入 `handoff`；新增用例验证第 3 跳在 2 跳预算下停止 |
+| BUG-03 | 补唤醒绕过时间/任务/重复预算 | **成立** | 补唤醒复用 `discussionStop(root, 1)`，与显式 @ 同一套预算 |
+| BUG-04 | 判据不足证明「有待答问题」 | **部分成立**（设计取舍） | 收紧为「父消息只 @ 我一人」，广播/多人指派不再补唤醒；仍无法区分「指派」与「致谢」，保持默认关闭 |
+| BUG-05 | 排除频道仍受全局策略影响 | **成立** | 排除频道（Agent 之间/单 Agent/私聊/项目）不再读取环境层，`handoffDetection` 强制 false |
+| BUG-06 | 关闭增强仍注入交接提示词 | **成立** | 仅当 `discussionEnabled` 且主时间线、非 share、非圆桌时注入；Thread 不再出现与真实预算不符的跳数 |
+| BUG-07 | 自动收口缺六项要求 | **成立** | `discussion.ts` 与 `channel_discussion_wrapup` 均改为六项，并要求「无共识写尚未达成共识」「证据不足写证据不足」「禁止造共识」 |
+| BUG-08 | 预算上下界与任务书偏差 | **成立** | 环境层严格区间（分钟 30–240 / 任务 40–200 / 跳数 1–50），越界视为未配置回退默认；频道 metadata 保留历史小预算（既有 `maxDiscussionTasks: 1` 用例依赖） |
+| BUG-09 | `deliver` 返回值不证明新增任务 | **成立**（既有问题） | 补唤醒改为插入后回查 `channel_jobs` 行，查不到即不算成功 |
+| BUG-10 | 验收结论超出覆盖范围 | **成立** | 本文件下方 AC 表按实际覆盖改写，不再把「既有机制」记为通过 |
+
+## 返工后的 AC 状态（修正版）
+
+| 验收项 | 返工前 | 返工后 | 仍有缺口 |
+|-|-|-|-|
+| AC01–AC04 继承与覆盖 | 通过 | 通过 | — |
+| AC05 第 10 跳可唤醒 | 部分 | 通过（新增 hand-off hop 用例） | 无 |
+| AC06 第 11 跳停止 | 不满足 | 通过 | 无 |
+| AC07–AC11 模型行为 | 未验证 | 未验证 | 缺真实多 Agent 对话 |
+| AC12 多分支只综合一次 | 部分 | 部分 | 仍无「五分支同时结束」用例，仅两分支序列 |
+| AC13 总结不重开讨论 | 部分 | 通过（收口消息与补唤醒互斥） | 无 |
+| AC14 用户停止不继续 | 待验证 | 通过（archived 后补唤醒不触发） | 无 |
+| AC15/AC16 恢复与去重 | 通过 | 通过 | — |
+| AC17 特殊频道排除 | 不满足 | 通过（policy 单测覆盖四类频道） | 提示词层圆桌排除沿用上游 |
+| AC18 邀请权限隔离 | 通过 | 通过 | — |
+| AC19 预算停止记录 | 不完整 | 通过 | 补唤醒被预算拦截时不写 `discussionStop`（不改变讨论状态，刻意如此） |
+| AC20 关闭增强回退 | 不满足 | 通过 | 需真实对话确认提示词无残留 |
+
+## 返工新增回归用例
+
+`replyMentions.test.ts`（27 passed）新增 5 条：
+
+1. `hands the answer back before any wrap-up can close the root` —— 收口与补唤醒互斥。
+2. `keeps the hop count after a hand-off so the next hop still stops at the budget` —— hop 持久化。
+3. `applies the task budget to a hand-off as well` —— 任务预算覆盖补唤醒。
+4. `takes no hand-off once the owner stopped the Channel` —— 停止态保护。
+5. `does not treat a broadcast as a pending question` —— 单一指派约束。
+
+`policy.test.ts`（12 passed）新增 3 条：排除频道忽略部署层、环境层越界回退默认、频道自有小预算保留。
+
+`channel.test.ts`（33 passed）补充收口六项文案断言。
