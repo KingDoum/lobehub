@@ -13,7 +13,7 @@ import {
 } from '@lobechat/types';
 import { and, asc, desc, eq, gt, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
-import type { ChannelJobItem } from '../../schemas';
+import type { ChannelItem, ChannelJobItem, ChannelMessageItem } from '../../schemas';
 import {
   agentOperations,
   agents,
@@ -27,7 +27,7 @@ import {
 import type { LobeChatDatabase, Transaction } from '../../type';
 import type { ChannelClaim, ChannelClaimOptions } from './claim';
 import { claimJob, notAwaitingAccess } from './claim';
-import { activeMembers, appendMessage, deliver } from './delivery';
+import { activeMembers, appendMessage, deliver, memberNotMuted } from './delivery';
 import {
   discussionMode,
   discussionStop,
@@ -46,6 +46,7 @@ import {
   findOpeningCandidate,
   findOpeningReply,
 } from './opening';
+import { channelCollaborationPolicy, mentionHopLimit } from './policy';
 import type { ChannelReplyErrorDraft } from './replyError';
 import {
   findReplyError,
@@ -55,7 +56,12 @@ import {
   replyRequestKey,
   upsertReplyError,
 } from './replyError';
-import { channelMentionHopLimit, findTextMentions, replyMentionHops } from './replyMentions';
+import {
+  channelMentionHopLimit,
+  findTextMentions,
+  MAX_REPLY_MENTION_HOPS,
+  replyMentionHops,
+} from './replyMentions';
 import type { ChannelRoutingDecision } from './routing';
 import { resolveRouting } from './routing';
 import type { ChannelStopScope } from './stop';
@@ -175,9 +181,9 @@ const recordMentions = async (
   input: { hops: number; requesterMemberId: string; speakerMemberId: string; root?: string },
 ): Promise<ChannelMentionDelivery> => {
   const { channel, reply } = row;
-  const hopLimit = channelMentionHopLimit(
-    !reply.threadId && tracksDiscussion(channel) ? channel.metadata : null,
-  );
+  const hopLimit = mentionHopLimit(channel, {
+    tracking: !reply.threadId && tracksDiscussion(channel),
+  });
   const none = {
     hopLimit,
     hopLimitReached: false,
@@ -279,6 +285,82 @@ const recordMentions = async (
     woke: woke || closing,
     workspaceId: channel.workspaceId,
   };
+};
+
+/**
+ * A reply that answers an Agent's question without naming it leaves the asking Agent without the
+ * answer. Only the narrow case that can be decided from records is covered: the reply quotes
+ * (`replyToId`) a message an Agent posted that @mentioned this speaker, and the reply itself
+ * resolves no mention. That Agent is then woken once with the reply, under the same hop budget,
+ * and the wake is audited. Nothing is inferred from wording, a question mark or a second person,
+ * no model is called, and the Channel row still decides whether this runs at all
+ * (`handoffDetection`, off by default).
+ */
+const detectMissedHandoff = async (
+  tx: Transaction,
+  row: { channel: ChannelItem; reply: ChannelMessageItem },
+  input: {
+    hops: number;
+    hopLimit: number;
+    requesterMemberId: string;
+    request?: {
+      agentId: string | null;
+      id: string;
+      mentions: string[];
+      metadata: ChannelMessageItem['metadata'];
+      routingStatus: string;
+    };
+    speakerMemberId: string;
+  },
+): Promise<boolean> => {
+  const { channel, reply } = row;
+  const { request } = input;
+  const policy = channelCollaborationPolicy(channel);
+  // Detection is one extra wake inside an already tracked discussion, on the main timeline: it
+  // never fires in a private, project or one-Agent Channel, nor in a Thread.
+  if (!policy.discussionEnabled || !policy.handoffDetection || reply.threadId) return false;
+  if (!request?.agentId || request.routingStatus !== 'reply') return false;
+  // A closing discussion does not take new hand-offs, and a reply already inside one is past its
+  // own budget accounting.
+  if (request.metadata?.discussionWrapUp || reply.metadata?.discussionRoot) return false;
+  // The quoted message must be the one that asked this speaker, and not this speaker's own.
+  if (!request.mentions.includes(input.speakerMemberId)) return false;
+  if (request.agentId === reply.agentId) return false;
+  if (input.hops > input.hopLimit) return false;
+  const [asker] = await tx
+    .select()
+    .from(channelMembers)
+    .where(
+      and(
+        eq(channelMembers.channelId, channel.id),
+        eq(channelMembers.agentId, request.agentId),
+        eq(channelMembers.actorType, 'agent'),
+        eq(channelMembers.status, 'active'),
+        memberNotMuted(),
+      ),
+    )
+    .limit(1);
+  if (!asker) return false;
+  const [queued] = await tx
+    .select({ id: channelJobs.id })
+    .from(channelJobs)
+    .where(
+      and(
+        eq(channelJobs.channelId, channel.id),
+        eq(channelJobs.messageId, reply.id),
+        eq(channelJobs.memberId, asker.id),
+      ),
+    )
+    .limit(1);
+  if (queued) return false;
+  const woke = await deliver(tx, reply, [asker], input.requesterMemberId);
+  if (!woke.length) return false;
+  await audit(tx, channel.id, 'handoff_detected', reply.id, {
+    asker: asker.id,
+    hops: input.hops,
+    quote: request.id,
+  });
+  return true;
 };
 
 /**
@@ -920,6 +1002,9 @@ export class ChannelExecutionRepository {
       const [request] = row.reply.replyToId
         ? await tx
             .select({
+              agentId: channelMessages.agentId,
+              id: channelMessages.id,
+              mentions: channelMessages.mentions,
               metadata: channelMessages.metadata,
               routingStatus: channelMessages.routingStatus,
             })
@@ -937,7 +1022,7 @@ export class ChannelExecutionRepository {
       const hops =
         (request?.routingStatus === 'reply' ? replyMentionHops(request.metadata) : 0) + 1;
 
-      return recordMentions(tx, row, {
+      const delivery = await recordMentions(tx, row, {
         hops,
         root:
           typeof request?.metadata?.discussionRoot === 'string'
@@ -946,6 +1031,16 @@ export class ChannelExecutionRepository {
         requesterMemberId: job.requesterMemberId,
         speakerMemberId: job.memberId,
       });
+      // A reply with no mention may still answer an Agent's question without naming it.
+      if (delivery.mentions.length) return delivery;
+      const handoff = await detectMissedHandoff(tx, row, {
+        hops,
+        hopLimit: delivery.hopLimit ?? MAX_REPLY_MENTION_HOPS,
+        request,
+        requesterMemberId: job.requesterMemberId,
+        speakerMemberId: job.memberId,
+      });
+      return handoff ? { ...delivery, woke: true } : delivery;
     });
 
   /**

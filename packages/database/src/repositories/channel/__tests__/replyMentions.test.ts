@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { getTestDB } from '../../../core/getTestDB';
@@ -376,6 +376,58 @@ describe('@mentions in Agent replies', () => {
     expect(wraps).toHaveLength(1);
     expect(wraps[0]).toMatchObject({ agentId: coordinator.agentId, userId: null });
     expect((await jobsOf(db, wraps[0].id)).map((item) => item.memberId)).toEqual([coordinator.id]);
+  });
+
+  it('leaves an unnamed answer to an Agent’s question alone while hand-off detection is off', async () => {
+    const { alpha, beta, answer, channelId, request } = await setup();
+    await db
+      .update(channels)
+      .set({ metadata: { maxMentionHops: 10 } })
+      .where(eq(channels.id, channelId));
+    const ask = await answer(request.id, alpha.id, '@Beta can you confirm the count?');
+    expect((await execution.deliverReplyMentions(channelId, ask)).woke).toBe(true);
+
+    // Beta answers Alpha's question without naming it: default off, so nobody is woken.
+    const plain = await answer(ask, beta.id, 'Confirmed: 42.');
+    expect(await execution.deliverReplyMentions(channelId, plain)).toMatchObject({
+      mentions: [],
+      woke: false,
+    });
+    expect(await jobsOf(db, plain)).toHaveLength(0);
+  });
+
+  it('wakes the Agent whose question a reply answers without naming it, when enabled', async () => {
+    const { alpha, beta, answer, channelId, request, reply } = await setup();
+    await db
+      .update(channels)
+      .set({ metadata: { handoffDetection: true, maxMentionHops: 10 } })
+      .where(eq(channels.id, channelId));
+    const ask = await answer(request.id, alpha.id, '@Beta can you confirm the count?');
+    expect((await execution.deliverReplyMentions(channelId, ask)).woke).toBe(true);
+
+    const plain = await answer(ask, beta.id, 'Confirmed: 42.');
+    expect(await execution.deliverReplyMentions(channelId, plain)).toMatchObject({
+      mentions: [],
+      woke: true,
+    });
+    expect(await jobsOf(db, plain)).toMatchObject([{ memberId: alpha.id }]);
+
+    // Idempotent: a retried completion queues nothing more, and the reply keeps its own words.
+    await execution.deliverReplyMentions(channelId, plain);
+    expect(await jobsOf(db, plain)).toHaveLength(1);
+    expect((await reply(plain)).content).toBe('Confirmed: 42.');
+    const audits = await db
+      .select()
+      .from(channelAudit)
+      .where(and(eq(channelAudit.channelId, channelId), eq(channelAudit.event, 'handoff_detected')));
+    expect(audits).toHaveLength(1);
+
+    // The answer to that answer names nobody, so the exchange ends instead of ping-ponging.
+    const closing = await answer(plain, alpha.id, 'Noted.');
+    expect(await execution.deliverReplyMentions(channelId, closing)).toMatchObject({
+      mentions: [],
+      woke: false,
+    });
   });
 });
 

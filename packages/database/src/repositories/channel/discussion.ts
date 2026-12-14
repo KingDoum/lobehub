@@ -4,14 +4,9 @@ import type { ChannelItem, ChannelMessageItem } from '../../schemas';
 import { channelJobs, channelMembers, channelMessages } from '../../schemas';
 import type { Transaction } from '../../type';
 import { appendMessage, deliver } from './delivery';
+import { channelCollaborationPolicy } from './policy';
 import { messageStands } from './tombstone';
 import { audit } from './transaction';
-
-/** A positive integer from Channel metadata, else the default; clamped so a typo cannot unbound it. */
-const positive = (value: unknown, fallback: number, ceiling: number) =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value > 0
-    ? Math.min(value, ceiling)
-    : fallback;
 
 export const discussionMode = (metadata: ChannelMessageItem['metadata'] | undefined) =>
   metadata?.discussionWrapUp === true
@@ -20,27 +15,24 @@ export const discussionMode = (metadata: ChannelMessageItem['metadata'] | undefi
       ? ('resume' as const)
       : undefined;
 
-export const tracksDiscussion = (channel: ChannelItem) => {
-  const config = channel.metadata;
-  return (
-    !channel.agentPairKey &&
-    !channel.agentId &&
-    !channel.peerUserId &&
-    !channel.projectId &&
-    (Number.isSafeInteger(config?.maxMentionHops) ||
-      positive(config?.maxDiscussionMinutes, 0, 240) > 0 ||
-      positive(config?.maxDiscussionTasks, 0, 200) > 0 ||
-      config?.stopRepeatedQuestions === true)
-  );
-};
+/**
+ * Whether the Channel tracks a multi-Agent discussion. Resolved by `./policy` so Channel
+ * metadata, the server environment and the code default agree everywhere.
+ */
+export const tracksDiscussion = (channel: ChannelItem) =>
+  channelCollaborationPolicy(channel).discussionEnabled;
 
-const budgets = (channel: ChannelItem) => ({
+const budgets = (channel: ChannelItem) => {
+  const policy = channelCollaborationPolicy(channel);
   // A discussion is bounded in wall-clock time and in Agent tasks as well as in hops, so a long
-  // exchange cannot run all night or hire the whole roster. The Channel may set both in metadata.
-  minutes: positive(channel.metadata?.maxDiscussionMinutes, 30, 240),
-  tasks: positive(channel.metadata?.maxDiscussionTasks, 40, 200),
-  enabled: tracksDiscussion(channel),
-});
+  // exchange cannot run all night or hire the whole roster.
+  return {
+    enabled: policy.discussionEnabled,
+    minutes: policy.maxDiscussionMinutes,
+    stopRepeatedQuestions: policy.stopRepeatedQuestions,
+    tasks: policy.maxDiscussionTasks,
+  };
+};
 
 const scope = (channelId: string, root: string, threadId: string | null) =>
   and(
@@ -70,7 +62,7 @@ export const discussionStop = async (
     .where(scope(channel.id, root, reply.threadId));
   if (stats.expired) return 'time';
   if (stats.count + targetCount > policy.tasks) return 'tasks';
-  if (stats.duplicate && channel.metadata?.stopRepeatedQuestions === true) return 'repeat';
+  if (stats.duplicate && policy.stopRepeatedQuestions) return 'repeat';
 };
 
 const reasons = {
@@ -128,7 +120,7 @@ export const settleDiscussion = async (
   const interrupted = messages.filter(
     (m) => m.metadata?.discussionStop && !m.metadata.mentionResumedAt,
   );
-  const designated = channel.metadata?.inviterAgentId;
+  const designated = channelCollaborationPolicy(channel).coordinatorAgentId;
   if (
     !interrupted.length &&
     (!budgets(channel).enabled || !designated || new Set(jobs.map((j) => j.member)).size < 2)

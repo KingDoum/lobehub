@@ -87,9 +87,52 @@ const THREAD_HINT = `You are answering in a Thread: it is already this work's ow
 const collaborationHint = [
   'Keep this discussion on the main timeline unless the person explicitly requests a Thread.',
   'Build on a specific point from another Agent. For a group discussion, missing evidence, a disagreement or a handoff, proactively ask the best placed member one concrete question in your final reply using plain text @Name with their exact Channel display name. Check the member list if unsure.',
-  'When another Agent asks you, give the result and evidence. If they still need to decide or integrate it, @mention them with the specific next decision.',
-  'Avoid duplicate requests to peers already answering, blanket mentions and courtesy pings. Stop when resolved. Respect requests to work alone and never delegate beyond the person’s request.',
+  'A mention wakes a member only when the plain-text @Name exactly matches that member’s Channel display name: a partial name, a code span, a link or an unknown name is only text and wakes no one, so never rely on it to hand work over. Never mention every member.',
+  'When another Agent hands you a task, publish the result and evidence and @ that Agent in your final reply so it can decide or integrate the answer. Mention it again only for a new decision or new evidence: do not re-ping it while the same task is still running, and do not repeat a question it already answered.',
+  'Do not infer an owner from a question mark, second person or tone. When no member is clearly responsible for the next step, leave the decision to the person instead of waking someone.',
+  'Avoid blanket mentions and courtesy pings, and do not mention anyone merely to keep the discussion going. Stop when resolved. When a discussion is being closed, do not reopen it. Respect requests to work alone and never delegate beyond the person’s request.',
 ].join(' ');
+
+/**
+ * Where the run stands in an Agent-to-Agent exchange. Injected as facts resolved from the
+ * Channel's real member rows and job records, so the model never has to guess who asked, who
+ * coordinates, or how much of the hand-off budget is left.
+ */
+export interface ChannelHandoffContext {
+  /** Agent-to-Agent hops this request already took since a person last spoke. */
+  currentHop: number;
+  /** The Channel's own hop budget (`metadata.maxMentionHops` or the global default). */
+  maxHops: number;
+  /** `open` for a discussion still running, `resume`/`wrapup` for the closing states. */
+  discussionMode: 'open' | 'resume' | 'wrapup';
+  /** The Channel's coordinator, by display name, when one is configured and present. */
+  coordinatorName?: string;
+  requesterName: string;
+  /** Whether the request was posted by a person or by another Agent. */
+  requesterType: 'agent' | 'user';
+}
+
+/** One short block: the facts, not a second copy of the collaboration guidance. */
+const handoffHint = ({
+  currentHop,
+  maxHops,
+  discussionMode,
+  coordinatorName,
+  requesterName,
+  requesterType,
+}: ChannelHandoffContext) => {
+  const remaining = Math.max(maxHops - currentHop, 0);
+  const depth =
+    currentHop === 0
+      ? 'A person started this exchange, so the Agent-to-Agent count restarts here'
+      : `This reply is Agent-to-Agent hop ${currentHop} of at most ${maxHops} since a person last spoke`;
+  return [
+    `${depth}${remaining > 0 ? `, with ${remaining} left` : ', and the budget is now spent: a further mention wakes no one'}.`,
+    `${requesterType === 'agent' ? 'An Agent' : 'A person'}, ${requesterName}, asked for this reply.`,
+    ...(coordinatorName ? [`${coordinatorName} coordinates this Channel.`] : []),
+    `Discussion mode: ${discussionMode}.`,
+  ].join(' ');
+};
 
 const peersHint = (names: string[]) =>
   `This request also asked ${names.join(', ')} to answer. They answer it in parallel, in the same conversation, and the person reads all the answers together, so a second walk through the whole request is noise. Do not lay out the full picture end to end, even when the request asks for it: answer only the part your own role owns, in depth, and leave the rest to them. Do not describe this division or say what the others will do.`;
@@ -283,6 +326,8 @@ export const buildChannelPrompt = (
     mainFirst?: boolean;
     /** Saved credentials the requester attached, by key; `usable` is whether this run may use them. */
     credentials?: ChannelPromptCredentials;
+    /** Who asked and how much of the Agent-to-Agent budget this request already used. */
+    handoff?: ChannelHandoffContext;
     /** Unseen messages older than `context` that the prompt leaves out. */
     omitted?: number;
     /**
@@ -402,6 +447,25 @@ export const buildChannelPrompt = (
       request?.content ?? '',
     ),
     ...(manifest.threadId ? [block('channel_thread', {}, boundary, THREAD_HINT)] : []),
+    ...(options.handoff
+      ? [
+          block(
+            'channel_handoff',
+            {
+              discussion: options.handoff.discussionMode,
+              hop: String(options.handoff.currentHop),
+              max_hops: String(options.handoff.maxHops),
+              requester: options.handoff.requesterName,
+              requester_type: options.handoff.requesterType,
+              ...(options.handoff.coordinatorName
+                ? { coordinator: options.handoff.coordinatorName }
+                : {}),
+            },
+            boundary,
+            handoffHint(options.handoff),
+          ),
+        ]
+      : []),
     ...(options.credentials?.keys.length
       ? [block('channel_credentials', {}, boundary, credentialsHint(options.credentials))]
       : []),

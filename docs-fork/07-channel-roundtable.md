@@ -429,3 +429,29 @@ continue | consensus | blocked
 - 收口回复里的 `@` 不产生新任务；收口运行调用上述四个工具被拒绝。
 - 最后一条分支失败或静默时仍然收口。
 - 旧数据（无 metadata、只有审计第 4 跳）可被 `继续讨论` 恢复；重复发送不重放。
+
+## 全局协作策略与交接检测（二期）
+
+三层优先级：**频道 `metadata` → 服务端环境变量 → 代码默认值**（`packages/database/src/repositories/channel/policy.ts`）。布尔项显式 `false` 覆盖环境变量 `true`；无效或越界值回退默认；三层都不配时行为与上游一致，无需改动历史频道数据。
+
+| 环境变量 | 默认 | 对应 metadata 字段 |
+|-|-|-|
+| `CHANNEL_MAIN_FIRST` | 关闭 | `mainFirst` |
+| `CHANNEL_MAX_MENTION_HOPS` | 3 | `maxMentionHops` |
+| `CHANNEL_MAX_DISCUSSION_TASKS` | 40 | `maxDiscussionTasks` |
+| `CHANNEL_MAX_DISCUSSION_MINUTES` | 30 | `maxDiscussionMinutes` |
+| `CHANNEL_STOP_REPEATED_QUESTIONS` | 关闭 | `stopRepeatedQuestions` |
+| `CHANNEL_DEFAULT_COORDINATOR_AGENT_ID` | 无 | `inviterAgentId` |
+| `CHANNEL_HANDOFF_DETECTION` | 关闭 | `handoffDetection` |
+
+- 讨论跟踪仍按原排除判据：`agentPairKey`（Agent 之间）、单 Agent 对话、私聊、项目频道不启用；线程不启用。设置任一有效预算即启用跟踪，这一连带关系没有拆开。
+- 默认协调者：`CHANNEL_DEFAULT_COORDINATOR_AGENT_ID` **只在目标 Agent 已是频道活跃成员时生效**；频道 `metadata.inviterAgentId` 优先；显式写 `null` 或 `''` 关闭。不授予成员资格，邀请权限、人数上限、工作区校验不变。
+- 交接检测 `handoffDetection`（默认关闭）：只在已启用讨论跟踪的普通群主时间线生效，判据窄到四条——回复引用的消息由 Agent 发出、该消息 @ 了回复者、本次回复没有解析出任何有效 @、仍在预算内。命中时给提问的 Agent 补一次唤醒并写审计 `handoff_detected`；同一回复重试不重复投递，不唤醒静音/已退出成员，收口消息与线程不触发。
+- 提示词：主时间线新增交接语义（有效 @ 才唤醒、完成后 @ 原发起人、有新证据才再次 @、同任务不重复催促、自然结束、收口期不重开、不凭问号或第二人称推断责任人），并注入 `channel_handoff` 块说明请求者、协调者、当前跳数与剩余预算。模型是否照做需要真实对话验收。
+
+验证清单：
+
+- 不配任何环境变量、频道也不写新字段：行为与改前一致；`handoffDetection` 关闭时，答了某 Agent 的问题却没 @ 的回复不会唤醒任何人。
+- 环境变量设为 10 跳、频道写 `maxMentionHops: 3`：以 3 为准；频道写 `mainFirst: false`、环境变量为 true：以 false 为准。
+- 全局默认协调者配置后，该 Agent 不是成员时不邀请、不收口；显式 `null` 时连默认值也不生效。
+- 开启 `handoffDetection` 后，父消息 @ 了回复者的场景补唤醒一次且只补一次；收口消息、线程、项目频道不触发。

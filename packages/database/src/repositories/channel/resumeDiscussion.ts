@@ -3,17 +3,23 @@ import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { ChannelMessageItem } from '../../schemas';
 import { channelAudit, channelJobs, channelMembers, channelMessages } from '../../schemas';
 import type { Transaction } from '../../type';
+import { tracksDiscussion } from './discussion';
 import { ChannelError } from './error';
+import { mentionHopLimit } from './policy';
 import { MAX_REPLY_MENTION_HOPS } from './replyMentions';
 import { messageStands } from './tombstone';
 import { audit } from './transaction';
 import type { ChannelAccess } from './types';
 
-/** Old releases only recorded hop four in the audit, with no metadata on the reply. */
-const rootOf = async (tx: Transaction, reply: ChannelMessageItem) => {
+/**
+ * Old releases only recorded the fourth hop in the audit, with no metadata on the reply, so that
+ * legacy marker stays fixed. Walking a reply back to its root follows the Channel's own hop
+ * budget instead: a Channel given ten hops has branches deeper than the upstream default.
+ */
+const rootOf = async (tx: Transaction, reply: ChannelMessageItem, maxDepth: number) => {
   if (typeof reply.metadata?.discussionRoot === 'string') return reply.metadata.discussionRoot;
   let current = reply;
-  for (let n = 0; n <= MAX_REPLY_MENTION_HOPS && current.agentId && current.replyToId; n++) {
+  for (let n = 0; n <= maxDepth && current.agentId && current.replyToId; n++) {
     const [parent] = await tx
       .select()
       .from(channelMessages)
@@ -83,6 +89,9 @@ export const resumeDiscussion = async (
     );
   const context: Record<string, string[]> = {};
   const consumed: string[] = [];
+  const maxDepth = mentionHopLimit(channel, {
+    tracking: !threadId && tracksDiscussion(channel),
+  });
   let root: string | undefined;
   for (const { reply } of candidates) {
     if (!reply.agentId || consumed.includes(reply.id)) continue;
@@ -90,7 +99,7 @@ export const resumeDiscussion = async (
       (m) => reply.mentions.includes(m.id) && !m.config?.muted && m.agentId,
     );
     if (!available.length) continue;
-    const original = await rootOf(tx, reply);
+    const original = await rootOf(tx, reply, maxDepth);
     if (root && original !== root) continue;
     const delivered = await tx
       .select({ id: channelJobs.id })

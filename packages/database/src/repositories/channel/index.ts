@@ -108,6 +108,17 @@ export type {
   ChannelOpeningDecision,
 } from './opening';
 export type { ChannelAgentPostInput } from './post';
+export type {
+  ChannelCollaborationPolicy,
+  ChannelPolicyEnv,
+  ChannelPolicySource,
+} from './policy';
+export {
+  channelCollaborationPolicy,
+  channelPolicyEnv,
+  excludedFromCollaboration,
+  mentionHopLimit,
+} from './policy';
 export type { ChannelReplyErrorDraft, ChannelReplyErrorFacts } from './replyError';
 export type { ChannelRetryMode } from './retry';
 export type { AppliedChannelRouting, ChannelRoutingDecision } from './routing';

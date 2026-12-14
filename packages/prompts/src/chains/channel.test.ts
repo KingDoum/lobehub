@@ -101,6 +101,39 @@ describe('Channel request prompt', () => {
     );
   });
 
+  it('states the hand-off rules: exact names, one answer, no inferred owner, no reopening', () => {
+    const prompt = buildChannelPrompt(manifest, [message('current', 'Discuss this', caller)], {
+      mainFirst: true,
+    });
+    expect(prompt).toContain('exactly matches that member’s Channel display name');
+    expect(prompt).toContain('do not re-ping it while the same task is still running');
+    expect(prompt).toContain('Do not infer an owner from a question mark');
+    expect(prompt).toContain('do not reopen it');
+  });
+
+  it('tells the run who asked and how much of the hop budget is left', () => {
+    const prompt = buildChannelPrompt(manifest, [message('current', 'Review this', coder)], {
+      handoff: {
+        currentHop: 3,
+        discussionMode: 'open',
+        coordinatorName: 'CEO',
+        maxHops: 10,
+        requesterName: 'Coder',
+        requesterType: 'agent',
+      },
+    });
+    expect(prompt).toContain('<channel_handoff ');
+    expect(prompt).toContain('hop="3"');
+    expect(prompt).toContain('max_hops="10"');
+    expect(prompt).toContain('requester_type="agent"');
+    expect(prompt).toContain('coordinator="CEO"');
+    expect(prompt).toContain('hop 3 of at most 10');
+    expect(prompt).toContain('with 7 left');
+    expect(
+      buildChannelPrompt(manifest, [message('current', 'Review this', coder)]),
+    ).not.toContain('channel_handoff');
+  });
+
   it('asks for one answer to requests the same person sent in a row', () => {
     const prompt = buildChannelPrompt(
       { ...manifest, requestMessageIds: ['first', 'current'] },

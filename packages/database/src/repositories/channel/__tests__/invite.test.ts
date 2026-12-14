@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { eq } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getTestDB } from '../../../core/getTestDB';
 import {
@@ -56,6 +56,23 @@ describe('Channel expert invitations', () => {
     await expect(invite(targets[0].id, ' ')).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await db.update(agentOperations).set({ status: 'completed' }).where(eq(agentOperations.id, op));
     await expect(invite(targets[0].id)).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('accepts the deployment default coordinator unless the Channel opts out', async () => {
+    const { ceo, channel, invite, targets } = await setup();
+    vi.stubEnv('CHANNEL_DEFAULT_COORDINATOR_AGENT_ID', ceo.agentId!);
+    try {
+      // Nothing on the Channel itself: the deployment default coordinator invites.
+      expect(await invite(targets[0].id)).toMatchObject({ status: 'queued' });
+      // An explicit `null` keeps the upstream refusal even though the deployment names one.
+      await db
+        .update(channels)
+        .set({ metadata: { inviterAgentId: null } })
+        .where(eq(channels.id, channel.id));
+      await expect(invite(targets[1].id)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('rejects another scope, a foreign owner, self and forwarded requests without joining', async () => {

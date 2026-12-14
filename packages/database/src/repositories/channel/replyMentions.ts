@@ -3,34 +3,42 @@ import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 import { visit } from 'unist-util-visit';
 
+import {
+  channelCollaborationPolicy,
+  DEFAULT_MENTION_HOPS,
+  MAX_MENTION_HOPS_CEILING,
+  MIN_MENTION_HOPS,
+} from './policy';
+
 /**
  * Agent replies that @mention another Agent wake it, so two Agents can hand work to each other
  * in the open. Each wake carries the number of Agent-to-Agent hops since the last person spoke
  * (`metadata.mentionHops` on the waking reply); past this many, mentions are still recorded and
  * shown, but wake no one. A person's message starts the count again.
+ *
+ * The budget itself is resolved by `./policy`: Channel metadata first, then the server
+ * environment, then this default.
  */
-export const MAX_REPLY_MENTION_HOPS = 3;
+export const MAX_REPLY_MENTION_HOPS = DEFAULT_MENTION_HOPS;
 
 /** The lowest budget a Channel may set: one hand-off still works. */
-export const MIN_REPLY_MENTION_HOPS = 1;
+export const MIN_REPLY_MENTION_HOPS = MIN_MENTION_HOPS;
 
 /** The highest budget a Channel may set, so a loop cannot run unbounded by a typo. */
-export const MAX_REPLY_MENTION_HOPS_CEILING = 50;
+export const MAX_REPLY_MENTION_HOPS_CEILING = MAX_MENTION_HOPS_CEILING;
 
 /**
- * The Agent-to-Agent budget of one Channel: its own `metadata.maxMentionHops` when set, else
- * {@link MAX_REPLY_MENTION_HOPS}. A long multi-Agent discussion sets 10 or more; a quiet Channel
- * keeps the default. Out-of-range values are clamped rather than accepted, and a non-integer
- * falls back to the default so a hand-edited metadata row cannot disable the limit.
+ * The Agent-to-Agent budget from a Channel's metadata alone. Resolved through the shared policy
+ * with the environment layer empty, so a pure `metadata` argument never depends on the process
+ * environment; callers holding the Channel row use `mentionHopLimit` instead.
  */
 export const channelMentionHopLimit = (
   metadata: Record<string, unknown> | null | undefined,
-): number => {
-  const configured = metadata?.maxMentionHops;
-  if (typeof configured !== 'number' || !Number.isSafeInteger(configured))
-    return MAX_REPLY_MENTION_HOPS;
-  return Math.min(Math.max(configured, MIN_REPLY_MENTION_HOPS), MAX_REPLY_MENTION_HOPS_CEILING);
-};
+): number =>
+  channelCollaborationPolicy(
+    { agentId: null, agentPairKey: null, metadata, peerUserId: null, projectId: null },
+    {},
+  ).maxMentionHops;
 
 export interface MentionableMember {
   id: string;

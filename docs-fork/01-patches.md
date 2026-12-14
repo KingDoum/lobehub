@@ -491,3 +491,32 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 **rebase 风险**：低-中。`mobileWorkspaceRoutes.tsx` 是本仓库自己新增的文件；`ChannelRepository.list()` 的签名变化是加可选参数，上游改这个方法时需手动合并 where 条件。
 
 **回退**：revert 本补丁 commit。`list()` 的默认值保证桌面不受影响，所以回退只影响移动端列表与只读。
+
+## P-21 频道协作策略统一层与结构化交接（二期 P0/P1）
+
+- **文件**：`packages/database/src/repositories/channel/policy.ts`（新）、`policy.test.ts`（新）、`discussion.ts`、`replyMentions.ts`、`execution.ts`、`invite.ts`、`resumeDiscussion.ts`、`channel/index.ts`、`packages/prompts/src/chains/channel.ts`（+test）、`apps/server/src/services/channel/ChannelCoordinator.ts`、`__tests__/replyMentions.test.ts`、`__tests__/invite.test.ts`
+
+**动机**：协作策略散落在 `discussion.ts` 与 `replyMentions.ts`，各自读 `channels.metadata`，没有单一解析入口；协调者只能逐频道写死 `inviterAgentId`；提示词没有交接语义；某 Agent 的回复答了别人的提问却没 @ 时，提问者拿不到答案，也没有任何确定性补偿。`proactiveCollaboration`、`autoWrapUp`、`handoffDetection` 三个字段在基线源码中零命中——本期是从零新增，不是补默认值。
+
+**改动**：
+
+1. `policy.ts`：唯一策略解析入口，优先级 **频道 metadata → 服务端环境变量 → 代码默认值**。布尔项显式 `false` 覆盖全局 `true`；无效/越界值回退默认（hop 1–50 夹取，时长 ≤240、任务数 ≤200，沿用原 `positive()` 语义）；`discussionEnabled` 沿用原排除判据（`agentPairKey` / 单 Agent / `peerUserId` / `projectId` 不启用）。环境变量 `CHANNEL_MAIN_FIRST`、`CHANNEL_MAX_MENTION_HOPS`、`CHANNEL_MAX_DISCUSSION_TASKS`、`CHANNEL_MAX_DISCUSSION_MINUTES`、`CHANNEL_STOP_REPEATED_QUESTIONS`、`CHANNEL_DEFAULT_COORDINATOR_AGENT_ID`、`CHANNEL_HANDOFF_DETECTION` 直接读 `process.env`（`packages/database` 不能依赖 `@lobechat/env`；测试可注入第二参数）。
+2. 默认协调者：`advance`、`settleDiscussion`、`inviteExpert` 统一走 policy；环境变量的默认协调者**只在已是活跃成员时生效**，频道 metadata 显式 `null`/`''` 关闭；不授予成员资格，权限、人数上限、工作区校验原样保留。
+3. 提示词：`collaborationHint` 写入交接语义（有效 @ 才唤醒、完成后 @ 原发起人、新证据可再 @、同任务不重复催促、自然结束、收口期不重开、不凭问号/第二人称推断责任人）；新增 `channel_handoff` 块注入 `requesterType/requesterName/coordinatorName/currentHop/maxHops/remainingHops/discussionMode`，全部取自真实消息与成员记录。
+4. `handoffDetection`（默认关闭）：窄口径补唤醒——仅当回复 `replyToId` 指向的消息由 Agent 发出、该消息 @ 了本人、本人回复未解析出任何有效 @、仍在同一讨论预算内时补一次唤醒，审计 `handoff_detected`；`deliver` 冲突即忽略，重试幂等；私聊、项目、线程与收口消息都不触发。
+5. `resumeDiscussion` 回溯议题根的深度改用频道 hop 预算（原固定 3），旧版"审计第 4 跳"标记保持不变。
+
+**验证**：
+
+- `vitest run src/repositories/channel/policy.test.ts`：10 passed
+- `vitest run src/repositories/channel/__tests__/replyMentions.test.ts`：22 passed（新增 2 条 handoff 用例）
+- `vitest run src/repositories/channel/__tests__/invite.test.ts`：5 passed（新增 1 条全局默认协调者用例）
+- `vitest run src/chains/channel.test.ts`：33 passed（新增 2 条）
+- 频道仓储全量 `vitest run src/repositories/channel`：83 files / 705 tests，698 passed；5 failed 里 3 条是并行超时（串行重跑通过），2 条（`displayTitle`、`viewLock`）在 stash 后的 HEAD 基线上同样失败 → 既有问题。
+- `tsrs --noEmit -p tsconfig.type-check.json`：全仓 46 个错误全部是前端 csstype 版本漂移等既有问题，本补丁文件零错误。
+- `oxlint` 在本机报 `Illegal instruction`；本机无 `bun`，`bun run check` 无法执行，改为直接跑 vitest / tsrs，以 CI 为准。
+- **未验证**：AC07–AC11 等模型行为——提示词已写入，但未用真实对话验收。
+
+**rebase 风险**：中。`policy.ts` 为新增；`discussion.ts` / `replyMentions.ts` / `execution.ts` 是上游活跃文件，冲突集中在 `budgets()`、`channelMentionHopLimit()`、`recordMentions()`；`ChannelCoordinator.dispatch()` 参数由位置参数改为 options 对象，rebase 时需手工合并调用点。
+
+**回退**：不设任何 `CHANNEL_*` 环境变量、频道 metadata 不写新字段时，policy 解析结果等于原代码常量，行为与上游一致；`handoffDetection` 默认关闭；删除 metadata 字段即回默认。无需数据库迁移。

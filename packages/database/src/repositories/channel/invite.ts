@@ -9,6 +9,7 @@ import { agentUsableByWhere } from '../../utils/agent-access';
 import { addAgentMember, agentRuntime } from './agent';
 import { appendMessage, deliver } from './delivery';
 import { ChannelError } from './error';
+import { channelCollaborationPolicy } from './policy';
 import { audit } from './transaction';
 
 export interface Invitation {
@@ -37,8 +38,10 @@ export const inviteExpert = async (
 ) => {
   const channelId = channel.id;
   const inviter = manifest.self.agentId;
+  // The coordinator may be configured on this Channel or supplied as the deployment default;
+  // either way it only invites for the owner, on the main timeline, as a native Channel run.
   if (
-    channel.metadata?.inviterAgentId !== inviter ||
+    channelCollaborationPolicy(channel).coordinatorAgentId !== inviter ||
     !requester.userId ||
     requester.role !== 'owner' ||
     channel.projectId ||

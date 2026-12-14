@@ -22,7 +22,7 @@ import { AgentShareModel } from '@/database/models/agentShare';
 import { MessageModel } from '@/database/models/message';
 import { TopicModel } from '@/database/models/topic';
 import type { ChannelClaim, ChannelCoAddressedAgent } from '@/database/repositories/channel';
-import { ChannelExecutionRepository } from '@/database/repositories/channel';
+import { ChannelExecutionRepository, channelCollaborationPolicy } from '@/database/repositories/channel';
 import { agentOperations, channelJobs, channelMembers, channels } from '@/database/schemas';
 import { getServerDefaultAgentConfig } from '@/server/globalConfig';
 import { extractTextFromMessage } from '@/server/services/agentRuntime/CompletionLifecycle/messageContent';
@@ -278,8 +278,10 @@ export class ChannelCoordinator {
     if (!channel.isDeleted && channel.status === 'active')
       await new ChannelRoutingService(this.db).advance(channelId);
     const { heads, inFlight } = await this.executions.candidates(channelId);
-    const inviterAgentId = channel.metadata?.inviterAgentId;
-    const mainFirst = channel.metadata?.mainFirst === true;
+    // One resolver decides the Channel's collaboration settings: metadata first, then the
+    // deployment's `CHANNEL_*` defaults, then the code default.
+    const policy = channelCollaborationPolicy(channel);
+    const mainFirst = policy.mainFirst;
     const pending = [...inFlight, ...heads];
 
     // Persist recovery before dispatch; a worker can die after the device accepts a run.
@@ -287,10 +289,24 @@ export class ChannelCoordinator {
 
     const members = heads.length
       ? await this.db
-          .select({ config: channelMembers.config, id: channelMembers.id })
+          .select({
+            agentId: channelMembers.agentId,
+            config: channelMembers.config,
+            id: channelMembers.id,
+            name: channelMembers.name,
+          })
           .from(channelMembers)
           .where(and(eq(channelMembers.channelId, channelId), eq(channelMembers.status, 'active')))
       : [];
+    // A Channel names its coordinator in metadata; otherwise the deployment's default coordinator
+    // applies, but only where that Agent is already a member. Neither path grants membership.
+    const coordinator = policy.coordinatorAgentId
+      ? members.find(
+          (member) =>
+            member.agentId === policy.coordinatorAgentId &&
+            (policy.sources.coordinator === 'channel' || !member.config?.muted),
+        )
+      : undefined;
     // A member with no device picked in the Channel runs where the Agent's own settings say, as
     // its requester: their presence decides whether that device is online. Read it here, outside
     // the channel lock; the claim only resolves which device it is.
@@ -385,14 +401,12 @@ export class ChannelCoordinator {
             await Promise.all([
               notifyChannel(this.db, channelId),
               claim
-                ? this.dispatch(
-                    claim,
-                    channel.workspaceId,
-                    channel.projectId,
+                ? this.dispatch(claim, channel.workspaceId, channel.projectId, {
+                    canInvite: !!coordinator && coordinator.agentId === claim.job.manifest?.self.agentId,
+                    coordinatorName: coordinator?.name ?? undefined,
                     mainFirst,
-                    inviterAgentId === claim.job.manifest?.self.agentId &&
-                      typeof inviterAgentId === 'string',
-                  )
+                    maxMentionHops: policy.maxMentionHops,
+                  })
                 : undefined,
             ]);
           }
@@ -449,9 +463,13 @@ export class ChannelCoordinator {
   private async dispatch(
     { job, member, topic }: ChannelClaim,
     channelWorkspaceId: string | null,
-    channelProjectId?: string | null,
-    mainFirst = false,
-    canInvite = false,
+    channelProjectId: string | null | undefined,
+    options: {
+      canInvite: boolean;
+      coordinatorName?: string;
+      mainFirst: boolean;
+      maxMentionHops: number;
+    },
   ) {
     if (
       !job.operationId ||
@@ -560,6 +578,20 @@ export class ChannelCoordinator {
       // here; one that already passed it can only consume the still-idle reservation.
       if (!(await this.executions.heartbeat(job.id, lease)))
         throw new Error('The Channel dispatch lease expired before submission');
+      // Who asked and how much of the hop budget this request already used, resolved from real
+      // records instead of left to the model to infer.
+      const request = input.find(({ id }) => id === job.manifest!.requestMessageId);
+      const handoff =
+        request && !job.manifest!.roundtable
+          ? {
+              currentHop: await this.executions.requestMentionHops(job.channelId, request.id),
+              discussionMode: context.discussion ?? ('open' as const),
+              maxHops: options.maxMentionHops,
+              requesterName: request.author.name,
+              requesterType: request.author.type,
+              ...(options.coordinatorName ? { coordinatorName: options.coordinatorName } : {}),
+            }
+          : undefined;
       const result = await this.service(topic.userId, workspaceId, !!share).execAgent({
         // A reply may answer with a card; its surfaces publish with the reply's text.
         additionalPluginIds: [
@@ -577,9 +609,10 @@ export class ChannelCoordinator {
         hooks: [completion],
         instructions: CHANNEL_INSTRUCTIONS,
         prompt: buildChannelPrompt(job.manifest, input, {
-          canInvite: canInvite && !share && config.runtime === 'native',
+          canInvite: options.canInvite && !share && config.runtime === 'native',
           context: context.messages,
-          mainFirst: mainFirst && !share,
+          handoff,
+          mainFirst: options.mainFirst && !share,
           omitted: context.omitted,
           opening,
           peers: coAddressed.map(describePeer).filter((peer): peer is string => !!peer),
