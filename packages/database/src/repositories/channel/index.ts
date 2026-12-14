@@ -558,9 +558,12 @@ export class ChannelRepository {
    * Channels the caller belongs to in the current scope, newest first. Archived ones are
    * included with their `status`, so they stay readable outside the active list. Active open
    * project Channels the caller has not joined follow with `joined: false`. A conversation
-   * between two Agents is left out: it opens from the report where the asking began.
+   * between two Agents is left out: it opens from the report where the asking began. A caller
+   * that needs them listed anyway passes `includeAgentPairs` (the mobile Channel list does).
    */
-  list = async (): Promise<
+  list = async (
+    options: { includeAgentPairs?: boolean } = {},
+  ): Promise<
     Array<
       ChannelItem & {
         agentIds: string[];
@@ -605,7 +608,11 @@ export class ChannelRepository {
       .leftJoin(agents, eq(agents.id, channels.agentId))
       .leftJoin(agentShares, eq(agentShares.agentId, channels.agentId))
       .where(
-        and(this.membershipWhere(), notTrashed(channels.isDeleted), isNull(channels.agentPairKey)),
+        and(
+          this.membershipWhere(),
+          notTrashed(channels.isDeleted),
+          ...(options.includeAgentPairs ? [] : [isNull(channels.agentPairKey)]),
+        ),
       )
       .orderBy(desc(channels.createdAt));
     const open = await listUnjoinedOpenChannels(this.db, this.userId, this.workspaceId);

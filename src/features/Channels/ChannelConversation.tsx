@@ -142,7 +142,10 @@ const Timeline = ({
   const selectReply = (message: ChannelPublicMessage) => reply.select(message);
   const channelArchived = detail?.channel.status === 'archived';
   // A shared Agent's owner reading a visitor's conversation: nothing to send, reply to or branch.
-  const readOnly = !!detail?.readOnly;
+  // A conversation between two Agents is theirs alone. The server wakes no Agent from a message
+  // sent here (`execution.ts` targets nothing for an `agentPairKey` Channel), so a composer would
+  // put a reader's words into their context and answer nothing: show it, do not let anyone type.
+  const readOnly = !!detail?.readOnly || !!detail?.channel.agentPairKey;
   const direct = !!detail?.channel.agentId;
   // Join lines belong to the main conversation; a thread starts from its root message. A direct
   // conversation reads like a chat with its Agent, so it has no "invited" lines at all.
@@ -312,7 +315,7 @@ const Timeline = ({
               </WideScreenContainer>
             </Flexbox>
             {readOnly ? (
-              <ReadOnlyNotice />
+              <ReadOnlyNotice agentPair={!detail.readOnly && !!detail.channel.agentPairKey} />
             ) : channelArchived || thread?.status === 'archived' ? (
               <ArchivedNotice channel={detail.channel} threadId={threadId} />
             ) : (

@@ -8,10 +8,10 @@ import WideScreenContainer from '@/features/WideScreenContainer';
 import { styles } from './styles';
 
 /**
- * Stands in for the composer while a shared Agent's owner reads a visitor's conversation with it:
- * the owner can follow the conversation but never takes part in it.
+ * Stands in for the composer while the reader may follow a conversation but not take part in it:
+ * a shared Agent's owner watching a visitor, or a reader looking in on two Agents talking.
  */
-export function ReadOnlyNotice() {
+export function ReadOnlyNotice({ agentPair = false }: { agentPair?: boolean }) {
   const { t } = useTranslation('channel');
 
   return (
@@ -19,7 +19,7 @@ export function ReadOnlyNotice() {
       <div role="status" {...stylex.props(styles.archivedNotice)}>
         <Flexbox horizontal align="center" gap={8} style={{ minWidth: 0 }}>
           <Icon icon={Eye} size={16} />
-          <span>{t('shareVisitorReadOnlyNotice')}</span>
+          <span>{t(agentPair ? 'agentPairReadOnlyNotice' : 'shareVisitorReadOnlyNotice')}</span>
         </Flexbox>
       </div>
     </WideScreenContainer>

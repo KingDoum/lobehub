@@ -1,6 +1,14 @@
 export default {
   'recipients.automatic': 'The decision model will choose which agents reply',
 
+  'mobile.empty': 'No channels yet',
+  'mobile.groups.agentPairs': 'Between Agents',
+  'mobile.groups.archived': 'Archived',
+  'mobile.groups.channels': 'Channels',
+  'mobile.groups.directs': 'Agent chats',
+  'mobile.groups.people': 'People',
+  'mobile.noThreads': 'No threads',
+
   'people.empty': 'All available workspace members have joined',
   'people.noMatches': 'No matching workspace members',
   'people.noOthers': 'No one else is in this workspace yet',
@@ -148,6 +156,8 @@ export default {
   'a2uiAction.yes': 'Yes',
   'send': 'Send',
   'sendFailed': 'Message was not sent. Your draft is preserved; try again.',
+  'agentPairReadOnlyNotice':
+    'A conversation between two Agents. You can read it, but only they can add to it.',
   'shareVisitorReadOnlyNotice':
     "A visitor's conversation through your share link. You can read it but can't reply.",
   'outgoing.discard': 'Delete',

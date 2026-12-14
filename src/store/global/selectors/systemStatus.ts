@@ -205,25 +205,22 @@ const taskKanbanHiddenPanelCollapsed = (s: GlobalState): boolean =>
 export const CHANNELS_SECTION_KEY = 'channels';
 
 /**
- * Stored alongside the hidden sections once Channels have been hidden by default. Without it a
- * list saved before that default could not tell "the user showed Channels" from "the list predates
- * the default", so a list lacking it gets Channels hidden once; showing Channels later only drops
- * `channels` and keeps this marker. It names no section, so nothing renders for it.
+ * Stored alongside the hidden sections by upstream builds, which hide Channels by default.
+ * This fork ships the Channel feature, so Channels start visible and nothing is hidden for them;
+ * the marker is kept only so lists written by upstream builds keep their meaning. It names no
+ * section, so nothing renders for it.
  */
 export const CHANNELS_HIDDEN_BY_DEFAULT = 'channels:hidden-by-default';
 
-/** Channels start hidden; the user turns them on from the sidebar customizer. */
-export const DEFAULT_HIDDEN_SECTIONS: string[] = [CHANNELS_SECTION_KEY, CHANNELS_HIDDEN_BY_DEFAULT];
+/** Fork note: upstream defaults to `[CHANNELS_SECTION_KEY, CHANNELS_HIDDEN_BY_DEFAULT]` because
+ * OSS ships Channels as empty slots. This fork restores the Channel feature, so nothing starts
+ * hidden and the user's own visibility choice is the only source of truth. */
+export const DEFAULT_HIDDEN_SECTIONS: string[] = [];
 
-/** Hide Channels in a stored list that predates their hidden-by-default rule. */
-export const applyChannelsHiddenByDefault = (hidden: string[]): string[] =>
-  hidden.includes(CHANNELS_HIDDEN_BY_DEFAULT)
-    ? hidden
-    : [
-        ...hidden.filter((key) => key !== CHANNELS_SECTION_KEY),
-        CHANNELS_SECTION_KEY,
-        CHANNELS_HIDDEN_BY_DEFAULT,
-      ];
+/** Fork note: upstream hides Channels once in lists that predate its hidden-by-default rule.
+ * With Channels visible by default there is nothing to migrate, so this is a no-op. The call
+ * sites stay so an upstream rebase keeps merging cleanly. */
+export const applyChannelsHiddenByDefault = (hidden: string[]): string[] => hidden;
 
 /** Sections hidden by default in workspace mode until the user customizes
  * sidebar visibility. `recents` lives in personal mode where the catch-all

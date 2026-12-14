@@ -617,6 +617,7 @@ export default {
   'taskTemplate.section.title': 'Try these scheduled tasks',
   'tab.image': 'Image',
   'tab.audio': 'Audio',
+  'tab.channels': 'Channels',
   'tab.chat': 'Chat',
   'tab.projects': 'Projects',
   'recents': 'Recents',

@@ -119,7 +119,8 @@ class ChannelService {
     fileIds: string[],
   ): Promise<{ id: string; url: string }[]> =>
     (await lambdaClient.channel.refreshAttachmentUrls.query({ channelId, fileIds })).data;
-  list = async (): Promise<ChannelListItem[]> => (await lambdaClient.channel.list.query()).data;
+  list = async (options?: { includeAgentPairs?: boolean }): Promise<ChannelListItem[]> =>
+    (await lambdaClient.channel.list.query(options ?? {})).data;
   markRead = (channelId: string, sequence: number) =>
     lambdaClient.channel.markRead.mutate({ channelId, sequence });
   remove = (channelId: string) => lambdaClient.channel.remove.mutate({ channelId });

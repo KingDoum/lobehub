@@ -444,10 +444,14 @@ export const channelRouter = router({
     const { readable } = await ctx.channelService.leave(input.channelId);
     return { readable, success: true };
   }),
-  list: externalChannelProcedure.query(async ({ ctx }) => ({
-    data: await ctx.channelService.repository.list(),
-    success: true,
-  })),
+  list: externalChannelProcedure
+    .input(z.object({ includeAgentPairs: z.boolean().optional() }).optional())
+    .query(async ({ ctx, input }) => ({
+      data: await ctx.channelService.repository.list({
+        includeAgentPairs: input?.includeAgentPairs,
+      }),
+      success: true,
+    })),
   markRead: externalChannelProcedure
     .input(z.object({ channelId, sequence: z.number().int().nonnegative() }))
     .mutation(async ({ ctx, input }) => ({

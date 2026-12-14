@@ -39,6 +39,47 @@ const ProjectMobileShellTitle = lazy(() => import('@/features/Projects/MobileShe
 const pageLayout = (name: string) =>
   dynamicLayout(() => import('@/routes/(mobile)/_page-layout'), name);
 
+/**
+ * One Channel on mobile. The desktop page keeps a thread panel, member roster and
+ * reply topic beside the feed; the mobile page is the feed and its composer alone,
+ * so it mounts its own segment instead of the desktop one. Desktop lists Channels in
+ * the home sidebar; mobile has none, so the list is a page here.
+ */
+const channelRoute: RouteObject = {
+  children: [
+    {
+      element: dynamicElement(() => import('@/routes/(mobile)/channels'), 'Mobile > Channel List'),
+      handle: { meta: channelRouteMeta },
+      index: true,
+    },
+    {
+      // A thread opened as the page: the Channel page reads it from the path.
+      children: [{ path: 'threads/:threadId' }],
+      element: dynamicElement(
+        () => import('@/routes/(mobile)/channels/[channelId]'),
+        'Mobile > Channel',
+      ),
+      handle: { meta: channelRouteMeta },
+      path: ':channelId',
+    },
+    {
+      // Reuses the desktop settings form; it has no second column to lose.
+      element: dynamicElement(
+        () => import('@/routes/(main)/channels/[channelId]/settings'),
+        'Mobile > Channel Settings',
+      ),
+      handle: { meta: channelSettingsRouteMeta },
+      path: ':channelId/settings',
+    },
+  ],
+  element: pageLayout('Mobile > Channel > Page Layout'),
+  errorElement: <ErrorBoundary resetPath=".." />,
+  path: 'channels',
+};
+
+/** The Channel entry points a project reuses, without the standalone list page. */
+const projectChannelChildren = (channelRoute.children ?? []).filter((route) => !route.index);
+
 const taskWorkspaceRoute: RouteObject = {
   children: [
     ...createTaskWorkspaceChildren({
@@ -115,8 +156,12 @@ const projectRoutes: RouteObject[] = [
               }),
             },
           ),
-          // A project's Channel links open the project home.
-          { element: redirectElement('..'), path: 'channels/*' },
+          // A project's Channel links open the same mobile Channel page. A bare `/channels`
+          // keeps opening the project home, which is where it went before these pages existed.
+          {
+            children: [{ element: redirectElement('..'), index: true }, ...projectChannelChildren],
+            path: 'channels',
+          },
         ],
         errorElement: undefined,
         path: undefined,
@@ -288,40 +333,6 @@ const dashboardRoute: RouteObject = {
   element: pageLayout('Mobile > Dashboards > Page Layout'),
   errorElement: <ErrorBoundary resetPath=".." />,
   path: 'dashboard',
-};
-
-/**
- * One Channel on mobile. The desktop page keeps a thread panel, member roster and
- * reply topic beside the feed; the mobile page is the feed and its composer alone,
- * so it mounts its own segment instead of the desktop one.
- */
-const channelRoute: RouteObject = {
-  children: [
-    // No collection page: the Channel list lives in the home sidebar on desktop.
-    { element: redirectElement('..'), index: true },
-    {
-      // A thread opened as the page: the Channel page reads it from the path.
-      children: [{ path: 'threads/:threadId' }],
-      element: dynamicElement(
-        () => import('@/routes/(mobile)/channels/[channelId]'),
-        'Mobile > Channel',
-      ),
-      handle: { meta: channelRouteMeta },
-      path: ':channelId',
-    },
-    {
-      // Reuses the desktop settings form; it has no second column to lose.
-      element: dynamicElement(
-        () => import('@/routes/(main)/channels/[channelId]/settings'),
-        'Mobile > Channel Settings',
-      ),
-      handle: { meta: channelSettingsRouteMeta },
-      path: ':channelId/settings',
-    },
-  ],
-  element: pageLayout('Mobile > Channel > Page Layout'),
-  errorElement: <ErrorBoundary resetPath=".." />,
-  path: 'channels',
 };
 
 export const mobileWorkspaceRoutes: RouteObject[] = [

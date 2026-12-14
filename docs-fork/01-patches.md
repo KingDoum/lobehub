@@ -466,3 +466,28 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 **rebase 风险**：低。主体是新增文件；`genServerAiProviderConfig.ts` 只加一段合并逻辑；`aihubmix/image.ts` 删到与上游一致，反而减少冲突面。
 
 **回退**：删掉 `.env` 里的 `LOBE_EXTRA_IMAGE_MODELS` 并重启容器即可回到"无 env 卡"状态；代码回退只需 revert 本补丁 commit。
+
+## P-20 移动端频道列表页与「Agent 之间」只读
+
+**动机**：上游恢复 Channel 功能后，移动端只有 `/channels/:channelId` 单页（P-15 之后补的），没有列表入口——手机上要看频道只能记 URL 或从别处绕；而 `list()` 用 `isNull(agentPairKey)` 把「Agent 之间」的对话整个排除，这些内容在两端都看不到归属。频道与线程的真实层级在 `channel_threads`（`channels` 表没有 parent 字段），列表不展示线程就表达不出归属关系。
+
+**改动**：
+
+- `packages/database/src/repositories/channel/index.ts`：`list()` 增加可选 `options.includeAgentPairs`，默认 `false`。where 写成 `...(options.includeAgentPairs ? [] : [isNull(channels.agentPairKey)])` 展开，默认路径与改前逐字同参。
+- `packages/types/src/channel.ts` / `apps/server/src/routers/lambda/channel.ts` / `src/services/channel.ts`：可选字段与可选入参透传，桌面调用点不改。
+- `src/features/Channels/ChannelListPage.tsx`（新）：按「频道 / 同事 / 单个 Agent / Agent 之间 / 已归档」分组；过滤用户主动隐藏的频道；行内可展开线程，标题走 `threadTitle`（`metadata.title` 缺失时回退根消息）。
+- `src/routes/(mobile)/channels/index.tsx`（新）与 `src/spa/router/mobileWorkspaceRoutes.tsx`：`/channels` 从 redirect 改为列表页；项目内频道复用同一页面，裸 `/project/:id/channels` 仍回项目首页。
+- `src/features/Channels/ChannelConversation.tsx`：`agentPairKey` 频道只读。服务端对这类频道 `targets = []`，@ 不会唤醒任何 Agent，留着输入框只会让人以为已经发出去了。
+- `src/routes/(mobile)/_layout/NavBar.tsx` / `src/hooks/useMobileNavigation.ts`：底部「频道」标签，受 `enableChannels` 控制。
+
+**验证**：
+
+- `vitest run src/spa/router/mobileRouter.test.tsx src/spa/router/mobileRouter.parity.test.ts`：38 + 447 全过，含项目内频道落到 `:channelId` 且不再是 redirect。
+- `vitest run src/store/channel src/spa/router/channelDataLoader.wiring.test.ts` 等 19 个测试文件全过。
+- 类型：`tsrs -p tsconfig.type-check.json`，本补丁文件零错误；全仓库 46 个错误为既有依赖冲突（csstype 3.2.3/3.2.4、katex 缺失、mermaid 类型），与本补丁无关。
+- `oxlint` 在当前设备报 `Illegal instruction`，本地未跑 lint，以 CI 为准。
+- **未做**：构建与真机验证。五个分组、只读提示、底部标签高亮均只在代码层验证过。
+
+**rebase 风险**：低-中。`mobileWorkspaceRoutes.tsx` 是本仓库自己新增的文件；`ChannelRepository.list()` 的签名变化是加可选参数，上游改这个方法时需手动合并 where 条件。
+
+**回退**：revert 本补丁 commit。`list()` 的默认值保证桌面不受影响，所以回退只影响移动端列表与只读。

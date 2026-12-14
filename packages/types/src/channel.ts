@@ -833,6 +833,11 @@ export interface ChannelListItem {
   /** The bound Agent of a direct conversation; null for a group. */
   agentId: string | null;
   /**
+   * Set on a conversation between two Agents (`channels.agentPairKey`): the Channel list leaves
+   * those out unless the caller asks for them, and the mobile Channel list is the one that does.
+   */
+  agentPairKey?: string | null;
+  /**
    * Every active Agent member, oldest first, so a page about one Agent can list the Channels it
    * takes part in; set by the Channel list.
    */
