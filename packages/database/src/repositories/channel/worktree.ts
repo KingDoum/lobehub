@@ -2,7 +2,7 @@ import type { ChannelMemberMetadata, ChannelMemberWorktree } from '@lobechat/typ
 import { and, eq } from 'drizzle-orm';
 
 import type { ChannelMemberItem } from '../../schemas';
-import { channelJobs, channelMembers } from '../../schemas';
+import { channelJobs, channelMembers, channelThreads } from '../../schemas';
 import type { Transaction } from '../../type';
 import { audit } from './transaction';
 
@@ -125,13 +125,20 @@ export const findWorktreeCandidate = async (
   const deviceUserId = deviceOwnerId ?? requester?.userId;
   if (!deviceUserId) return;
 
+  const [thread] = job.threadId
+    ? await tx.select().from(channelThreads).where(eq(channelThreads.id, job.threadId))
+    : [];
   return {
     branch: worktreeBranch(
-      member.id,
+      thread?.metadata?.projectKey ? `proj${shortHash(deviceUserId)}` : member.id,
       job.threadId,
       deviceId,
       workingDirectory,
-      (member.metadata as ChannelMemberMetadata | null)?.worktreeDrops?.[worktreeKey(job.threadId)],
+      thread?.metadata?.projectKey
+        ? 0
+        : (member.metadata as ChannelMemberMetadata | null)?.worktreeDrops?.[
+            worktreeKey(job.threadId)
+          ],
     ),
     deviceId,
     deviceUserId,
@@ -178,6 +185,7 @@ export const assignWorktree = async (
     path,
     sourceDirectory: candidate.sourceDirectory,
   };
+  // Other members resolve the same checkout via the device's existing-worktree lookup.
   await tx
     .update(channelMembers)
     .set({

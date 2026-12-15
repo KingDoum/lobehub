@@ -24,6 +24,7 @@ import {
   ChevronRight,
   Compass,
   Hash,
+  Inbox,
   MoreHorizontal,
   Plus,
 } from 'lucide-react';
@@ -33,6 +34,7 @@ import { useTranslation } from 'react-i18next';
 import { useActiveWorkspaceId } from '@/business/client/hooks/useActiveWorkspaceId';
 import { useActiveWorkspaceSlug } from '@/business/client/hooks/useActiveWorkspaceSlug';
 import AsyncError from '@/components/AsyncError';
+import { ICON_SIZE } from '@/const/iconSize';
 import EmptyNavItem from '@/features/NavPanel/components/EmptyNavItem';
 import NavItem from '@/features/NavPanel/components/NavItem';
 import SectionTitle, {
@@ -52,12 +54,13 @@ import { sidebarRow } from '@/styles/density.stylex';
 
 import { openBrowseChannels } from './BrowseChannels';
 import { channelsInScope } from './channelScope';
-import { openCreateChannel } from './CreateChannel';
+import { openChannelProposal, openCreateChannel } from './CreateChannel';
 import { matchChannel, matchChannelThread } from './paths';
 import { sortChannels } from './sortChannels';
 import { threadTitle } from './threadTitle';
 import { duplicateTitleHints } from './titleHints';
 import { useChannelMenu } from './useChannelMenu';
+import { useChannelProposals } from './useChannelProposals';
 import { useChannelsEnabled } from './useChannelsEnabled';
 import { useChannelThreadFold } from './useChannelThreadFold';
 import { useThreadMenu } from './useThreadMenu';
@@ -134,6 +137,20 @@ const styles = stylex.create({
     color: cssVar.colorTextLightSolid,
     backgroundColor: cssVar.colorError,
     cursor: 'pointer',
+  },
+  pendingBadge: {
+    alignItems: 'center',
+    backgroundColor: cssVar.colorPrimary,
+    borderRadius: 999,
+    color: cssVar.colorTextLightSolid,
+    display: 'inline-flex',
+    fontSize: 10,
+    fontWeight: 600,
+    height: 16,
+    justifyContent: 'center',
+    lineHeight: 1,
+    minWidth: 16,
+    paddingInline: 4,
   },
 });
 
@@ -286,7 +303,7 @@ const ChannelRow = ({
         data-channel-id={channel.id}
         href={buildWorkspaceAwarePath(path, slug)}
         icon={toggle ? undefined : Hash}
-        iconSize={14}
+        iconSize={ICON_SIZE.sm}
         slots={toggle ? { iconPostfix: toggle } : undefined}
         titleColor={unread ? cssVar.colorText : joined ? undefined : cssVar.colorTextTertiary}
         actions={
@@ -373,6 +390,8 @@ const EnabledChannelSection = ({
   const { pathname } = useActiveLocation();
   const navigate = useWorkspaceAwareNavigate();
   const sync = channelActions.useFetchList();
+  const channelProposals = useChannelProposals({ enabled: !projectId });
+  const [showRequests, setShowRequests] = useState(false);
   const allChannels = useChannelStore(channelSelectors.list);
   const sort = useGlobalStore(systemStatusSelectors.channelListSort);
   const updateSystemStatus = useGlobalStore((s) => s.updateSystemStatus);
@@ -512,6 +531,48 @@ const EnabledChannelSection = ({
       )}
       <AccordionPanel contentStyle={{ padding: 0 }}>
         <Flexbox gap={1} paddingBlock={1}>
+          {!projectId && channelProposals.error && (
+            <AsyncError
+              error={channelProposals.error}
+              variant={'inline'}
+              onRetry={() => void channelProposals.mutate()}
+            />
+          )}
+          {!projectId && channelProposals.proposals.length > 0 && (
+            <NavItem
+              icon={Inbox}
+              title={t('proposal.pending')}
+              slots={{
+                titleSuffix: (
+                  <span
+                    aria-label={t('proposal.pendingCount', {
+                      count: channelProposals.proposals.length,
+                    })}
+                    {...stylex.props(styles.pendingBadge)}
+                  >
+                    {channelProposals.proposals.length > 99
+                      ? '99+'
+                      : channelProposals.proposals.length}
+                  </span>
+                ),
+              }}
+              onClick={() => setShowRequests((open) => !open)}
+            />
+          )}
+          {!projectId &&
+            showRequests &&
+            channelProposals.proposals.map((proposal) => (
+              <NavItem
+                icon={ChevronRight}
+                key={proposal.id}
+                title={`${proposal.title} · ${proposal.proposer}`}
+                onClick={() =>
+                  openChannelProposal(proposal, (id) => {
+                    if (id) navigate(CHANNEL_URL(id));
+                  })
+                }
+              />
+            ))}
           {!channels && !sync.error && <SkeletonList rows={3} />}
           {!!sync.error && (
             <AsyncError

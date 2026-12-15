@@ -82,6 +82,16 @@ export interface ChannelCliPosted {
  */
 export interface ChannelCliApi {
   cardGuide: Query<{ components?: string[] } | undefined, { guide: string }>;
+  delegated: Mutation<
+    {
+      channelId: string;
+      threadId?: string;
+      limit?: number;
+      before?: number;
+      post?: { memberId?: string; content: string; requestKey: string };
+    },
+    unknown
+  >;
   listChannels: Query<ChannelListChannelsParams, ChannelDirectoryPage>;
   listThreads: Query<ChannelListThreadsParams, ChannelThreadPage>;
   postMessage: Mutation<ChannelCliPostParams & WithRequestKey, ChannelCliPosted>;

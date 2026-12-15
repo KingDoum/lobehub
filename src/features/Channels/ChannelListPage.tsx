@@ -28,6 +28,7 @@ import { channelActions, channelSelectors, useChannelStore } from '@/store/chann
 
 import { openChannelProposal, openCreateChannel } from './CreateChannel';
 import { threadTitle } from './threadTitle';
+import { useChannelProposals } from './useChannelProposals';
 import { useChannelsEnabled } from './useChannelsEnabled';
 
 const styles = stylex.create({
@@ -238,9 +239,7 @@ function MobileChannelList() {
   const navigate = useWorkspaceAwareNavigate();
   const workspaceId = useActiveWorkspaceId();
   const sync = channelActions.useFetchList();
-  const proposals = useSWR(['channel/proposals', workspaceId], () => channelService.proposals(), {
-    refreshInterval: 60000,
-  });
+  const proposals = useChannelProposals();
   const all = useChannelStore(channelSelectors.list);
   // The list leaves Agent-to-Agent conversations out; ask for them explicitly. The workspace is
   // part of the key, or switching workspace would keep showing the previous one's pairs.
@@ -311,13 +310,12 @@ function MobileChannelList() {
         {proposals.error && (
           <Button onClick={() => void proposals.mutate()}>{t('proposal.retry')}</Button>
         )}
-        {proposals.data?.map((p) => (
+        {proposals.proposals.map((p) => (
           <Button
             key={p.id}
             size="large"
             onClick={() =>
               openChannelProposal(p, (id) => {
-                void proposals.mutate();
                 if (id) navigate(CHANNEL_URL(id));
               })
             }

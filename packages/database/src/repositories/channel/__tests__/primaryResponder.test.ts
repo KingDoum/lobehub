@@ -142,3 +142,21 @@ describe('explicit mentions', () => {
       expect(await execution.claim(team.channel.id, job.id, lease)).not.toBeNull();
   });
 });
+
+it.each([true, false])(
+  'supersedes the optional followup even when delivery is pending (%s)',
+  async (pending) => {
+    const { channelId, primary, deferred } = await routed();
+    await execution.open(channelId, primary.id, { threadTitle: 'Parser' });
+    await execution.claim(channelId, primary.id, lease);
+    const replyId = await answer(channelId, primary.id, '@Reviewer please implement');
+    if (!pending) await execution.deliverReplyMentions(channelId, replyId);
+    expect(await execution.claim(channelId, deferred.id, lease)).toBeNull();
+    if (pending) await execution.deliverReplyMentions(channelId, replyId);
+    expect((await jobById(db, deferred.id)).status).toBe('cancelled');
+    const [assigned] = await jobsOf(db, replyId);
+    expect((await execution.claim(channelId, assigned.id, lease))?.job.memberId).toBe(
+      deferred.memberId,
+    );
+  },
+);

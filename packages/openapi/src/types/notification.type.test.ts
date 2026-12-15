@@ -35,6 +35,23 @@ describe('notification response schemas', () => {
     expect(() => NotificationSchema.parse(wire(row))).not.toThrow();
   });
 
+  it('preserves channel proposals and rejects invalid coordinators or execution settings', () => {
+    const metadata = NotificationSchema.shape.metadata;
+    const channelProposal = {
+      agents: [{ agentId: 'lead' }, { agentId: 'worker', codexModel: 'deepseek-flash' }],
+      coordinatorAgentId: 'lead',
+      title: 'Development',
+    };
+    const payload = { agent: { id: 'ceo' }, channelProposal };
+
+    expect(metadata.parse(wire(payload))).toEqual(payload);
+    for (const invalid of [{ coordinatorAgentId: 'unknown' }, { workingDirectory: '/tmp' }]) {
+      expect(
+        metadata.safeParse({ channelProposal: { ...channelProposal, ...invalid } }).success,
+      ).toBe(false);
+    }
+  });
+
   it('accepts category counts, settings and the data-less acknowledgement', () => {
     expect(() =>
       NotificationCategoryCountSchema.parse({

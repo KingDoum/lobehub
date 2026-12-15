@@ -28,6 +28,7 @@ import { isCurrentUserMember } from './memberName';
 import { channelTimeFormatters, presentChannelTimeline } from './messagePresentation';
 import { presentOutgoingMessage, timelineTail } from './outgoing';
 import { OutgoingStatus } from './OutgoingStatus';
+import { ProjectTaskBoard } from './ProjectTaskBoard';
 import { ReadOnlyNotice } from './ReadOnlyNotice';
 import { ReplyActivity } from './ReplyActivity';
 import { ReplyFailureRow } from './ReplyFailure';
@@ -190,6 +191,7 @@ const Timeline = ({
       >
         {detail && (
           <>
+            {!threadId && <ProjectTaskBoard detail={detail} onOpenThread={onOpenThread} />}
             {!!sync.error && (
               <AsyncError
                 error={sync.error}

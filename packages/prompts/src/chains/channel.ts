@@ -81,7 +81,7 @@ const SILENT_REACTION_HINT = `Staying silent is not ignoring: when the message t
  * What a run in a Thread is told. It cannot see where it answers otherwise, and the guidance to
  * move long work into a Thread would open a sibling for work that already has one.
  */
-const THREAD_HINT = `You are answering in a Thread: it is already this work's own conversation. Answer here, in as many rounds as it needs; do not open another Thread for it.`;
+const THREAD_HINT = `You are answering in a Thread: it is already this work's own conversation. Answer here, in as many rounds as it needs; do not open another Thread for it. If another Agent assigned you work, return results and verification to the requested recipient or the assigning Agent with one exact plain-text @Name in your final reply. Do not ping for acknowledgements or when closing a task. Coordinators should put the outcome and remaining risks first for the timeline summary.`;
 
 /** What an Agent asked together with others is told, so the answers divide the work. */
 const collaborationHint = [
@@ -99,14 +99,14 @@ const collaborationHint = [
  * coordinates, or how much of the hand-off budget is left.
  */
 export interface ChannelHandoffContext {
-  /** Agent-to-Agent hops this request already took since a person last spoke. */
-  currentHop: number;
-  /** The Channel's own hop budget (`metadata.maxMentionHops` or the global default). */
-  maxHops: number;
-  /** `open` for a discussion still running, `resume`/`wrapup` for the closing states. */
-  discussionMode: 'open' | 'resume' | 'wrapup';
   /** The Channel's coordinator, by display name, when one is configured and present. */
   coordinatorName?: string;
+  /** Agent-to-Agent hops this request already took since a person last spoke. */
+  currentHop: number;
+  /** `open` for a discussion still running, `resume`/`wrapup` for the closing states. */
+  discussionMode: 'open' | 'resume' | 'wrapup';
+  /** The Channel's own hop budget (`metadata.maxMentionHops` or the global default). */
+  maxHops: number;
   requesterName: string;
   /** Whether the request was posted by a person or by another Agent. */
   requesterType: 'agent' | 'user';
@@ -311,7 +311,7 @@ const createBoundary = (contents: string[]) => {
 export const buildChannelPrompt = (
   manifest: Pick<
     ChannelInputManifest,
-    'requestMessageId' | 'requestMessageIds' | 'roundtable' | 'self' | 'threadId'
+    'projectStage' | 'requestMessageId' | 'requestMessageIds' | 'roundtable' | 'self' | 'threadId'
   >,
   messages: ChannelContextMessage[],
   options: {
@@ -446,8 +446,20 @@ export const buildChannelPrompt = (
       boundary,
       request?.content ?? '',
     ),
-    ...(manifest.threadId ? [block('channel_thread', {}, boundary, THREAD_HINT)] : []),
-    ...(options.handoff
+    ...(manifest.threadId && !manifest.projectStage
+      ? [block('channel_thread', {}, boundary, THREAD_HINT)]
+      : []),
+    ...(manifest.projectStage
+      ? [
+          block(
+            'project_task',
+            { stage: manifest.projectStage },
+            boundary,
+            `This is a managed project. The server routes your final answer. Do not @ anyone. Start the first line with the exact outcome tag followed by work details and evidence. Use 【阻塞】 and explain if blocked. For planning use 【派单】 with the assignment and acceptance criteria. For development or rework implement and test, then use 【开发完成】. For audit independently check the work, use 【审计通过】 only on success or 【审计退回】 with required fixes. For acceptance verify the audit and use 【验收通过】 or 【验收退回】. Never claim success without evidence.`,
+          ),
+        ]
+      : []),
+    ...(options.handoff && !manifest.projectStage
       ? [
           block(
             'channel_handoff',

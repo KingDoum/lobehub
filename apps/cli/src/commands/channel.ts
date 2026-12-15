@@ -44,6 +44,59 @@ export const registerChannelCommand = (program: Command) => {
       'Read the current Agent run’s Channel conversation and ask Agents in other Channels; with your own login, read and archive Threads of your Channels',
     );
   channel
+    .command('inspect <channelId>')
+    .description(
+      'Read an explicitly granted Channel as a chat Agent. Returns thread and Agent member IDs.',
+    )
+    .option('--thread <threadId>')
+    .option('--before <sequence>', 'Older messages', numberOption)
+    .option('--limit <count>', 'Page size 1–20', numberOption)
+    .action(
+      async (channelId: string, options: { thread?: string; before?: number; limit?: number }) => {
+        if (!hasOperationToken()) throw new Error('Delegation requires a direct chat run');
+        outputJson(
+          await (
+            await getChannelApi()
+          ).delegated.mutate({
+            channelId,
+            threadId: options.thread,
+            before: options.before,
+            limit: options.limit,
+          }),
+        );
+      },
+    );
+  channel
+    .command('publish <channelId>')
+    .description(
+      'Publicly post on behalf of the requester to an explicitly granted Channel. Use only when asked.',
+    )
+    .requiredOption('-c, --content <text>')
+    .requiredOption('--request-key <uuid>', 'Reuse this UUID on retries')
+    .option('--thread <threadId>')
+    .option('--member <memberId>', 'Agent member UUID from inspect to wake')
+    .action(
+      async (
+        channelId: string,
+        options: { thread?: string; content: string; member?: string; requestKey: string },
+      ) => {
+        if (!hasOperationToken()) throw new Error('Delegation requires a direct chat run');
+        outputJson(
+          await (
+            await getChannelApi()
+          ).delegated.mutate({
+            channelId,
+            threadId: options.thread,
+            post: {
+              content: options.content,
+              memberId: options.member,
+              requestKey: options.requestKey,
+            },
+          }),
+        );
+      },
+    );
+  channel
     .command('propose')
     .description(
       'Submit a channel draft for the requester to review on mobile. No channel is created until approval.',

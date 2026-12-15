@@ -15,6 +15,7 @@ const historyMessage = {
 };
 
 const {
+  delegated,
   archiveThread,
   propose,
   postMessage,
@@ -31,6 +32,7 @@ const {
   unarchiveThread,
   output,
 } = vi.hoisted(() => ({
+  delegated: vi.fn(),
   archiveThread: vi.fn(),
   propose: vi.fn(),
   postMessage: vi.fn(),
@@ -51,6 +53,7 @@ vi.mock('./goal/reads', () => ({ hasOperationToken }));
 vi.mock('../api/client', () => ({
   getTrpcClient: async () => ({
     channel: {
+      delegated: { mutate: delegated },
       archiveThread: { mutate: archiveThread },
       propose: { mutate: propose },
       postMessage: { mutate: postMessage },
@@ -79,6 +82,31 @@ describe('Channel CLI', () => {
     registerChannelCommand(program);
     return program.parseAsync(args, { from: 'user' });
   };
+  it('targets the granted thread without using the device login', async () => {
+    await run(['channel', 'inspect', 'c', '--thread', 't']);
+    expect(delegated).toHaveBeenCalledWith(
+      expect.objectContaining({ channelId: 'c', threadId: 't' }),
+    );
+    await run([
+      'channel',
+      'publish',
+      'c',
+      '--thread',
+      't',
+      '--member',
+      'm',
+      '--request-key',
+      'key',
+      '-c',
+      'hello',
+    ]);
+    expect(delegated).toHaveBeenCalledWith({
+      channelId: 'c',
+      threadId: 't',
+      post: { content: 'hello', memberId: 'm', requestKey: 'key' },
+    });
+    expect(detail).not.toHaveBeenCalled();
+  });
   it('submits only a draft for an active run', async () => {
     const agents = [
       { agentId: 'lead', codexModel: 'gpt-6.3-astra' },

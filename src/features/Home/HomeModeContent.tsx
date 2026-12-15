@@ -10,6 +10,8 @@ import AgentAvatar from '@/components/AgentAvatar';
 import AsyncError from '@/components/AsyncError';
 import { ICON_SIZE } from '@/const/iconSize';
 import { useAgentDisplayMeta } from '@/features/AgentTasks/shared/useAgentDisplayMeta';
+import { useChannelProposals } from '@/features/Channels/useChannelProposals';
+import { useChannelsEnabled } from '@/features/Channels/useChannelsEnabled';
 // Deep import, not the feature barrel: the inbox renderer loads lazily with
 // HomeInbox, and this surface must not pull it into its own chunk.
 import { EntityLinkHostProvider } from '@/features/EntityLink/host';
@@ -297,6 +299,14 @@ const HomeModeContent = memo<HomeModeContentProps>(({ inlineRail, onSuggestionSe
   const briefs = useBriefStore(briefListSelectors.briefs);
   const briefsInit = useBriefStore(briefListSelectors.isBriefsInit);
   const needsYouCount = useMemo(() => splitBriefs(briefs).needsYou.length, [briefs]);
+  const channelsEnabled = useChannelsEnabled();
+  const channelProposals = useChannelProposals({
+    enabled: isLogin === true && channelsEnabled,
+  });
+  const channelProposalCount = channelsEnabled ? channelProposals.proposals.length : 0;
+  const channelProposalError = channelsEnabled ? channelProposals.error : undefined;
+  const channelProposalsResolved =
+    !channelsEnabled || channelProposals.data !== undefined || Boolean(channelProposalError);
   const topicRecents = storedTopicRecents ?? EMPTY_RECENTS;
   const recentsInit = isRecentsSnapshotSettled(storedTopicRecents, topicRecentsConfirmed);
 
@@ -309,11 +319,12 @@ const HomeModeContent = memo<HomeModeContentProps>(({ inlineRail, onSuggestionSe
     isLogin: !!isLogin,
     recentsCount: topicRecents.length,
     recentsInit: recentsHidden || recentsInit,
-    activityCount: mineRunningCount + mineUnreadCount + needsYouCount,
-    activityError: Boolean(inboxTopics.error || briefsSWR.error),
+    activityCount: mineRunningCount + mineUnreadCount + needsYouCount + channelProposalCount,
+    activityError: Boolean(inboxTopics.error || briefsSWR.error || channelProposalError),
     activityResolved:
       (inboxTopics.isInit || Boolean(inboxTopics.error)) &&
-      (briefsInit || Boolean(briefsSWR.error)),
+      (briefsInit || Boolean(briefsSWR.error)) &&
+      channelProposalsResolved,
   });
 
   // The empty short-circuit predates the fold-in: with the rail open it only

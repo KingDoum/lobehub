@@ -5,6 +5,7 @@ import { channelJobs, channelMembers, channelMessages } from '../../schemas';
 import type { Transaction } from '../../type';
 import { appendMessage, deliver } from './delivery';
 import { channelCollaborationPolicy } from './policy';
+import { failProjectTask } from './projectTask';
 import { messageStands } from './tombstone';
 import { audit } from './transaction';
 
@@ -207,9 +208,13 @@ export const settleDiscussion = async (
 export const settleEndedJob = async (
   tx: Transaction,
   channel: ChannelItem,
-  job: { messageId: string; requesterMemberId: string; threadId: string | null },
+  job: { memberId: string; messageId: string; requesterMemberId: string; threadId: string | null },
 ) => {
-  if (!tracksDiscussion(channel) || job.threadId) return false;
+  if (job.threadId) {
+    await failProjectTask(tx, channel, job);
+    return false;
+  }
+  if (!tracksDiscussion(channel)) return false;
   const [request] = await tx
     .select({ metadata: channelMessages.metadata })
     .from(channelMessages)

@@ -5,6 +5,7 @@ import type { ChannelJobItem, ChannelMessageItem } from '../../schemas';
 import { channelJobs, channelMessages } from '../../schemas';
 import type { LobeChatDatabase, Transaction } from '../../type';
 import { isAgentAuthored } from './author';
+import { projectKey } from './projectKey';
 import { audit } from './transaction';
 
 /** Most requests one run answers together; the rest wait for the next run. */
@@ -19,6 +20,7 @@ export const MAX_MERGED_REQUESTS = 10;
  */
 const isMergeable = (job: Pick<ChannelJobItem, 'wake'>, request: ChannelMessageItem) =>
   (!job.wake || (job.wake.kind !== 'followup' && !job.wake.afterMemberId)) &&
+  !projectKey(request.content) &&
   !request.metadata?.discussionResume &&
   !isAgentAuthored(request) &&
   !channelMessageVia(request.metadata) &&

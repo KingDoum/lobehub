@@ -133,9 +133,9 @@ describe('Channel request prompt', () => {
     expect(prompt).toContain('coordinator="CEO"');
     expect(prompt).toContain('hop 3 of at most 10');
     expect(prompt).toContain('with 7 left');
-    expect(
-      buildChannelPrompt(manifest, [message('current', 'Review this', coder)]),
-    ).not.toContain('channel_handoff');
+    expect(buildChannelPrompt(manifest, [message('current', 'Review this', coder)])).not.toContain(
+      'channel_handoff',
+    );
   });
 
   it('asks for one answer to requests the same person sent in a row', () => {
@@ -392,6 +392,7 @@ describe('Channel request prompt', () => {
       boundary: 'b0',
     });
 
+    expect(prompt).toContain('exact plain-text @Name');
     expect(prompt).toContain('<channel_thread boundary="b0">');
     expect(prompt.indexOf('<channel_thread')).toBeGreaterThan(prompt.indexOf('<channel_request'));
     expect(buildChannelPrompt(manifest, request, { boundary: 'b0' })).not.toContain(

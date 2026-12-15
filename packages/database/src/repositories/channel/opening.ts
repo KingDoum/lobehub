@@ -1,5 +1,5 @@
 import type { ChannelContextMessage, ChannelSharedAgentAccess } from '@lobechat/types';
-import { and, desc, eq, gte, inArray, isNull, lt, max, ne } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lt, max, ne, sql } from 'drizzle-orm';
 import pMap from 'p-map';
 
 import type { ChannelJobItem, ChannelMessageItem } from '../../schemas';
@@ -22,6 +22,7 @@ import { readManifestMessages } from './manifest';
 import { isMergedBehind } from './merge';
 import type { OpeningFacts, OpeningLayout } from './openingLayout';
 import { chooseOpeningLayout } from './openingLayout';
+import { projectKey } from './projectKey';
 import { messageStands } from './tombstone';
 import { audit, withChannelLock } from './transaction';
 import { createChannelThread } from './view';
@@ -99,12 +100,12 @@ export interface ChannelOpeningCandidate {
   memberId: string;
   /** The message the request replies to, when its branch can read it. */
   quoted?: ChannelContextMessage;
-  /** Roundtable requests start directly; their synthetic opening adds no information. */
-  roundtable: boolean;
   /** Public messages just before the request, oldest first. */
   recent: ChannelContextMessage[];
   request: ChannelContextMessage;
   requesterUserId: string;
+  /** Roundtable requests start directly; their synthetic opening adds no information. */
+  roundtable: boolean;
   /**
    * Set when the Agent is another person's, reached through its share: the reply opens only once
    * the share admits the request, so a refused one fails where it was asked, with no acknowledgement.
@@ -234,7 +235,7 @@ export const findOpeningCandidate = async (
     db.select().from(channelMessages).where(eq(channelMessages.id, job.messageId)),
     job.threadId
       ? db
-          .select({ rootSequence: channelThreads.rootSequence })
+          .select({ rootSequence: channelThreads.rootSequence, metadata: channelThreads.metadata })
           .from(channelThreads)
           .where(eq(channelThreads.id, job.threadId))
       : [],
@@ -243,7 +244,8 @@ export const findOpeningCandidate = async (
       .from(channels)
       .where(eq(channels.id, channelId)),
   ]);
-  if (!request || !channel) return;
+  if (!request || !channel || (!job.threadId && request.userId && projectKey(request.content)))
+    return;
   const access = await resolveChannelAgentAccess(
     db,
     channel,
@@ -261,6 +263,7 @@ export const findOpeningCandidate = async (
   // The request's branch up to the request itself, as the run's manifest will freeze it.
   const manifest = {
     cutoffSequence: request.sequence,
+    projectThread: !!thread?.metadata?.projectKey,
     requestMessageId: job.messageId,
     requesterMemberId: job.requesterMemberId,
     self: { agentId: row.agentId, memberId: job.memberId, name: '' },
@@ -628,7 +631,9 @@ const continuableThreads = async (
   ]);
   const followed = scanned.filter(
     (thread) =>
-      thread.followerMemberIds.includes(job.memberId) && (!quotedIn || quotedIn.has(thread.id)),
+      !thread.metadata?.projectKey &&
+      thread.followerMemberIds.includes(job.memberId) &&
+      (!quotedIn || quotedIn.has(thread.id)),
   );
   if (!followed.length) return [];
 
@@ -737,6 +742,35 @@ const joinThread = async (
     .update(channelJobs)
     .set({ threadId: thread.id })
     .where(inArray(channelJobs.id, [job.id, ...siblings.map(({ id }) => id)]));
+};
+
+/** Called with the channel locked before choosing a topic or merging any requests. */
+export const routeProject = async (tx: Transaction, job: ChannelJobItem, key: string) => {
+  const [existing] = await tx
+    .select()
+    .from(channelThreads)
+    .where(
+      and(
+        eq(channelThreads.channelId, job.channelId),
+        eq(channelThreads.status, 'active'),
+        notTrashed(channelThreads.isDeleted),
+        sql`${channelThreads.metadata}->>'projectKey' = ${key}`,
+      ),
+    )
+    .orderBy(desc(channelThreads.rootSequence))
+    .limit(1);
+  if (existing) {
+    await joinThread(tx, job, existing);
+    return existing.id;
+  }
+  const id = await openReplyThread(tx, job, job.messageId, key);
+  await tx
+    .update(channelThreads)
+    .set({
+      metadata: sql`coalesce(${channelThreads.metadata}, '{}'::jsonb) || ${JSON.stringify({ projectKey: key })}::jsonb`,
+    })
+    .where(eq(channelThreads.id, id));
+  return id;
 };
 
 const nameThread = async (tx: Transaction, threadId: string, title: string) => {

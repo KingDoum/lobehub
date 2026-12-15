@@ -586,15 +586,13 @@ export class ChannelCoordinator {
       if (!(await this.executions.heartbeat(job.id, lease)))
         throw new Error('The Channel dispatch lease expired before submission');
       // Who asked and how much of the hop budget this request already used, resolved from real
-      // records instead of left to the model to infer. Only a Channel with collaboration tracking
-      // on, on the main timeline, gets it: with the enhancement off the prompt stays upstream.
+      // records. Threads also need the requester when handing work back.
       const request = input.find(({ id }) => id === job.manifest!.requestMessageId);
       const handoff =
         request &&
         !job.manifest!.roundtable &&
-        !job.threadId &&
         !share &&
-        options.collaboration.enabled
+        (options.collaboration.enabled || !!job.threadId)
           ? {
               currentHop: await this.executions.requestMentionHops(job.channelId, request.id),
               discussionMode: context.discussion ?? ('open' as const),

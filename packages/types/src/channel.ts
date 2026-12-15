@@ -182,8 +182,31 @@ export interface ChannelRoundtableState {
   workspaceId: string | null;
 }
 
+export interface ChannelProjectTask {
+  auditor: string;
+  engineer: string;
+  hops: number;
+  lead: string;
+  limit: number;
+  owner: string;
+  requestId: string;
+  stage:
+    | 'planning'
+    | 'development'
+    | 'audit'
+    | 'rework'
+    | 'acceptance'
+    | 'done'
+    | 'blocked'
+    | 'failed'
+    | 'limit';
+  updatedAt: string;
+}
+
 /** Free-form Thread state that does not need its own column. */
 export type ChannelThreadMetadata = Record<string, unknown> & {
+  projectKey?: string;
+  projectTask?: ChannelProjectTask;
   roundtable?: ChannelRoundtableState;
   title?: string;
 };
@@ -740,6 +763,8 @@ export interface ChannelInputManifest {
    * published to the same request, delivered with the request even though it is past the cutoff.
    */
   primaryReplyMessageId?: string;
+  projectStage?: ChannelProjectTask['stage'];
+  projectThread?: boolean;
   /** The member that triggered this run; its user is the execution identity. */
   requesterMemberId: string;
   /** The last request this run answers; with a merged batch, the newest of them. */

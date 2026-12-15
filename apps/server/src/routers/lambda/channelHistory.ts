@@ -1,4 +1,4 @@
-import { channelProposalSchema, codexModel } from '@lobechat/types';
+import { CHANNEL_LIMITS, channelProposalSchema, codexModel } from '@lobechat/types';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
@@ -10,6 +10,8 @@ import type { HeteroOperationCapability } from '@/libs/trpc/utils/internalJwt';
 import { ChannelCardService } from '@/server/services/channel/ChannelCardService';
 import { ChannelHistoryService } from '@/server/services/channel/ChannelHistoryService';
 import { ChannelMessagingService } from '@/server/services/channel/ChannelMessagingService';
+import { ChannelService } from '@/server/services/channel/ChannelService';
+import { delegatedChannel } from '@/server/services/channel/delegated';
 import { isChannelEnabled } from '@/server/services/channel/featureGate';
 import {
   HeteroOperationPrincipalError,
@@ -71,6 +73,42 @@ const messagingProcedure = operationProcedure('channel:message');
 
 export { codexModel };
 export const channelHistoryProcedures = {
+  delegated: operationProcedure('channel:delegated')
+    .input(
+      z
+        .object({
+          channelId: z.string().regex(/^chn_[\dA-Za-z]{12}$/),
+          threadId: z
+            .string()
+            .regex(/^cht_[\dA-Za-z]{12}$/)
+            .optional(),
+          limit: z.number().int().min(1).max(20).optional(),
+          before: z.number().int().positive().optional(),
+          post: z
+            .object({
+              content: z
+                .string()
+                .trim()
+                .min(1)
+                .max(CHANNEL_LIMITS.contentLength - 100),
+              memberId: z.uuid().optional(),
+              requestKey: z.uuid(),
+            })
+            .strict()
+            .optional(),
+        })
+        .strict(),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const p = ctx.channelPrincipal;
+      if (!(await isChannelEnabled(p.userId))) throw new TRPCError({ code: 'FORBIDDEN' });
+      return delegatedChannel(
+        ctx.serverDB,
+        p,
+        new ChannelService(ctx.serverDB, p.userId, p.workspaceId),
+        input,
+      );
+    }),
   propose: operationProcedure('caller:act')
     .input(channelProposalSchema)
     .mutation(async ({ ctx, input }) => {

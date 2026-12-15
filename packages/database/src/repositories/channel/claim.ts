@@ -25,9 +25,16 @@ import { resolveExecutionConfig } from './agent';
 import { fileAgentAccessRequest, resolveChannelAgentAccess } from './agentAccess';
 import { AWAITING_PRIMARY_REASON, findThread } from './delivery';
 import { settleEndedJob } from './discussion';
+import { ChannelError } from './error';
 import { requestMissingGrant } from './grants';
 import { buildManifest } from './manifest';
+import { mentionRoster } from './mentionRoster';
 import { findMergeableRequests, mergeJobs } from './merge';
+import { routeProject } from './opening';
+import { excludedFromCollaboration } from './policy';
+import { projectKey } from './projectKey';
+import { claimProjectTask } from './projectTask';
+import { findTextMentions } from './replyMentions';
 import type { ChannelTopicScope } from './topic';
 import { continuationTopic, resolveTopic, resumableTopic } from './topic';
 import { audit } from './transaction';
@@ -376,7 +383,7 @@ export const claimJob = async (
     await cancel(tx, job, 'channel_archived');
     return null;
   }
-  const thread = await findThread(tx, channel.id, job.threadId);
+  let thread = await findThread(tx, channel.id, job.threadId);
   if (thread?.status === 'archived') {
     await cancel(tx, job, 'thread_archived');
     return null;
@@ -391,6 +398,50 @@ export const claimJob = async (
     return null;
   }
 
+  // A direct assignment on the primary answer supersedes only its own optional follow-up.
+  if (primary?.publishedMessageId && job.wake?.kind === 'followup') {
+    const [assignment] = await tx
+      .select({ id: channelJobs.id })
+      .from(channelJobs)
+      .where(
+        and(
+          eq(channelJobs.channelId, channel.id),
+          eq(channelJobs.messageId, primary.publishedMessageId),
+          eq(channelJobs.memberId, job.memberId),
+          eq(channelJobs.requesterMemberId, job.requesterMemberId),
+          sameBranch(job.threadId),
+          isNull(channelJobs.wake),
+        ),
+      )
+      .limit(1);
+    // Publication and mention delivery hold separate locks. A worker can claim in between.
+    const [pending] = assignment
+      ? []
+      : await tx
+          .select({ content: channelMessages.content, mentions: channelMessages.mentions })
+          .from(channelMessages)
+          .where(
+            and(
+              eq(channelMessages.channelId, channel.id),
+              eq(channelMessages.id, primary.publishedMessageId),
+              job.threadId
+                ? eq(channelMessages.threadId, job.threadId)
+                : isNull(channelMessages.threadId),
+            ),
+          );
+    if (
+      assignment ||
+      (pending &&
+        !pending.mentions.length &&
+        pending.content.includes('@') &&
+        findTextMentions(pending.content, await mentionRoster(tx, channel.id)).includes(
+          job.memberId,
+        ))
+    ) {
+      await cancel(tx, job, 'replaced_by_explicit_assignment');
+      return null;
+    }
+  }
   const [request] = await tx
     .select()
     .from(channelMessages)
@@ -449,6 +500,17 @@ export const claimJob = async (
       });
     await block(tx, job, 'access_request_pending', ACCESS_PENDING_REASON);
     return null;
+  }
+  const key =
+    !job.threadId &&
+    !request.threadId &&
+    request.userId &&
+    !request.metadata?.roundtable &&
+    !excludedFromCollaboration(channel) &&
+    projectKey(request.content);
+  if (key && access.kind !== 'unavailable') {
+    job.threadId = await routeProject(tx, job, key);
+    thread = await findThread(tx, channel.id, job.threadId);
   }
   // An earlier undecided message in this branch may still enqueue this member ahead of it, and
   // so may the Thread's root while it is undecided. Checking only jobs would let a later
@@ -561,6 +623,8 @@ export const claimJob = async (
   );
   // A branch that moved into its own worktree runs there; the grant still covers the
   // configured directory it was cut from.
+  const isolated =
+    !!thread?.metadata?.projectKey && !!member.config.deviceId && !!member.config.workingDirectory;
   const worktree = assignedWorktree(member, job.threadId);
   const executionConfig =
     resolved && worktree
@@ -573,9 +637,11 @@ export const claimJob = async (
 
   const blocked =
     (await deviceBlock(tx, channel, member, job)) ??
-    (sharesDirectory(member)
-      ? undefined
-      : await directoryBlock(tx, member.config.deviceId, executionConfig.workingDirectory));
+    (isolated && !worktree
+      ? { code: 'directory_locked' as const, reason: 'Project requires an isolated Git worktree' }
+      : !isolated && sharesDirectory(member)
+        ? undefined
+        : await directoryBlock(tx, member.config.deviceId, executionConfig.workingDirectory));
   if (blocked) {
     await block(tx, job, blocked.code, blocked.reason);
     return null;
@@ -658,6 +724,16 @@ export const claimJob = async (
     resumed: !!resumed,
     thread,
   });
+  if (thread?.metadata?.projectKey && !share) {
+    manifest.projectStage = await claimProjectTask(
+      tx,
+      channel,
+      thread,
+      member,
+      request,
+      manifest.requestMessageId,
+    );
+  }
   // Same shape as ordinary runs (`op_{ts}_{agentId}_{topicId}_{rand}`): trace storage
   // derives the Agent and topic from the operation ID.
   const operationId = `op_${Date.now()}_${member.agentId}_${topic.id}_${createNanoId(8)()}`;
@@ -705,4 +781,34 @@ export const claimJob = async (
   });
 
   return { ...claimed, member };
+};
+
+/**
+ * A claimed job under the channel lock. A revoked job may still record its termination
+ * (`allowRevoked`) but never accept input or publish.
+ *
+ * A claim is recognized by its frozen manifest, not its operation reference: that reference is
+ * cleared if the operation row is deleted, and the writer must stay releasable even then.
+ */
+export const claimed = async (
+  tx: Transaction,
+  channelId: string,
+  jobId: string,
+  allowRevoked = false,
+): Promise<ChannelJobItem> => {
+  const [job] = await tx
+    .select()
+    .from(channelJobs)
+    .where(
+      and(
+        eq(channelJobs.channelId, channelId),
+        eq(channelJobs.id, jobId),
+        isNotNull(channelJobs.manifest),
+      ),
+    );
+  if (!job) throw new ChannelError('NOT_FOUND', 'Claimed job not found');
+  if (!allowRevoked && job.publicationRevoked)
+    throw new ChannelError('CONFLICT', 'Run authority was revoked');
+
+  return job;
 };

@@ -9,6 +9,7 @@ import type {
   ChannelMessagePostedFor,
   ChannelMessageRoutingStatus,
   ChannelMessageVia,
+  ChannelProjectTask,
   ChannelPublicMessageReceipt,
   ChannelReplyErrorRef,
   ChannelRoundtableState,
@@ -164,6 +165,8 @@ export interface ChannelPublicThread {
    * thread views and in views cached before summaries existed.
    */
   lastReply?: Pick<ChannelPublicMessage, 'author' | 'content' | 'createdAt' | 'id'> | null;
+  projectKey?: string;
+  projectTask?: ChannelProjectTask;
   /** Replies in the thread, under the same conditions as `lastReply`. */
   replyCount?: number;
   rootMessageId: string;

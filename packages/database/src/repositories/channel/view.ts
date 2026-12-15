@@ -11,8 +11,8 @@ import {
   channelMessageReplyError,
   channelMessageSurfaces,
   channelMessageVia,
-  channelRoundtableState,
   type ChannelReplyError,
+  channelRoundtableState,
   type ChatMessageError,
   contactCardOf,
   defaultChannelAgentDirectory,
@@ -909,6 +909,8 @@ export const readChannelView = async (
       const title = entry.metadata?.title;
       const named = {
         ...entry,
+        projectKey: entry.metadata?.projectKey,
+        projectTask: entry.metadata?.projectTask,
         roundtable: channelRoundtableState(entry.metadata) ?? null,
         ...(typeof title === 'string' && title ? { title } : {}),
       };

@@ -89,7 +89,7 @@ export const createChannelWorktree = async (
   const existing = listed.find(
     (worktree) => worktree.path === worktreePath && worktree.branch === candidate.branch,
   );
-  if (existing) return relocate(existing.path);
+  if (existing && !existing.prunable) return relocate(existing.path);
 
   const added = await deviceGateway.addGitWorktree({
     ...scope,

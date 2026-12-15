@@ -20,7 +20,8 @@ const { executions, execAgent, getScopedOnlineDevices } = vi.hoisted(() => ({
   getScopedOnlineDevices: vi.fn(),
 }));
 
-vi.mock('@/database/repositories/channel', () => ({
+vi.mock('@/database/repositories/channel', async () => ({
+  ...(await import('@/database/repositories/channel/policy')),
   ChannelExecutionRepository: class {
     constructor() {
       return executions;

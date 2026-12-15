@@ -61,6 +61,18 @@ describe('addGitWorktree', () => {
     expect((await listGitWorktrees(repo)).map((w) => w.path)).toContain(result.worktreePath);
   });
 
+  it('reattaches an existing project branch after checkout cleanup without losing commits', async () => {
+    const branch = 'lobe-channel/proj1234abcd-cht_abcdef123456-12345678';
+    const worktreePath = deriveWorktreePath(repo, branch);
+    const input = { branch, path: repo, worktreePath };
+    expect((await addGitWorktree(input)).success).toBe(true);
+    git(worktreePath, 'commit', '--allow-empty', '-m', 'progress');
+    const tip = git(worktreePath, 'rev-parse', 'HEAD');
+    git(repo, 'worktree', 'remove', worktreePath);
+    expect((await addGitWorktree(input)).success).toBe(true);
+    expect(git(worktreePath, 'rev-parse', 'HEAD')).toBe(tip);
+  });
+
   it('keeps same-named repos in separate folders', async () => {
     const other = await initRepo(path.join(code, 'other'));
     const a = await addGitWorktree({

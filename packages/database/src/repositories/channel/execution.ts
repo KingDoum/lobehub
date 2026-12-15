@@ -1,8 +1,6 @@
 import type {
-  AgentOperationStatus,
   ChannelAsk,
   ChannelContextMessage,
-  ChannelJobStatus,
   ChannelMessageSurface,
   ChannelReplyError,
 } from '@lobechat/types';
@@ -13,7 +11,7 @@ import {
 } from '@lobechat/types';
 import { and, asc, desc, eq, gt, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
-import type { ChannelItem, ChannelJobItem, ChannelMessageItem } from '../../schemas';
+import type { ChannelMessageItem } from '../../schemas';
 import {
   agentOperations,
   agents,
@@ -22,12 +20,11 @@ import {
   channelMessages,
   channels,
   channelThreads,
-  users,
 } from '../../schemas';
 import type { LobeChatDatabase, Transaction } from '../../type';
 import type { ChannelClaim, ChannelClaimOptions } from './claim';
-import { claimJob, notAwaitingAccess } from './claim';
-import { activeMembers, appendMessage, deliver, memberNotMuted } from './delivery';
+import { claimed, claimJob, notAwaitingAccess } from './claim';
+import { activeMembers, appendMessage, deliver } from './delivery';
 import {
   discussionMode,
   discussionStop,
@@ -37,7 +34,7 @@ import {
 } from './discussion';
 import { ChannelError } from './error';
 import { countManifestMessages, readManifestMessages } from './manifest';
-import { channelMemberNicknameSql } from './nickname';
+import { mentionRoster } from './mentionRoster';
 import type { ChannelOpeningDecision } from './opening';
 import {
   applyOpening,
@@ -46,7 +43,8 @@ import {
   findOpeningCandidate,
   findOpeningReply,
 } from './opening';
-import { channelCollaborationPolicy, mentionHopLimit } from './policy';
+import { mentionHopLimit } from './policy';
+import { advanceProjectTask } from './projectTask';
 import type { ChannelReplyErrorDraft } from './replyError';
 import {
   findReplyError,
@@ -61,6 +59,7 @@ import type { ChannelRoutingDecision } from './routing';
 import { resolveRouting } from './routing';
 import type { ChannelStopScope } from './stop';
 import { stopScope } from './stop';
+import { detectMissedHandoff, reportThread, threadPolicy } from './threadHandoff';
 import { audit, withChannelLock } from './transaction';
 import type { ChannelWorktreeCandidate } from './worktree';
 import {
@@ -69,70 +68,15 @@ import {
   findWorktreeCandidate,
   markWorktreeUnavailable,
 } from './worktree';
-import { advanceOperation, isolateWriter, isOpenJob, operationStatus } from './writer';
+import {
+  advanceOperation,
+  isolateWriter,
+  isOpenJob,
+  operationStatus,
+  releaseOutcome,
+} from './writer';
 
-/**
- * A claimed job under the channel lock. A revoked job may still record its termination
- * (`allowRevoked`) but never accept input or publish.
- *
- * A claim is recognized by its frozen manifest, not its operation reference: that reference is
- * cleared if the operation row is deleted, and the writer must stay releasable even then.
- */
-const claimed = async (
-  tx: Transaction,
-  channelId: string,
-  jobId: string,
-  allowRevoked = false,
-): Promise<ChannelJobItem> => {
-  const [job] = await tx
-    .select()
-    .from(channelJobs)
-    .where(
-      and(
-        eq(channelJobs.channelId, channelId),
-        eq(channelJobs.id, jobId),
-        isNotNull(channelJobs.manifest),
-      ),
-    );
-  if (!job) throw new ChannelError('NOT_FOUND', 'Claimed job not found');
-  if (!allowRevoked && job.publicationRevoked)
-    throw new ChannelError('CONFLICT', 'Run authority was revoked');
-
-  return job;
-};
-
-/**
- * How a job ends once its writer is physically released.
- *
- * - Published: completed.
- * - Failed (including an unknown execution or isolation): stays failed; nothing publishes. An
- *   unknown execution is never redelivered.
- * - Revoked (stopped or isolated): an open job is cancelled.
- * - Accepted draft not yet published: still running, so a retried publish can finish it.
- * - Stayed silent (a `followup` wake answered with `NO_REPLY`): stays silent, like a reply.
- * - Anything else ended without a reply: failed.
- */
-export const releaseOutcome = (
-  job: ChannelJobItem,
-): {
-  error?: string;
-  job?: Extract<ChannelJobStatus, 'cancelled' | 'failed'>;
-  operation: AgentOperationStatus;
-  revoke: boolean;
-} => {
-  if (job.publishedMessageId || job.status === 'silent')
-    return { operation: 'done', revoke: false };
-  if (job.status === 'failed') return { job: 'failed', operation: 'error', revoke: true };
-  if (job.publicationRevoked) return { job: 'cancelled', operation: 'interrupted', revoke: true };
-  if (job.acceptedAt && job.draft !== null) return { operation: 'done', revoke: false };
-
-  return {
-    error: 'The run ended without a reply',
-    job: 'failed',
-    operation: 'error',
-    revoke: true,
-  };
-};
+export { releaseOutcome } from './writer';
 
 /** Marks a lease taken from a dispatcher that never settled. See `revokeExpiredLease`. */
 const REVOKED_LEASE_PREFIX = 'revoked:';
@@ -142,9 +86,6 @@ export const RECENT_CONTEXT_LIMIT = 5;
 
 /** What turning an Agent message's `@Name` text into mentions did. */
 export interface ChannelMentionDelivery {
-  mentions: string[];
-  woke: boolean;
-  workspaceId: string | null;
   /** The Channel's Agent-to-Agent budget this delivery was judged against. */
   hopLimit?: number;
   /**
@@ -152,6 +93,9 @@ export interface ChannelMentionDelivery {
    * woken. The caller hands the interruption to the Channel's coordinator instead of dropping it.
    */
   hopLimitReached?: boolean;
+  mentions: string[];
+  woke: boolean;
+  workspaceId: string | null;
 }
 
 /** An Agent's message and its Channel, read under the Channel lock to record its mentions. */
@@ -188,9 +132,12 @@ const recordMentions = async (
   },
 ): Promise<ChannelMentionDelivery> => {
   const { channel, reply } = row;
-  const hopLimit = mentionHopLimit(channel, {
-    tracking: !reply.threadId && tracksDiscussion(channel),
-  });
+  const thread = input.request ? await threadPolicy(tx, channel, reply) : undefined;
+  const hopLimit =
+    thread?.limit ??
+    mentionHopLimit(channel, {
+      tracking: !reply.threadId && tracksDiscussion(channel),
+    });
   const none = {
     hopLimit,
     hopLimitReached: false,
@@ -198,22 +145,26 @@ const recordMentions = async (
     woke: false,
     workspaceId: channel.workspaceId,
   };
-  const members = await tx
-    .select({
-      actorType: channelMembers.actorType,
-      id: channelMembers.id,
-      name: sql<string>`coalesce(nullif(${channelMembers.name}, ''), ${channelMemberNicknameSql(channelMembers.channelId, channelMembers.userId)}, nullif(${users.fullName}, ''), ${users.username}, '')`,
-    })
-    .from(channelMembers)
-    .leftJoin(users, eq(users.id, channelMembers.userId))
-    .where(and(eq(channelMembers.channelId, channel.id), eq(channelMembers.status, 'active')));
+  const members = await mentionRoster(tx, channel.id);
   // Resolve against everyone, the speaker included, so a longer or shared name is still
   // recognised as the speaker's; only then drop the speaker naming itself.
-  const mentions = findTextMentions(reply.content, members).filter(
-    (id) => id !== input.speakerMemberId,
-  );
+  const transfer =
+    thread?.project && input.request
+      ? await advanceProjectTask(
+          tx,
+          thread.thread,
+          reply,
+          input.request.id,
+          input.speakerMemberId,
+          input.hops,
+          hopLimit,
+        )
+      : undefined;
+  const mentions =
+    transfer?.targets ??
+    findTextMentions(reply.content, members).filter((id) => id !== input.speakerMemberId);
   const track = !reply.threadId && tracksDiscussion(channel);
-  if (!mentions.length && !track) return none;
+  if (!mentions.length && !track && !thread) return none;
 
   const agentIds = new Set(
     members.filter((member) => member.actorType === 'agent').map((member) => member.id),
@@ -244,8 +195,12 @@ const recordMentions = async (
   // before the wrap-up check: a hand-off must not race a summary that already closed this root,
   // and it is the hand-off, not the summary, that should happen first.
   const handoff =
-    !mentions.length && !overBudget && !reply.threadId
+    !transfer &&
+    !mentions.length &&
+    !overBudget &&
+    (!reply.threadId || (thread?.detect && reply.agentId !== thread.lead))
       ? await detectMissedHandoff(tx, row, {
+          threadDetection: thread?.detect,
           hops: input.hops,
           hopLimit,
           request: input.request,
@@ -259,9 +214,10 @@ const recordMentions = async (
   // be read, handed to the Channel's coordinator and resumed later; only the wake is skipped.
   // A hand-off writes the hop too, otherwise the next reply would restart the count at one.
   const metadata =
-    targets.length || overBudget || handoff || track
+    transfer || targets.length || overBudget || handoff || track
       ? {
           ...reply.metadata,
+          ...(transfer && { projectRouted: true }),
           ...(targets.length || overBudget || handoff ? { mentionHops: input.hops } : {}),
           ...(track || overBudget ? { discussionRoot: root } : {}),
           ...(overBudget && { discussionRequester: input.requesterMemberId, discussionStop: stop }),
@@ -297,6 +253,13 @@ const recordMentions = async (
       woke: targets.map((target) => target.id),
     });
 
+  if (
+    thread &&
+    (thread.lead === reply.agentId || (transfer && !transfer.targets.length)) &&
+    !overBudget &&
+    (thread.project || input.request?.agentId)
+  )
+    await reportThread(tx, reply, woke, transfer?.stage);
   const closing =
     !woke &&
     !handoff &&
@@ -309,114 +272,6 @@ const recordMentions = async (
     woke: woke || handoff || closing,
     workspaceId: channel.workspaceId,
   };
-};
-
-/**
- * A reply that answers an Agent's question without naming it leaves the asking Agent without the
- * answer. Only the narrow case that can be decided from records is covered: the reply quotes
- * (`replyToId`) a message an Agent posted that @mentioned this speaker, and the reply itself
- * resolves no mention. That Agent is then woken once with the reply, under the same hop budget,
- * and the wake is audited. Nothing is inferred from wording, a question mark or a second person,
- * no model is called, and the Channel row still decides whether this runs at all
- * (`handoffDetection`, off by default).
- */
-const detectMissedHandoff = async (
-  tx: Transaction,
-  row: { channel: ChannelItem; reply: ChannelMessageItem },
-  input: {
-    hops: number;
-    hopLimit: number;
-    requesterMemberId: string;
-    request?: {
-      agentId: string | null;
-      id: string;
-      mentions: string[];
-      metadata: ChannelMessageItem['metadata'];
-      routingStatus: string;
-    };
-    root: string;
-    speakerMemberId: string;
-  },
-): Promise<boolean> => {
-  const { channel, reply } = row;
-  const { request } = input;
-  const policy = channelCollaborationPolicy(channel);
-  // Detection is one extra wake inside an already tracked discussion, on the main timeline: it
-  // never fires in a private, project or one-Agent Channel, nor in a Thread.
-  if (!policy.discussionEnabled || !policy.handoffDetection || reply.threadId) return false;
-  // A stopped, archived or deleted Channel takes no new work.
-  if (channel.isDeleted || channel.status !== 'active') return false;
-  if (!request?.agentId || request.routingStatus !== 'reply') return false;
-  // A closing discussion takes no new hand-offs, and an interrupted one is already at its budget.
-  if (request.metadata?.discussionWrapUp || request.metadata?.discussionStop) return false;
-  if (reply.metadata?.discussionRoot) return false;
-  // Exclude broadcasts. A single mention alone cannot distinguish a question from thanks.
-  if (!request.mentions.includes(input.speakerMemberId)) return false;
-  if (!request.mentions.every((id) => id === input.speakerMemberId)) return false;
-  if (request.agentId === reply.agentId) return false;
-  // An ask card belongs to its human requester, even when an Agent initiated this job.
-  if (reply.kind === 'ask' || reply.metadata?.ask || request.metadata?.ask) return false;
-  const [asker] = await tx
-    .select()
-    .from(channelMembers)
-    .where(
-      and(
-        eq(channelMembers.channelId, channel.id),
-        eq(channelMembers.agentId, request.agentId),
-        eq(channelMembers.actorType, 'agent'),
-        eq(channelMembers.status, 'active'),
-        memberNotMuted(),
-      ),
-    )
-    .limit(1);
-  if (!asker) return false;
-  const [queued] = await tx
-    .select({ id: channelJobs.id })
-    .from(channelJobs)
-    .where(
-      and(
-        eq(channelJobs.channelId, channel.id),
-        eq(channelJobs.messageId, reply.id),
-        eq(channelJobs.memberId, asker.id),
-      ),
-    )
-    .limit(1);
-  if (queued) return false;
-  const stop =
-    input.hops > input.hopLimit ? 'hops' : await discussionStop(tx, channel, reply, input.root, 1);
-  if (stop) {
-    // An inferred hand-off is not an explicit unanswered mention. Keep it out of resume.
-    await audit(tx, channel.id, 'handoff_skipped', reply.id, {
-      asker: asker.id,
-      hopLimit: input.hopLimit,
-      hops: input.hops,
-      quote: request.id,
-      reason: stop,
-      root: input.root,
-    });
-    return false;
-  }
-  await deliver(tx, reply, [asker], input.requesterMemberId);
-  // `deliver` returns its recipients whether or not the row was inserted, so prove the job is
-  // really there before reporting a hand-off as done.
-  const [created] = await tx
-    .select({ id: channelJobs.id })
-    .from(channelJobs)
-    .where(
-      and(
-        eq(channelJobs.channelId, channel.id),
-        eq(channelJobs.messageId, reply.id),
-        eq(channelJobs.memberId, asker.id),
-      ),
-    )
-    .limit(1);
-  if (!created) return false;
-  await audit(tx, channel.id, 'handoff_detected', reply.id, {
-    asker: asker.id,
-    hops: input.hops,
-    quote: request.id,
-  });
-  return true;
 };
 
 /**
@@ -1043,7 +898,13 @@ export class ChannelExecutionRepository {
         woke: false,
         workspaceId: row?.channel.workspaceId ?? null,
       };
-      if (!row || row.reply.routingStatus !== 'reply' || row.reply.mentions.length) return none;
+      if (
+        !row ||
+        row.reply.routingStatus !== 'reply' ||
+        row.reply.mentions.length ||
+        row.reply.metadata?.projectRouted
+      )
+        return none;
       const [job] = await tx
         .select({
           memberId: channelJobs.memberId,

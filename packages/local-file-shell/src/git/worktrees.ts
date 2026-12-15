@@ -228,15 +228,38 @@ export const addGitWorktree = async (payload: {
   }
 
   try {
+    // Project branches outlive the checkout and retain the team's committed work.
+    const project =
+      !ownerToken &&
+      !startPoint &&
+      /^lobe-channel\/proj[\da-f]{8}-cht_[\da-zA-Z]{12}-[\da-f]{8}$/.test(branch);
+    const restore =
+      project &&
+      (await execFileAsync('git', ['show-ref', '--verify', '--quiet', `refs/heads/${branch}`], {
+        cwd: dirPath,
+        timeout: 5000,
+      }).then(
+        () => true,
+        (error) => {
+          if (error.code === 1) return false;
+          throw error;
+        },
+      ));
+    const stale = restore && (await findListedWorktree(dirPath, worktreePath));
+    const repair = stale && stale.prunable && !stale.locked && stale.branch === branch;
     await execFileAsync(
       'git',
       [
         'worktree',
         'add',
-        '-b',
-        branch,
-        worktreePath,
-        ...(startPoint ? [await qualifyStartPoint(dirPath, startPoint)] : []),
+        ...(restore
+          ? [...(repair ? ['--force'] : []), worktreePath, branch]
+          : [
+              '-b',
+              branch,
+              worktreePath,
+              ...(startPoint ? [await qualifyStartPoint(dirPath, startPoint)] : []),
+            ]),
       ],
       { cwd: dirPath, timeout: 30_000 },
     );

@@ -53,6 +53,7 @@ export type HeteroOperationCapability =
    * who made the Agent without reaching anyone else.
    */
   | 'channel:owner'
+  | 'channel:delegated'
   | 'channel:read'
   | 'goal:manage'
   | 'hetero:finish'
@@ -275,6 +276,7 @@ export const validateHeteroOperationClaims = (
         'agent:notify',
         'caller:act',
         'channel:message',
+        'channel:delegated',
         'channel:read',
         'goal:manage',
         'model:invoke',

@@ -1,0 +1,182 @@
+import type { ChannelProjectTask } from '@lobechat/types';
+import { and, eq, sql } from 'drizzle-orm';
+
+import type {
+  ChannelItem,
+  ChannelMemberItem,
+  ChannelMessageItem,
+  ChannelThreadItem,
+} from '../../schemas';
+import { channelMembers, channelThreads } from '../../schemas';
+import type { Transaction } from '../../type';
+import { appendMessage, memberNotMuted } from './delivery';
+import { channelCollaborationPolicy } from './policy';
+import { projectKey } from './projectKey';
+import { audit } from './transaction';
+
+type Task = ChannelProjectTask;
+const save = async (tx: Transaction, thread: ChannelThreadItem, task: Task) => {
+  await tx
+    .update(channelThreads)
+    .set({
+      metadata: sql`coalesce(${channelThreads.metadata}, '{}'::jsonb) || ${JSON.stringify({ projectTask: task })}::jsonb`,
+    })
+    .where(eq(channelThreads.id, thread.id));
+  await audit(tx, thread.channelId, 'project_task', thread.id, {
+    stage: task.stage,
+    owner: task.owner,
+    hops: task.hops,
+    requestId: task.requestId,
+  });
+};
+const team = (tx: Transaction, channelId: string) =>
+  tx
+    .select({ id: channelMembers.id, name: channelMembers.name, agentId: channelMembers.agentId })
+    .from(channelMembers)
+    .where(
+      and(
+        eq(channelMembers.channelId, channelId),
+        eq(channelMembers.actorType, 'agent'),
+        eq(channelMembers.status, 'active'),
+        memberNotMuted(),
+      ),
+    );
+
+// Only explicit project assignments to a coordinator opt into the three-role protocol.
+export async function claimProjectTask(
+  tx: Transaction,
+  channel: ChannelItem,
+  thread: ChannelThreadItem,
+  member: ChannelMemberItem,
+  request: ChannelMessageItem,
+  requestId: string,
+) {
+  const prior = thread.metadata?.projectTask;
+  if (prior?.requestId === requestId && prior.owner === member.id) return prior.stage;
+  if (
+    !request.userId ||
+    !projectKey(request.content) ||
+    request.mentions.length !== 1 ||
+    request.mentions[0] !== member.id
+  )
+    return;
+  const policy = channelCollaborationPolicy(channel);
+  if (
+    policy.coordinatorAgentId
+      ? member.agentId !== policy.coordinatorAgentId
+      : member.name !== 'Codex指挥官'
+  )
+    return;
+  const roster = await team(tx, channel.id);
+  const unique = (name: string) => {
+    const matches = roster.filter((m) => m.name === name);
+    return matches.length === 1 ? matches[0] : undefined;
+  };
+  const engineer = unique('Codex工程师');
+  const auditor = unique('Codex审计官');
+  if (
+    !engineer ||
+    !auditor ||
+    new Set([member.agentId, engineer.agentId, auditor.agentId]).size !== 3
+  )
+    return;
+  if (prior && !['done', 'failed', 'limit', 'blocked'].includes(prior.stage)) return;
+  const task: Task = {
+    lead: member.id,
+    engineer: engineer.id,
+    auditor: auditor.id,
+    owner: member.id,
+    requestId,
+    stage: 'planning',
+    hops: 0,
+    limit: policy.maxMentionHops,
+    updatedAt: new Date().toISOString(),
+  };
+  await save(tx, thread, task);
+  return task.stage;
+}
+
+function next(task: Task, content: string): [Task['stage'], string?] {
+  const tag = /^【([^】]+)】(?=\s*\S)/u.exec(content.trim())?.[1];
+  if (task.stage === 'planning' && tag === '派单') return ['development', task.engineer];
+  if ((task.stage === 'development' || task.stage === 'rework') && tag === '开发完成')
+    return ['audit', task.auditor];
+  if (task.stage === 'audit' && tag === '审计通过') return ['acceptance', task.lead];
+  if (
+    (task.stage === 'audit' && tag === '审计退回') ||
+    (task.stage === 'acceptance' && tag === '验收退回')
+  )
+    return ['rework', task.engineer];
+  if (task.stage === 'acceptance' && tag === '验收通过') return ['done'];
+  return ['blocked'];
+}
+
+// Run under the channel lock, in the same transaction that writes the next job.
+export async function advanceProjectTask(
+  tx: Transaction,
+  thread: ChannelThreadItem,
+  reply: ChannelMessageItem,
+  requestId: string,
+  speaker: string,
+  hops: number,
+  limit: number,
+) {
+  const task = thread.metadata?.projectTask;
+  if (!task || task.requestId !== requestId || task.owner !== speaker) return;
+  let [stage, target] = next(task, reply.content);
+  if (reply.kind === 'ask' || reply.metadata?.ask) {
+    stage = 'blocked';
+    target = undefined;
+  }
+  if (target && hops > limit) {
+    stage = 'limit';
+    target = undefined;
+  }
+  if (target && !(await team(tx, thread.channelId)).some((m) => m.id === target)) {
+    stage = 'blocked';
+    target = undefined;
+  }
+  await save(tx, thread, {
+    ...task,
+    stage,
+    owner: target ?? speaker,
+    hops: target ? hops : task.hops,
+    limit,
+    requestId: reply.id,
+    updatedAt: new Date().toISOString(),
+  });
+  return { targets: target ? [target] : [], stage };
+}
+
+export async function failProjectTask(
+  tx: Transaction,
+  channel: ChannelItem,
+  job: { threadId: string | null; messageId: string; memberId: string },
+) {
+  if (!job.threadId || channel.isDeleted || channel.status !== 'active') return;
+  const [thread] = await tx
+    .select()
+    .from(channelThreads)
+    .where(and(eq(channelThreads.channelId, channel.id), eq(channelThreads.id, job.threadId)));
+  const task = thread?.metadata?.projectTask;
+  if (
+    !task ||
+    thread.isDeleted ||
+    thread.status !== 'active' ||
+    task.requestId !== job.messageId ||
+    task.owner !== job.memberId ||
+    task.stage === 'failed'
+  )
+    return;
+  await save(tx, thread, { ...task, stage: 'failed', updatedAt: new Date().toISOString() });
+  const actor = (await team(tx, channel.id)).find((m) => m.id === task.owner);
+  if (actor?.agentId)
+    await appendMessage(tx, {
+      channelId: channel.id,
+      agentId: actor.agentId,
+      requestKey: `project-failure:${job.messageId}:${task.owner}`,
+      threadId: null,
+      routingStatus: 'reply',
+      content: `<#${thread.id}> 任务异常中断，请查看线程并重新派单。`,
+    });
+}

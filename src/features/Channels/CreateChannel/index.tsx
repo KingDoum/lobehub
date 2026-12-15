@@ -20,10 +20,12 @@ import { Hash } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { getActiveWorkspaceId } from '@/business/client/hooks/useActiveWorkspaceId';
 import AsyncError from '@/components/AsyncError';
-import { type ChannelPersonOption, channelService } from '@/services/channel';
+import type { ChannelPersonOption } from '@/services/channel';
 import { channelActions } from '@/store/channel';
 
+import { declineChannelProposal, runChannelProposalAction } from '../channelProposalActions';
 import type { ChannelAgentDraft } from './agentEnvironment';
 import { canSubmitChannelMembers, toChannelAgentSelection } from './agentEnvironment';
 import { defaultChannelTitle } from './channelTitle';
@@ -53,12 +55,19 @@ interface CreateChannelProps {
   /** A new Channel created from a project's sidebar is grouped under that project. */
   projectId?: string;
   proposal?: PendingChannelProposal;
+  /** Captured when the request opened so cache cleanup cannot follow a later workspace. */
+  proposalWorkspaceId?: string | null;
 }
 
-const openMemberDialog = (props: CreateChannelProps) =>
+const openProposalIds = new Set<string>();
+
+const openMemberDialog = (props: CreateChannelProps, onClosed?: () => void) =>
   createModal({
     content: <CreateChannel {...props} />,
     footer: null,
+    onOpenChange: (open) => {
+      if (!open) onClosed?.();
+    },
     title: t(props.proposal ? 'proposal.title' : props.existing ? 'invite.title' : 'create', {
       ns: 'channel',
     }),
@@ -68,7 +77,25 @@ const openMemberDialog = (props: CreateChannelProps) =>
 export const openChannelProposal = (
   proposal: PendingChannelProposal,
   done: (id?: string) => void,
-) => openMemberDialog({ proposal, onCreated: done, onRejected: () => done() });
+) => {
+  if (openProposalIds.has(proposal.id)) return;
+
+  openProposalIds.add(proposal.id);
+  try {
+    openMemberDialog(
+      {
+        onCreated: done,
+        onRejected: () => done(),
+        proposal,
+        proposalWorkspaceId: getActiveWorkspaceId(),
+      },
+      () => openProposalIds.delete(proposal.id),
+    );
+  } catch (error) {
+    openProposalIds.delete(proposal.id);
+    throw error;
+  }
+};
 
 export const openCreateChannel = (onCreated?: (id: string) => void, projectId?: string) =>
   openMemberDialog({ onCreated, projectId });
@@ -88,6 +115,7 @@ export function CreateChannel({
   onCreated,
   projectId,
   proposal,
+  proposalWorkspaceId = null,
   onRejected,
 }: CreateChannelProps) {
   const { t } = useTranslation('channel');
@@ -152,7 +180,7 @@ export function CreateChannel({
     if (!proposal || busy) return;
     setBusy(true);
     try {
-      await channelService.rejectProposal(proposal.id);
+      await declineChannelProposal(proposal.id, proposalWorkspaceId);
       close();
       onRejected?.();
     } catch (cause) {
@@ -183,7 +211,7 @@ export function CreateChannel({
         });
         close();
       } else {
-        const id = await channelActions.create({
+        const input = {
           ...(proposal && { proposalId: proposal.id }),
           ...(opening.trim() && { opening: opening.trim() }),
           ...(collaboration && coordinatorAgentId && { coordinatorAgentId }),
@@ -194,7 +222,16 @@ export function CreateChannel({
           projectId,
           title: title.trim() || autoTitle,
           userIds: people.map((person) => person.userId),
-        });
+        };
+        const create = () => channelActions.create(input);
+        const id = proposal
+          ? await runChannelProposalAction({
+              action: 'approve',
+              execute: create,
+              proposalId: proposal.id,
+              workspaceId: proposalWorkspaceId,
+            })
+          : await create();
         close();
         onCreated?.(id);
       }

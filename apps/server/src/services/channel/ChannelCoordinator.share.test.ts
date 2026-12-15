@@ -56,7 +56,8 @@ const {
   resolveChannelAttachments: vi.fn(),
   serviceOptions: [] as Array<{ options: unknown; userId: string }>,
 }));
-vi.mock('@/database/repositories/channel', () => ({
+vi.mock('@/database/repositories/channel', async () => ({
+  ...(await import('@/database/repositories/channel/policy')),
   ChannelExecutionRepository: class {
     constructor() {
       return executions;

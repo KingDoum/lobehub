@@ -60,6 +60,7 @@ export const buildManifest = (params: {
   return {
     // Jobs inherit the request's branch, so the last request always sorts last.
     cutoffSequence: last.sequence,
+    ...(thread?.metadata?.projectKey ? { projectThread: true } : {}),
     ...(primaryReplyMessageId && { primaryReplyMessageId }),
     requestMessageId: last.id,
     ...(merged.length > 0 && {
@@ -85,7 +86,12 @@ const manifestScope = (channelId: string, manifest: ChannelInputManifest) => {
   const mainPrefix =
     threadRootSequence === null
       ? undefined
-      : and(isNull(channelMessages.threadId), lte(channelMessages.sequence, threadRootSequence));
+      : and(
+          isNull(channelMessages.threadId),
+          manifest.projectThread
+            ? eq(channelMessages.sequence, threadRootSequence)
+            : lte(channelMessages.sequence, threadRootSequence),
+        );
 
   return and(
     eq(channelMessages.channelId, channelId),

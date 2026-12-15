@@ -1,4 +1,4 @@
-import type { AgentOperationStatus } from '@lobechat/types';
+import type { AgentOperationStatus, ChannelJobStatus } from '@lobechat/types';
 import { and, eq, inArray } from 'drizzle-orm';
 
 import type { ChannelJobItem } from '../../schemas';
@@ -81,4 +81,37 @@ export const isolateWriter = async (tx: Transaction, job: ChannelJobItem, reason
   await audit(tx, job.channelId, 'execution_isolated', job.id, { reason, status: job.status });
 
   return true;
+};
+
+/**
+ * How a job ends once its writer is physically released.
+ *
+ * - Published: completed.
+ * - Failed (including an unknown execution or isolation): stays failed; nothing publishes. An
+ *   unknown execution is never redelivered.
+ * - Revoked (stopped or isolated): an open job is cancelled.
+ * - Accepted draft not yet published: still running, so a retried publish can finish it.
+ * - Stayed silent (a `followup` wake answered with `NO_REPLY`): stays silent, like a reply.
+ * - Anything else ended without a reply: failed.
+ */
+export const releaseOutcome = (
+  job: ChannelJobItem,
+): {
+  error?: string;
+  job?: Extract<ChannelJobStatus, 'cancelled' | 'failed'>;
+  operation: AgentOperationStatus;
+  revoke: boolean;
+} => {
+  if (job.publishedMessageId || job.status === 'silent')
+    return { operation: 'done', revoke: false };
+  if (job.status === 'failed') return { job: 'failed', operation: 'error', revoke: true };
+  if (job.publicationRevoked) return { job: 'cancelled', operation: 'interrupted', revoke: true };
+  if (job.acceptedAt && job.draft !== null) return { operation: 'done', revoke: false };
+
+  return {
+    error: 'The run ended without a reply',
+    job: 'failed',
+    operation: 'error',
+    revoke: true,
+  };
 };

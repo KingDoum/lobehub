@@ -9,6 +9,9 @@ import {
   useHomeUsageWidgetActive,
 } from '@/business/client/features/HomeUsageWidget';
 import AsyncError from '@/components/AsyncError';
+import { ChannelProposalCard } from '@/features/Channels/ChannelProposalCard';
+import { useChannelProposals } from '@/features/Channels/useChannelProposals';
+import { useChannelsEnabled } from '@/features/Channels/useChannelsEnabled';
 import { BriefCardSkeleton } from '@/features/DailyBrief/BriefCardSkeleton';
 import GroupBlock from '@/features/Home/components/GroupBlock';
 import { homeType } from '@/features/Home/components/homeType';
@@ -213,6 +216,10 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   const updateSystemStatus = useGlobalStore((s) => s.updateSystemStatus);
 
   const topics = useHomeInboxTopics(isLogin);
+  const channelsEnabled = useChannelsEnabled();
+  const channelProposals = useChannelProposals({
+    enabled: isLogin === true && channelsEnabled && !hideNeedsYou && !isRail,
+  });
   const recommendationsVisible = useRecommendationsVisible();
   const hiddenWidgets = useGlobalStore(systemStatusSelectors.hiddenHomeWidgets);
 
@@ -247,6 +254,8 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
 
   const blockState = resolveInboxBlockState({
     hasError: Boolean(briefsSWR.error),
+    hasProposalContent:
+      channelsEnabled && Boolean(channelProposals.proposals.length || channelProposals.error),
     hiddenWidgets,
     hideNeedsYou,
     isBriefsInit,
@@ -254,6 +263,15 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
     isMain,
   });
 
+  const channelProposalError = channelsEnabled ? channelProposals.error : undefined;
+  const needsYouCount = needsYou.length + channelProposals.proposals.length;
+  const proposalCards = channelProposals.proposals.map((proposal) => (
+    <ChannelProposalCard
+      key={proposal.id}
+      proposal={proposal}
+      workspaceId={channelProposals.workspaceId}
+    />
+  ));
   // The brief feed is the primary content; a first-load failure blocks the whole
   // surface. No fabricated section heading — we don't know what's under it yet.
   if (blockState === 'error') {
@@ -281,6 +299,32 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   }
 
   const sections: InboxSection[] = [];
+  const needsYouNode = (
+    <Flexbox gap={contentGap}>
+      {channelProposalError && (
+        <AsyncError
+          error={channelProposalError}
+          variant={'inline'}
+          onRetry={() => void channelProposals.mutate()}
+        />
+      )}
+      {proposalCards}
+      {!isBriefsInit && briefsSWR.error && !briefsSWR.isLoading && (
+        <AsyncError
+          error={briefsSWR.error}
+          variant="inline"
+          onRetry={() => void briefsSWR.mutate()}
+        />
+      )}
+      {!isBriefsInit && !briefsSWR.error && <BriefCardSkeleton />}
+
+      {needsYou.map((brief) => (
+        <InboxBriefCard brief={brief} key={brief.id} />
+      ))}
+    </Flexbox>
+  );
+  const needsYouRefreshing = briefsRefreshing || channelProposals.isValidating;
+  const hasNeedsYou = needsYouCount > 0 || Boolean(channelProposalError);
 
   // A goal feed failure must not be silent: without this the card just vanishes,
   // which is indistinguishable from having no open goals — the one reading a
@@ -311,30 +355,23 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
         updateSystemStatus({ homeGoalsCollapsed: next }, 'toggleHomeGoals'),
     });
 
-  if (!isMain && !hideNeedsYou && needsYou.length > 0)
-    sections.push(
-      // The rail paginates instead of stacking and owns its header. Keep the
-      // page-level scope control in that header alongside the pager.
-      isRail
-        ? {
-            key: 'needsYou',
-            node: <NeedsYouRailCard briefs={needsYou} />,
-            selfShelled: true,
-          }
-        : {
-            count: needsYou.length,
-            key: 'needsYou',
-            label: t('inbox.needsYou.title'),
-            loading: briefsRefreshing,
-            node: (
-              <Flexbox gap={contentGap}>
-                {needsYou.map((brief) => (
-                  <InboxBriefCard brief={brief} key={brief.id} />
-                ))}
-              </Flexbox>
-            ),
-          },
-    );
+  if (!isMain && !hideNeedsYou) {
+    if (isRail && needsYou.length > 0) {
+      sections.push({
+        key: 'needsYou',
+        node: <NeedsYouRailCard briefs={needsYou} />,
+        selfShelled: true,
+      });
+    } else if (!isRail && hasNeedsYou) {
+      sections.push({
+        count: needsYouCount || undefined,
+        key: 'needsYou',
+        label: t('inbox.needsYou.title'),
+        loading: needsYouRefreshing,
+        node: needsYouNode,
+      });
+    }
+  }
 
   // A topic-feed failure must not be silent: without this the unread / running
   // sections would just vanish and the inbox would look empty-but-fine.
@@ -360,34 +397,17 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
       ),
     });
 
-  if (isMain) {
-    if (briefsSWR.error && !isBriefsInit && !briefsSWR.isLoading) {
-      sections.push({
-        key: 'needsYou-error',
-        label: t('inbox.needsYou.title'),
-        node: (
-          <AsyncError
-            error={briefsSWR.error}
-            variant={'inline'}
-            onRetry={() => void briefsSWR.mutate()}
-          />
-        ),
-      });
-    } else if (!isBriefsInit) {
+  if (isMain && !hideNeedsYou) {
+    const waitingForProposals = channelsEnabled && !channelProposals.data && !channelProposalError;
+    if (!hasNeedsYou && (!isBriefsInit || waitingForProposals) && !briefsSWR.error) {
       sections.push({ key: 'needsYou-loading', node: <BriefCardSkeleton /> });
-    } else if (!hideNeedsYou && needsYou.length > 0) {
+    } else if (hasNeedsYou || (!isBriefsInit && briefsSWR.error)) {
       sections.push({
-        count: needsYou.length,
+        count: needsYouCount || undefined,
         key: 'needsYou',
         label: t('inbox.needsYou.title'),
-        loading: briefsRefreshing,
-        node: (
-          <Flexbox gap={contentGap}>
-            {needsYou.map((brief) => (
-              <InboxBriefCard brief={brief} key={brief.id} />
-            ))}
-          </Flexbox>
-        ),
+        loading: needsYouRefreshing,
+        node: needsYouNode,
       });
     }
   }

@@ -1,5 +1,5 @@
 import type { NotificationMetadata } from '@lobechat/types';
-import { NotificationSettingsSchema } from '@lobechat/types';
+import { channelProposalSchema, NotificationSettingsSchema } from '@lobechat/types';
 import { z } from 'zod';
 
 import type { NotificationItem } from '@/database/schemas';
@@ -73,6 +73,7 @@ const NotificationMetadataSchema = z
       })
       .strict()
       .optional(),
+    channelProposal: channelProposalSchema.optional(),
     /** The resource-transfer request this notification is about. */
     transfer: z.object({ requestId: z.string() }).strict().optional(),
   } satisfies Record<keyof NotificationMetadata, z.ZodType>)
