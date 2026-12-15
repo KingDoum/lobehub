@@ -14,6 +14,7 @@ export const AgentManagementApiName = {
   // ==================== Execution ====================
   /** Call an agent to handle a task */
   callAgent: 'callAgent',
+  proposeChannel: 'proposeChannel',
 
   // ==================== Agent CRUD ====================
   /** Create a new agent */

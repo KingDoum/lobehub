@@ -5,6 +5,43 @@ import { AgentManagementApiName, AgentManagementIdentifier } from './types';
 
 export const AgentManagementManifest: BuiltinToolManifest = {
   api: [
+    {
+      name: AgentManagementApiName.proposeChannel,
+      description:
+        'Submit one channel proposal for mobile approval when the user asks to organize a channel. Use existing Agent IDs from searchAgent (source user). No channel, invitation or task starts until user approval. Report pending status.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Channel name, up to 100 characters.' },
+          agents: {
+            type: 'array',
+            description:
+              '1–20 distinct existing Agents. Include yourself if you should participate.',
+            items: {
+              type: 'object',
+              properties: {
+                agentId: { type: 'string' },
+                codexModel: {
+                  type: 'string',
+                  description: 'Optional model ID for a device Codex Agent only. Omit to inherit.',
+                },
+              },
+              required: ['agentId'],
+            },
+          },
+          coordinatorAgentId: {
+            type: 'string',
+            description: 'Optional lead from the proposed Agents.',
+          },
+          opening: {
+            type: 'string',
+            description:
+              'Optional silent opening with goals, assignments and review criteria. Up to 4000 characters.',
+          },
+        },
+        required: ['title', 'agents'],
+      },
+    },
     // ==================== Agent CRUD ====================
     {
       description:
