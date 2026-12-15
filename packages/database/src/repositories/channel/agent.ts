@@ -106,6 +106,7 @@ export const sharedAgentView = async (
 /** Explicitly select environment fields so legacy or untyped copies cannot override an Agent. */
 export const memberEnvironment = (config?: ChannelMemberConfig | null): ChannelMemberConfig =>
   cleanObject({
+    codexModel: config?.codexModel,
     deviceId: config?.deviceId,
     deviceOwnerId: config?.deviceOwnerId,
     workingDirectory: config?.workingDirectory,
@@ -302,6 +303,8 @@ export const addAgentMember = async (
       openedByOwnerId: options.openedByOwnerId,
     }),
   });
+  if (input.config?.codexModel && agent.ownerId !== userId)
+    throw new ChannelError('FORBIDDEN', 'Only the Agent owner can select its Codex model');
   if (!managesChannel(inviter) && agent.ownerId !== userId)
     throw new ChannelError('FORBIDDEN', 'A member adds only their own Agents to a Channel');
   if (agent.visibility === 'private' && !acceptsPrivateAgent(channel, input.agentId))
@@ -408,6 +411,7 @@ export const resolveExecutionConfig = async (
   access: ChannelAgentAccess,
 ): Promise<ChannelExecutionConfig | null> => {
   if (!member.agentId) return null;
+  if (access.kind === 'share' && member.config?.codexModel) return null;
   if (access.kind === 'share')
     return sharedExecutionConfig(tx, member.agentId, access.share, serverDefault);
   if (access.kind !== 'own') return null;
@@ -422,8 +426,18 @@ export const resolveExecutionConfig = async (
   const config = await mergeDefaults(tx, agent, userId, channel.workspaceId, serverDefault);
   const runtime = agentRuntime(config);
   if (!isChannelRuntime(runtime)) return null;
+  if (
+    member.config?.codexModel &&
+    (runtime !== 'codex' || config.agencyConfig?.heterogeneousProvider?.authMode === 'api')
+  )
+    return null;
   return {
     ...config,
+    // Legacy Agents store only the wrapper model. Supply the runtime on this snapshot only.
+    ...(member.config?.codexModel &&
+      !config.agencyConfig?.heterogeneousProvider && {
+        agencyConfig: { ...config.agencyConfig, heterogeneousProvider: { type: 'codex' as const } },
+      }),
     ...memberEnvironment(member.config),
     provider: config.provider || DEFAULT_PROVIDER,
     runtime,

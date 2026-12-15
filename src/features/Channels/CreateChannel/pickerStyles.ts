@@ -7,6 +7,7 @@ export const pickerStyles = stylex.create({
   picker: {
     display: 'flex',
     gap: 8,
+    flexDirection: { 'default': 'row', '@media (max-width: 600px)': 'column' },
     height: 500,
     maxHeight: '55vh',
     minHeight: 240,
@@ -18,7 +19,7 @@ export const pickerStyles = stylex.create({
   },
   pane: { flex: '1', minWidth: 0, minHeight: 0, overflowY: 'auto' },
   selected: {
-    borderInlineStartWidth: 1,
+    borderInlineStartWidth: { 'default': 1, '@media (max-width: 600px)': 0 },
     borderInlineStartStyle: 'solid',
     borderInlineStartColor: cssVar.colorBorderSecondary,
     paddingInlineStart: densityTokens['--lobe-density-content-gap'],

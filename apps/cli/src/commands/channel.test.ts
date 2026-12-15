@@ -16,6 +16,7 @@ const historyMessage = {
 
 const {
   archiveThread,
+  propose,
   postMessage,
   startThread,
   detail,
@@ -31,6 +32,7 @@ const {
   output,
 } = vi.hoisted(() => ({
   archiveThread: vi.fn(),
+  propose: vi.fn(),
   postMessage: vi.fn(),
   startThread: vi.fn(),
   detail: vi.fn(),
@@ -50,6 +52,7 @@ vi.mock('../api/client', () => ({
   getTrpcClient: async () => ({
     channel: {
       archiveThread: { mutate: archiveThread },
+      propose: { mutate: propose },
       postMessage: { mutate: postMessage },
       startThread: { mutate: startThread },
       detail: { query: detail },
@@ -76,6 +79,35 @@ describe('Channel CLI', () => {
     registerChannelCommand(program);
     return program.parseAsync(args, { from: 'user' });
   };
+  it('submits only a draft for an active run', async () => {
+    const agents = [
+      { agentId: 'lead', codexModel: 'gpt-6.3-astra' },
+      { agentId: 'dev', codexModel: 'deepseek-flash' },
+    ];
+    const args = [
+      'channel',
+      'propose',
+      '--title',
+      'Dev',
+      '--agents',
+      JSON.stringify(agents),
+      '--coordinator',
+      'lead',
+      '--opening',
+      'Review',
+    ];
+    propose.mockResolvedValue({ id: 'draft' });
+    await run(args);
+    expect(propose).toHaveBeenCalledWith({
+      title: 'Dev',
+      agents,
+      coordinatorAgentId: 'lead',
+      opening: 'Review',
+    });
+    hasOperationToken.mockReturnValue(false);
+    await expect(run(args)).rejects.toThrow('active Agent run');
+    expect(propose).toHaveBeenCalledTimes(1);
+  });
   it('reacts as the running Agent, and takes a reaction back with --remove', async () => {
     react.mockResolvedValue({ added: true, emoji: '👀', messageId: 'message-example' });
     await run(['channel', 'react', 'message-example', '👀', '--json']);

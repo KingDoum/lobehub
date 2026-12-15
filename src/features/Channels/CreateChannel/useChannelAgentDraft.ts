@@ -57,7 +57,9 @@ export const useChannelAgentDraft = (
     setDrafts((current) => current.map((item) => (item === draft ? resolved : item)));
   }, [draft, resolved, setDrafts]);
 
-  const change = (patch: Partial<Pick<ChannelAgentDraft, 'deviceId' | 'workingDirectory'>>) => {
+  const change = (
+    patch: Partial<Pick<ChannelAgentDraft, 'codexModel' | 'deviceId' | 'workingDirectory'>>,
+  ) => {
     setDrafts((current) =>
       current.map((item) => {
         if (item.agentId !== agentId) return item;
@@ -78,6 +80,7 @@ export const useChannelAgentDraft = (
   };
 
   return {
+    agencyConfig,
     change,
     changeDevice,
     draft: resolved,

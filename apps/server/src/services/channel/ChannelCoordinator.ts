@@ -22,7 +22,10 @@ import { AgentShareModel } from '@/database/models/agentShare';
 import { MessageModel } from '@/database/models/message';
 import { TopicModel } from '@/database/models/topic';
 import type { ChannelClaim, ChannelCoAddressedAgent } from '@/database/repositories/channel';
-import { ChannelExecutionRepository, channelCollaborationPolicy } from '@/database/repositories/channel';
+import {
+  channelCollaborationPolicy,
+  ChannelExecutionRepository,
+} from '@/database/repositories/channel';
 import { agentOperations, channelJobs, channelMembers, channels } from '@/database/schemas';
 import { getServerDefaultAgentConfig } from '@/server/globalConfig';
 import { extractTextFromMessage } from '@/server/services/agentRuntime/CompletionLifecycle/messageContent';
@@ -40,8 +43,8 @@ import { announceAgentAccessRequests } from './agentAccess/card';
 import { evaluateShareAccess } from './agentAccess/resolve';
 import { reportAgentExchange } from './agentExchange';
 import { resolveChannelAttachments } from './attachments';
-import { ChannelRoutingService } from './ChannelRoutingService';
 import { ChannelRoundtableService } from './ChannelRoundtableService';
+import { ChannelRoutingService } from './ChannelRoutingService';
 import { announceDeviceGrants } from './deviceGrantCard';
 import { notifyChannelMentions } from './mention';
 import { notifyChannel } from './notify';
@@ -402,7 +405,8 @@ export class ChannelCoordinator {
               notifyChannel(this.db, channelId),
               claim
                 ? this.dispatch(claim, channel.workspaceId, channel.projectId, {
-                    canInvite: !!coordinator && coordinator.agentId === claim.job.manifest?.self.agentId,
+                    canInvite:
+                      !!coordinator && coordinator.agentId === claim.job.manifest?.self.agentId,
                     collaboration: {
                       enabled: policy.discussionEnabled,
                       maxMentionHops: policy.maxMentionHops,
@@ -609,6 +613,10 @@ export class ChannelCoordinator {
         ],
         agentId: member.agentId,
         agentConfigSnapshot: config,
+        // Preserve the Codex wrapper and override the CLI model even on a reused topic.
+        ...(config.codexModel &&
+          config.runtime === 'codex' &&
+          !share && { model: config.codexModel, provider: 'codex' }),
         // No device picked in the Channel: the requester's own device for this Agent applies.
         snapshotFollowsCallerDevice: !config.deviceId,
         appContext: { ...(projectId ? { projectId } : {}), topicId: topic.id },

@@ -1,3 +1,4 @@
+import type { ChannelProposal } from './channelProposal';
 /** APNs gateway selected by the signing profile that produced a native token. */
 export type ApnsEnvironment = 'production' | 'sandbox';
 
@@ -34,6 +35,7 @@ export interface NotificationAgent {
 export interface NotificationMetadata {
   actor?: NotificationActor;
   agent?: NotificationAgent;
+  channelProposal?: ChannelProposal;
   /**
    * Link to the resource-transfer request this notification is about. Inbox
    * surfaces use it to pair the immutable row with the live request: while

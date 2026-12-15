@@ -1,11 +1,12 @@
-import { agentDisplayName } from '@lobechat/types';
-import { ActionIcon, Flexbox, Text } from '@lobehub/ui';
+import { agentDisplayName, validChannelModel } from '@lobechat/types';
+import { ActionIcon, AutoComplete, Flexbox, Text } from '@lobehub/ui';
 import * as stylex from '@stylexjs/stylex';
 import { X } from 'lucide-react';
 import type { Dispatch, SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import AgentAvatar from '@/components/AgentAvatar';
+import { useModelCatalog } from '@/features/ChatInput/ControlBar/HeteroModel/useModelCatalog';
 import type { DeviceListResult } from '@/store/device/useDeviceList';
 
 import type { ChannelAgentDraft } from './agentEnvironment';
@@ -38,7 +39,19 @@ export const SelectedAgent = ({
 }) => {
   const { t } = useTranslation(['channel', 'chat']);
   const controls = useChannelAgentDraft(input, devices, setDrafts, INHERITED);
-  const { draft } = controls;
+  const { draft, agencyConfig } = controls;
+  const provider = agencyConfig?.heterogeneousProvider;
+  const codex = (provider?.type ?? agent?.runtime) === 'codex' && provider?.authMode !== 'api';
+  const deviceId = agencyConfig?.boundDeviceId;
+  const catalog = useModelCatalog({
+    type: 'codex',
+    provider,
+    deviceId,
+    open: codex,
+    targetReady: codex && !!deviceId && draft.initialized,
+    isDeviceListLoading: false,
+    isPreferenceLoading: false,
+  });
   const name = agentDisplayName(agent, t('unnamedAgent'));
 
   return (
@@ -65,6 +78,21 @@ export const SelectedAgent = ({
           }
         />
       </Flexbox>
+      {(codex || draft.codexModel) && (
+        <Flexbox gap={4} paddingInline={8}>
+          <Text fontSize={12}>{t('proposal.model')}</Text>
+          <AutoComplete
+            allowClear
+            options={catalog.data?.models.map((m) => m.id)}
+            placeholder={t('proposal.defaultModel')}
+            value={draft.codexModel ?? ''}
+            onChange={(v) => controls.change({ codexModel: v.trim() || undefined })}
+          />
+          {draft.codexModel && !validChannelModel(draft.codexModel) && (
+            <Text type="danger">{t('proposal.invalid')}</Text>
+          )}
+        </Flexbox>
+      )}
       {draft.issue && (
         <Flexbox gap={8} {...stylex.props(styles.extra)}>
           <EnvironmentIssue inherited controls={controls} />

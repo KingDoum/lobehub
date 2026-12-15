@@ -136,7 +136,6 @@ export const MemberSelection = ({
         <Flexbox gap={8} {...stylex.props(styles.pane)}>
           <SearchBar
             allowClear
-            autoFocus
             placeholder={t(people ? 'invite.search' : 'searchAgents')}
             value={search}
             variant="filled"

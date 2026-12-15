@@ -63,6 +63,7 @@ import { parseShareHandle } from './shareHandle';
 /** Environment selection is a request, never trusted device ownership or canonical-path data. */
 export interface ChannelAgentSelection {
   agentId: string;
+  codexModel?: string;
   description?: string;
   deviceId?: string;
   name?: string;
@@ -109,6 +110,15 @@ export class ChannelService {
     if (!isChannelRuntime(runtime))
       throw new ChannelError('BAD_REQUEST', 'Unsupported Channel runtime');
     const config: NonNullable<ChannelAddAgentInput['config']> = {};
+    if (input.codexModel) {
+      if (
+        runtime !== 'codex' ||
+        agent.agencyConfig?.heterogeneousProvider?.authMode === 'api' ||
+        isHeterogeneousAgentModelId(input.codexModel)
+      )
+        throw new ChannelError('BAD_REQUEST', 'Choose a device Codex model');
+      config.codexModel = input.codexModel;
+    }
     if (input.deviceId && isRemoteChannelRuntime(runtime))
       throw new ChannelError('BAD_REQUEST', 'A remote Agent runs on its own host, not a device');
     if (input.deviceId) {
@@ -219,6 +229,10 @@ export class ChannelService {
 
   /** A group starts with Agents, people, both, or only its creator. */
   create = async (input: {
+    coordinatorAgentId?: string;
+    maxMentionHops?: number;
+    opening?: string;
+    proposalId?: string;
     agents: ChannelAgentSelection[];
     /** Seats Agents from outside the project in the project first. */
     joinProject?: boolean;
@@ -226,6 +240,13 @@ export class ChannelService {
     title: string;
     userIds?: string[];
   }) => {
+    if (input.projectId && (input.coordinatorAgentId || input.maxMentionHops || input.proposalId))
+      throw new ChannelError('BAD_REQUEST', 'Use a regular group for collaboration settings');
+    if (
+      input.coordinatorAgentId &&
+      !input.agents.some((a) => a.agentId === input.coordinatorAgentId)
+    )
+      throw new ChannelError('BAD_REQUEST', 'The coordinator must be a selected Agent');
     // The creator joins as owner anyway; naming them is not an invitation to notify about.
     const userIds = (input.userIds ?? []).filter((id) => id !== this.userId);
     // The project must be readable in this scope, the same visibility as the project list.
@@ -243,6 +264,16 @@ export class ChannelService {
       );
     const access = await this.repository.create({
       agents,
+      ...(input.coordinatorAgentId || input.maxMentionHops
+        ? {
+            metadata: {
+              ...(input.coordinatorAgentId && { inviterAgentId: input.coordinatorAgentId }),
+              ...(input.maxMentionHops && { maxMentionHops: input.maxMentionHops }),
+            },
+          }
+        : {}),
+      ...(input.opening && { opening: input.opening }),
+      ...(input.proposalId && { proposalId: input.proposalId }),
       projectId: input.projectId,
       title: input.title,
       userIds,

@@ -45,6 +45,7 @@ import { withDisplayTitles } from './displayTitle';
 import { editMessage } from './edit';
 import { ChannelError } from './error';
 import { syncMemberGrant } from './grants';
+import { type CreateChannelInput, initializeChannel } from './initializeChannel';
 import { channelLastMessages } from './lastMessage';
 import { leaveChannel, removeChannelMember, setChannelMemberRole } from './membership';
 import { setMemberMuted } from './mute';
@@ -59,6 +60,7 @@ import {
   listUnjoinedOpenChannels,
   readOpenChannel,
 } from './projectAccess';
+import { closeProposal } from './proposal';
 import { joinPublicChannel, listJoinableChannels } from './publicAccess';
 import { type ChannelRetryMode, retryJob } from './retry';
 import { retryRouting } from './routing';
@@ -107,18 +109,14 @@ export type {
   ChannelOpeningCandidate,
   ChannelOpeningDecision,
 } from './opening';
-export type { ChannelAgentPostInput } from './post';
-export type {
-  ChannelCollaborationPolicy,
-  ChannelPolicyEnv,
-  ChannelPolicySource,
-} from './policy';
+export type { ChannelCollaborationPolicy, ChannelPolicyEnv, ChannelPolicySource } from './policy';
 export {
   channelCollaborationPolicy,
   channelPolicyEnv,
   excludedFromCollaboration,
   mentionHopLimit,
 } from './policy';
+export type { ChannelAgentPostInput } from './post';
 export type { ChannelReplyErrorDraft, ChannelReplyErrorFacts } from './replyError';
 export type { ChannelRetryMode } from './retry';
 export type { AppliedChannelRouting, ChannelRoutingDecision } from './routing';
@@ -140,13 +138,7 @@ const hasRole = (role: ChannelMemberRole | null, minRole: ChannelMemberRole) =>
 /** Workspace roles that manage every group Channel they belong to in that workspace. */
 const WORKSPACE_MANAGER_ROLES = ['owner', 'admin'];
 
-/**
- * Membership-scoped access to channels.
- *
- * A caller reaches a channel only through its own active human member row, in the current
- * scope (personal, or the given workspace). Every write runs inside `write`, which holds the
- * `channels` row lock so mutations of one channel serialize in a transaction.
- */
+/** Human membership is scoped to this workspace. `write` locks the channel row. */
 export class ChannelRepository {
   private readonly workspaceId: string | null;
   /** The caller's own sidebar sections in this scope. */
@@ -164,25 +156,11 @@ export class ChannelRepository {
   }
 
   /** Opens the unique direct conversation, or creates a group with its initial members. */
-  create = async (params: {
-    agentId?: string;
-    /** The direct conversation's Agent environment; the caller resolved and checked it. */
-    agentConfig?: ChannelMemberConfig;
-    agents?: ChannelAddAgentInput[];
-    metadata?: ChannelItem['metadata'];
-    /** Callers check that the project is readable in this scope. */
-    projectId?: string;
-    title: string;
-    /** People a group starts with, checked the same way as adding them later. */
-    userIds?: string[];
-    /** The direct conversation binds another person's Agent through its live link share. */
-    sharedAgent?: boolean;
-    /** Its Agent's owner opens it for this person by posting to them; see `requireChannelAgent`. */
-    openedByOwnerId?: string;
-    visibility?: ChannelVisibility;
-  }) =>
+  create = async (params: CreateChannelInput) =>
     this.db.transaction(async (tx) => {
       const { agentId } = params;
+      if (params.proposalId)
+        await closeProposal(tx, this.userId, this.workspaceId, params.proposalId);
       if (
         agentId !== undefined &&
         (!agentId.trim() ||
@@ -223,14 +201,7 @@ export class ChannelRepository {
       }
       const member = await this.addOwner(tx, channel.id);
 
-      if (agentId)
-        await addAgentMember(tx, channel, member, { agentId, config: params.agentConfig }, params);
-      for (const agent of params.agents ?? []) await addAgentMember(tx, channel, member, agent);
-      const access = { channel, member } satisfies ChannelAccess;
-      for (const userId of new Set(params.userIds))
-        await addChannelUser(tx, this.contacts, access, userId);
-
-      return access;
+      return initializeChannel(tx, { channel, member }, params, this.contacts);
     });
 
   /**
@@ -311,7 +282,7 @@ export class ChannelRepository {
         // The environment is replaced; the member's reply strategy is not part of it.
         .set({
           config: withMemberWake(
-            memberEnvironment(config),
+            memberEnvironment({ ...config, codexModel: current.config?.codexModel }),
             current.config?.wake,
             current.config?.muted,
           ),

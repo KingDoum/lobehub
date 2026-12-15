@@ -25,7 +25,7 @@ describe('channel collaboration policy', () => {
       mainFirst: false,
       maxDiscussionMinutes: DEFAULT_DISCUSSION_MINUTES,
       maxDiscussionTasks: DEFAULT_DISCUSSION_TASKS,
-      maxMentionHops: DEFAULT_MENTION_HOPS,
+      maxMentionHops: 10,
       sources: { maxMentionHops: 'default', mainFirst: 'default' },
       stopRepeatedQuestions: false,
     });
@@ -156,9 +156,9 @@ describe('channel collaboration policy', () => {
     );
   });
 
-  it('only applies a hop budget outside discussion tracking as the upstream default', () => {
-    const channel = group({ maxMentionHops: 10 });
-    expect(mentionHopLimit(channel, { tracking: true }, {})).toBe(10);
+  it('uses the code default outside discussion tracking', () => {
+    const channel = group({ maxMentionHops: 5 });
+    expect(mentionHopLimit(channel, { tracking: true }, {})).toBe(5);
     expect(mentionHopLimit(channel, { tracking: false }, {})).toBe(DEFAULT_MENTION_HOPS);
   });
 

@@ -44,6 +44,28 @@ export const registerChannelCommand = (program: Command) => {
       'Read the current Agent run’s Channel conversation and ask Agents in other Channels; with your own login, read and archive Threads of your Channels',
     );
   channel
+    .command('propose')
+    .description(
+      'Submit a channel draft for the requester to review on mobile. No channel is created until approval.',
+    )
+    .requiredOption('--title <title>', 'Channel name')
+    .requiredOption('--agents <json>', 'JSON array of {agentId, codexModel?} objects')
+    .option('--coordinator <agentId>', 'Coordinator among the proposed Agents')
+    .option('--opening <text>', 'Silent opening message')
+    .action(async ({ title, agents, coordinator, opening }) => {
+      if (!hasOperationToken()) throw new Error('Channel proposals require an active Agent run');
+      outputJson(
+        await (
+          await getChannelApi()
+        ).propose.mutate({
+          agents: JSON.parse(agents),
+          coordinatorAgentId: coordinator,
+          opening,
+          title,
+        }),
+      );
+    });
+  channel
     .command('history')
     .description('Read recent public messages; page backwards with the returned cursor')
     .option('--before <sequence>', 'Exclusive nextBeforeSequence cursor', numberOption)

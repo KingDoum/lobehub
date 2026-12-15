@@ -1,4 +1,19 @@
 export default {
+  'proposal.approve': 'Approve and create',
+  'proposal.defaultModel': 'Use agent default or enter a model ID',
+  'proposal.from': 'Requested by {{name}}. Review members and models before creating.',
+  'proposal.hops': 'Maximum handoffs between agents',
+  'proposal.inherit': 'Use server settings',
+  'proposal.invalid': 'Enter a valid model ID',
+  'proposal.lead': 'Coordinator',
+  'proposal.model': 'Codex model for this channel',
+  'proposal.opening': 'Opening message (optional)',
+  'proposal.reject': 'Decline',
+  'proposal.retry': 'Reload channel requests',
+  'proposal.review': 'Review {{name}}’s request for {{title}}',
+  'proposal.silent': 'Sent in your name after members join. Agents will stay silent.',
+  'proposal.title': 'Review channel request',
+
   'recipients.automatic': 'The decision model will choose which agents reply',
 
   'mobile.empty': 'No channels yet',

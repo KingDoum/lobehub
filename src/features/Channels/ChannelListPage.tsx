@@ -2,7 +2,7 @@
 
 import { CHANNEL_URL } from '@lobechat/const';
 import type { ChannelListItem } from '@lobechat/types';
-import { ActionIcon, Center, Flexbox, Icon, Skeleton, Text } from '@lobehub/ui';
+import { ActionIcon, Button, Center, Flexbox, Icon, Skeleton, Text } from '@lobehub/ui';
 import { cssVar } from '@lobehub/ui/stylex/cssVar.stylex';
 import * as stylex from '@stylexjs/stylex';
 import {
@@ -13,6 +13,7 @@ import {
   Hash,
   type LucideIcon,
   MessagesSquare,
+  Plus,
   Users,
 } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
@@ -25,6 +26,7 @@ import { useWorkspaceAwareNavigate } from '@/features/Workspace/useWorkspaceAwar
 import { channelService } from '@/services/channel';
 import { channelActions, channelSelectors, useChannelStore } from '@/store/channel';
 
+import { openChannelProposal, openCreateChannel } from './CreateChannel';
 import { threadTitle } from './threadTitle';
 import { useChannelsEnabled } from './useChannelsEnabled';
 
@@ -111,7 +113,7 @@ const ChannelThreads = memo(
                 onOpenThread(thread.id);
               }}
             >
-              <Icon icon={MessagesSquare} size={14} color={cssVar.colorTextTertiary} />
+              <Icon color={cssVar.colorTextTertiary} icon={MessagesSquare} />
               <Flexbox flex={1}>
                 <Text ellipsis fontSize={13}>
                   {label}
@@ -157,11 +159,7 @@ const ChannelRow = memo(
     return (
       <Flexbox gap={1}>
         <Flexbox horizontal align="center" gap={10} {...stylex.props(styles.row)} onClick={onOpen}>
-          <Icon
-            color={cssVar.colorTextSecondary}
-            icon={icon ?? (channel.agentId ? Bot : Hash)}
-            size={16}
-          />
+          <Icon color={cssVar.colorTextSecondary} icon={icon ?? (channel.agentId ? Bot : Hash)} />
           <Flexbox flex={1} gap={2}>
             <Flexbox horizontal align="center" gap={6}>
               <Flexbox flex={1}>
@@ -181,6 +179,8 @@ const ChannelRow = memo(
           </Flexbox>
           {expandable && (
             <ActionIcon
+              aria-expanded={expanded}
+              aria-label={channelName(channel)}
               icon={expanded ? ChevronDown : ChevronRight}
               size="small"
               onClick={(event) => {
@@ -220,7 +220,7 @@ const Group = ({
         {...stylex.props(styles.groupHeader)}
         onClick={() => setOpen(!open)}
       >
-        <Icon icon={open ? ChevronDown : ChevronRight} size={14} color={cssVar.colorTextTertiary} />
+        <Icon color={cssVar.colorTextTertiary} icon={open ? ChevronDown : ChevronRight} />
         <Text fontSize={13} type="secondary" weight={600}>
           {title}
         </Text>
@@ -238,6 +238,9 @@ function MobileChannelList() {
   const navigate = useWorkspaceAwareNavigate();
   const workspaceId = useActiveWorkspaceId();
   const sync = channelActions.useFetchList();
+  const proposals = useSWR(['channel/proposals', workspaceId], () => channelService.proposals(), {
+    refreshInterval: 60000,
+  });
   const all = useChannelStore(channelSelectors.list);
   // The list leaves Agent-to-Agent conversations out; ask for them explicitly. The workspace is
   // part of the key, or switching workspace would keep showing the previous one's pairs.
@@ -297,12 +300,38 @@ function MobileChannelList() {
 
   return (
     <Flexbox gap={8} paddingBlock={8}>
+      <Flexbox gap={8} paddingInline={16}>
+        <Button
+          icon={Plus}
+          size="large"
+          onClick={() => openCreateChannel((id) => navigate(CHANNEL_URL(id)))}
+        >
+          {t('create')}
+        </Button>
+        {proposals.error && (
+          <Button onClick={() => void proposals.mutate()}>{t('proposal.retry')}</Button>
+        )}
+        {proposals.data?.map((p) => (
+          <Button
+            key={p.id}
+            size="large"
+            onClick={() =>
+              openChannelProposal(p, (id) => {
+                void proposals.mutate();
+                if (id) navigate(CHANNEL_URL(id));
+              })
+            }
+          >
+            <Text ellipsis>{t('proposal.review', { name: p.proposer, title: p.title })}</Text>
+          </Button>
+        ))}
+      </Flexbox>
       {community.length > 0 && (
-        <Group count={community.length} defaultOpen title={t('mobile.groups.channels')}>
+        <Group defaultOpen count={community.length} title={t('mobile.groups.channels')}>
           {community.map((channel) => (
             <ChannelRow
-              channel={channel}
               expandable
+              channel={channel}
               expanded={expandedId === channel.id}
               key={channel.id}
               onOpen={() => open(channel)}
@@ -317,8 +346,8 @@ function MobileChannelList() {
         <Group count={people.length} defaultOpen={false} title={t('mobile.groups.people')}>
           {people.map((channel) => (
             <ChannelRow
-              channel={channel}
               expandable
+              channel={channel}
               expanded={expandedId === channel.id}
               icon={Users}
               key={channel.id}
@@ -334,8 +363,8 @@ function MobileChannelList() {
         <Group count={pairs.length} defaultOpen={false} title={t('mobile.groups.agentPairs')}>
           {pairs.map((channel) => (
             <ChannelRow
-              channel={channel}
               expandable
+              channel={channel}
               expanded={expandedId === channel.id}
               key={channel.id}
               onOpen={() => open(channel)}
@@ -350,8 +379,8 @@ function MobileChannelList() {
         <Group count={directs.length} defaultOpen={false} title={t('mobile.groups.directs')}>
           {directs.map((channel) => (
             <ChannelRow
-              channel={channel}
               expandable
+              channel={channel}
               expanded={expandedId === channel.id}
               key={channel.id}
               onOpen={() => open(channel)}
@@ -366,8 +395,8 @@ function MobileChannelList() {
         <Group count={archived.length} defaultOpen={false} title={t('mobile.groups.archived')}>
           {archived.map((channel) => (
             <ChannelRow
-              channel={channel}
               expandable
+              channel={channel}
               expanded={expandedId === channel.id}
               icon={Archive}
               key={channel.id}

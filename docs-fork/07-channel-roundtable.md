@@ -387,7 +387,7 @@ continue | consensus | blocked
 
 - 主时间线跳过自动开场，省去预回复，也不会由开场模型新建或续接线程。手动进入的线程和正式圆桌保留原流程。用户主动要求开线程时仍可使用相应工具。
 - 主频道的普通回复通过 `channel_collaboration` 提醒 Agent 对具体分歧、证据缺口和交接主动点名。按需让原提问者复核，不重复催促已在并行回答的成员。共享访客、可选跟进、线程和圆桌不注入。
-- 沿用原有公开提及解析、权限与三跳限制。模型决定是否提及，未增加自动广播或定时任务。
+- 沿用原有公开提及解析、权限与接力次数限制。模型决定是否提及，未增加自动广播或定时任务。
 - 验收时分别检查主频道讨论、单人简单提问、手动线程与正式圆桌。核对消息的 thread_id、mentions 与实际完成的 channel_jobs，区分点名与成功唤醒。
 
 ## 原生频道按需邀请专家
@@ -406,7 +406,7 @@ continue | consensus | blocked
 
 | 字段 | 默认 | 作用 |
 |-|-|-|
-| `maxMentionHops` | 3 | Agent 连续接力上限，1–50。单独设置任一有效预算字段即可启用讨论跟踪 |
+| `maxMentionHops` | 10 | Agent 连续接力上限，1–50。单独设置任一有效预算字段即可启用讨论跟踪 |
 | `maxDiscussionTasks` | 40 | 检查接力前已创建的任务数，1–200。总结单独排队 |
 | `maxDiscussionMinutes` | 30 | 从首次任务创建开始计时，1–240 分钟。到期阻止新接力，运行中的任务可结束 |
 | `stopRepeatedQuestions` | 关闭 | 同一 Agent 重复相同的已投递提问时暂停。开启也会启用讨论跟踪 |
@@ -420,7 +420,7 @@ continue | consensus | blocked
 - 收口运行只做总结：`lobe-channel.postMessage`、`sendMessage`、`inviteAgent`、`createThread`、`steerThread`、`watchThreads` 在该运行中被拒绝，提示词要求给出结论、未解决问题与需决策项，不要点名、不要派单。
 - 收口判断覆盖回复发布、静默、失败、放弃和释放写入者等终态，最后一条分支失败或沉默也会收口。
 - 用户在对话里单独发送 `继续讨论` 会恢复未处理的提问：从审计与 metadata 定位中断（含旧版只写审计的第 4 跳），按请求者与议题隔离，已恢复或已有任务的不重放。恢复任务带 `discussionResume` 与聚焦上下文，提示词要求逐条回答、复用已验证证据。
-- 普通群主时间线启用可配置预算和自动总结。未配置时沿用三跳限制，不启动任务数和时长预算。线程和项目保留默认接力限制，超限只在当前对话提示。主动停止不会排队总结。不同人的请求及每条恢复指令各有自己的议题根和执行身份。
+- 普通群主时间线启用可配置预算和自动总结。未配置时默认最多连续交接 10 次，不启动任务数和时长预算。线程和项目保留默认接力限制，超限只在当前对话提示。主动停止不会排队总结。不同人的请求及每条恢复指令各有自己的议题根和执行身份。
 
 验证清单：
 
@@ -437,7 +437,7 @@ continue | consensus | blocked
 | 环境变量 | 默认 | 对应 metadata 字段 |
 |-|-|-|
 | `CHANNEL_MAIN_FIRST` | 关闭 | `mainFirst` |
-| `CHANNEL_MAX_MENTION_HOPS` | 3 | `maxMentionHops` |
+| `CHANNEL_MAX_MENTION_HOPS` | 10 | `maxMentionHops` |
 | `CHANNEL_MAX_DISCUSSION_TASKS` | 40 | `maxDiscussionTasks` |
 | `CHANNEL_MAX_DISCUSSION_MINUTES` | 30 | `maxDiscussionMinutes` |
 | `CHANNEL_STOP_REPEATED_QUESTIONS` | 关闭 | `stopRepeatedQuestions` |

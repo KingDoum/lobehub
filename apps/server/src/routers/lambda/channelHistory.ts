@@ -1,13 +1,16 @@
+import { validChannelModel } from '@lobechat/types';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
 import { ChannelError } from '@/database/repositories/channel';
+import { proposeChannel } from '@/database/repositories/channel/proposal';
 import { heteroAuthedProcedure } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import type { HeteroOperationCapability } from '@/libs/trpc/utils/internalJwt';
 import { ChannelCardService } from '@/server/services/channel/ChannelCardService';
 import { ChannelHistoryService } from '@/server/services/channel/ChannelHistoryService';
 import { ChannelMessagingService } from '@/server/services/channel/ChannelMessagingService';
+import { isChannelEnabled } from '@/server/services/channel/featureGate';
 import {
   HeteroOperationPrincipalError,
   resolveActiveHeteroOperationPrincipal,
@@ -39,6 +42,7 @@ const operationProcedure = (capability: HeteroOperationCapability) =>
       ] as const;
       const result = await next({
         ctx: {
+          channelPrincipal: principal,
           channelCards: new ChannelCardService(...args),
           channelHistory: new ChannelHistoryService(...args),
           channelMessaging: new ChannelMessagingService(...args),
@@ -65,7 +69,36 @@ const operationProcedure = (capability: HeteroOperationCapability) =>
 const historyProcedure = operationProcedure('channel:read');
 const messagingProcedure = operationProcedure('channel:message');
 
+export const codexModel = z.string().trim().refine(validChannelModel);
 export const channelHistoryProcedures = {
+  propose: operationProcedure('caller:act')
+    .input(
+      z
+        .object({
+          agents: z
+            .array(
+              z
+                .object({ agentId: z.string().min(1).max(128), codexModel: codexModel.optional() })
+                .strict(),
+            )
+            .min(1)
+            .max(20),
+          coordinatorAgentId: z.string().min(1).max(128).optional(),
+          opening: z.string().trim().min(1).max(4000).optional(),
+          title: z.string().trim().min(1).max(100),
+        })
+        .strict()
+        .refine(
+          (p) =>
+            new Set(p.agents.map((a) => a.agentId)).size === p.agents.length &&
+            (!p.coordinatorAgentId || p.agents.some((a) => a.agentId === p.coordinatorAgentId)),
+        ),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const { userId, workspaceId, operationId } = ctx.channelPrincipal;
+      if (!(await isChannelEnabled(userId))) throw new TRPCError({ code: 'FORBIDDEN' });
+      return proposeChannel(ctx.serverDB, userId, workspaceId, operationId, input);
+    }),
   /**
    * The card-drawing guide (`lh card guide`): the component index, or with `components` their full
    * schemas and examples, so an external runtime learns the catalog on demand.

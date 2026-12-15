@@ -10,6 +10,7 @@ import {
 } from '@/business/server/trpc-middlewares/workspaceAuth';
 import { SCOPE_READ_MAX_LIMIT, SignalDecisionModel } from '@/database/models/signalDecision';
 import { ChannelError } from '@/database/repositories/channel';
+import { closeProposal, pendingProposals } from '@/database/repositories/channel/proposal';
 import type { LobeChatDatabase } from '@/database/type';
 import { router } from '@/libs/trpc/lambda';
 import type { AuthContext } from '@/libs/trpc/lambda/context';
@@ -26,13 +27,14 @@ import { WakeConfigInputSchema } from '@/server/services/conversationWake/config
 import { pickWakeJudgeScore } from '@/server/services/conversationWake/judgeScore';
 
 import { projectModelOptions } from './_helpers/projectRights';
-import { channelHistoryProcedures } from './channelHistory';
+import { channelHistoryProcedures, codexModel } from './channelHistory';
 
 const channelId = z.string().regex(/^chn_[\dA-Za-z]{12}$/);
 const threadId = z.string().regex(/^cht_[\dA-Za-z]{12}$/);
 const sectionId = z.string().uuid();
 const sectionName = z.string().trim().min(1).max(100);
 const agentSelection = z.object({
+  codexModel: codexModel.optional(),
   agentId: z.string().min(1),
   description: z.string().max(1000).optional(),
   deviceId: z.string().min(1).optional(),
@@ -299,10 +301,27 @@ export const channelRouter = router({
       data: await ctx.channelService.addUser(input.channelId, input.userId),
       success: true,
     })),
+  proposals: channelProcedure.query(({ ctx }) =>
+    pendingProposals(ctx.serverDB, ctx.userId, ctx.workspaceId),
+  ),
+  rejectProposal: channelProcedure
+    .input(z.object({ id: z.string().uuid() }))
+    .mutation(({ ctx, input }) => {
+      if (ctx.oidcAuth?.purpose === 'hetero-operation') throw new TRPCError({ code: 'FORBIDDEN' });
+      return closeProposal(ctx.serverDB, ctx.userId, ctx.workspaceId, input.id);
+    }),
   create: channelProcedure
+    .use(({ ctx, next }) => {
+      if (ctx.oidcAuth?.purpose === 'hetero-operation') throw new TRPCError({ code: 'FORBIDDEN' });
+      return next();
+    })
     .input(
       z.object({
         agents: z.array(agentSelection).max(20).default([]),
+        coordinatorAgentId: z.string().min(1).optional(),
+        maxMentionHops: z.number().int().min(1).max(50).optional(),
+        opening: z.string().trim().min(1).max(4000).optional(),
+        proposalId: z.string().uuid().optional(),
         joinProject: z.boolean().optional(),
         projectId: z.string().min(1).optional(),
         title: z.string().trim().min(1).max(CHANNEL_LIMITS.titleLength),

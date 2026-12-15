@@ -6,15 +6,16 @@ import type { Transaction } from '../../type';
 import { tracksDiscussion } from './discussion';
 import { ChannelError } from './error';
 import { mentionHopLimit } from './policy';
-import { MAX_REPLY_MENTION_HOPS } from './replyMentions';
 import { messageStands } from './tombstone';
 import { audit } from './transaction';
 import type { ChannelAccess } from './types';
 
+const LEGACY_STOPPED_HOP = 4;
+
 /**
  * Old releases only recorded the fourth hop in the audit, with no metadata on the reply, so that
  * legacy marker stays fixed. Walking a reply back to its root follows the Channel's own hop
- * budget instead: a Channel given ten hops has branches deeper than the upstream default.
+ * budget instead: a Channel can allow longer chains than older releases.
  */
 const rootOf = async (tx: Transaction, reply: ChannelMessageItem, maxDepth: number) => {
   if (typeof reply.metadata?.discussionRoot === 'string') return reply.metadata.discussionRoot;
@@ -72,7 +73,7 @@ export const resumeDiscussion = async (
         sql`coalesce(${channelMessages.metadata}->>'mentionResumedAt','')=''`,
         sql`${channelAudit.details}->'woke'='[]'::jsonb`,
         sql`(${channelAudit.details}->>'hopLimitReached'='true' OR
-        (NOT (${channelAudit.details} ? 'hopLimitReached') AND ${channelAudit.details}->>'hops'=${String(MAX_REPLY_MENTION_HOPS + 1)}))`,
+        (NOT (${channelAudit.details} ? 'hopLimitReached') AND ${channelAudit.details}->>'hops'=${String(LEGACY_STOPPED_HOP)}))`,
       ),
     )
     .orderBy(desc(channelMessages.sequence))

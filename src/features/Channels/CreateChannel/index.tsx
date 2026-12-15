@@ -1,12 +1,27 @@
-import { agentDisplayName, CHANNEL_LIMITS } from '@lobechat/types';
-import { Button, createModal, Flexbox, Icon, Input, Text, useModalContext } from '@lobehub/ui';
+import {
+  agentDisplayName,
+  CHANNEL_LIMITS,
+  type PendingChannelProposal,
+  validChannelModel,
+} from '@lobechat/types';
+import {
+  Button,
+  createModal,
+  Flexbox,
+  Icon,
+  Input,
+  Select,
+  Text,
+  TextArea,
+  useModalContext,
+} from '@lobehub/ui';
 import { t } from 'i18next';
 import { Hash } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import AsyncError from '@/components/AsyncError';
-import type { ChannelPersonOption } from '@/services/channel';
+import { type ChannelPersonOption, channelService } from '@/services/channel';
 import { channelActions } from '@/store/channel';
 
 import type { ChannelAgentDraft } from './agentEnvironment';
@@ -34,17 +49,26 @@ interface CreateChannelProps {
   /** Set when inviting members into a Channel that already exists. */
   existing?: ExistingChannel;
   onCreated?: (id: string) => void;
+  onRejected?: () => void;
   /** A new Channel created from a project's sidebar is grouped under that project. */
   projectId?: string;
+  proposal?: PendingChannelProposal;
 }
 
 const openMemberDialog = (props: CreateChannelProps) =>
   createModal({
     content: <CreateChannel {...props} />,
     footer: null,
-    title: t(props.existing ? 'invite.title' : 'create', { ns: 'channel' }),
+    title: t(props.proposal ? 'proposal.title' : props.existing ? 'invite.title' : 'create', {
+      ns: 'channel',
+    }),
     width: 'min(90vw, 800px)',
   });
+
+export const openChannelProposal = (
+  proposal: PendingChannelProposal,
+  done: (id?: string) => void,
+) => openMemberDialog({ proposal, onCreated: done, onRejected: () => done() });
 
 export const openCreateChannel = (onCreated?: (id: string) => void, projectId?: string) =>
   openMemberDialog({ onCreated, projectId });
@@ -59,18 +83,31 @@ export const openInviteMembers = (existing: ExistingChannel, onCreated?: (id: st
  * same picker without a name. It also lists the people who can join: workspace members in a
  * workspace, mutual contacts in the personal space.
  */
-function CreateChannel({ existing, onCreated, projectId }: CreateChannelProps) {
+export function CreateChannel({
+  existing,
+  onCreated,
+  projectId,
+  proposal,
+  onRejected,
+}: CreateChannelProps) {
   const { t } = useTranslation('channel');
   const { close, setCanDismissByClickOutside } = useModalContext();
-  const [title, setTitle] = useState('');
-  const [agents, setAgents] = useState<ChannelAgentDraft[]>([]);
+  const [title, setTitle] = useState(proposal?.title ?? '');
+  const [opening, setOpening] = useState(proposal?.opening ?? '');
+  const [lead, setLead] = useState(proposal?.coordinatorAgentId ?? '');
+  const [hops, setHops] = useState('');
+  const [agents, setAgents] = useState<ChannelAgentDraft[]>(
+    () => proposal?.agents.map((a) => ({ ...a, initialized: false })) ?? [],
+  );
+  const coordinatorAgentId = agents.some((a) => a.agentId === lead) ? lead : undefined;
+  const collaboration = !existing && !projectId && agents.length >= 2;
   const [people, setPeople] = useState<ChannelPersonOption[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const options = useChannelAgentOptions((existing ? existing.projectId : projectId) ?? undefined);
   const direct = existing?.directAgentName !== undefined;
   const nameOf = usePersonName();
-  const dirty = !!title.trim() || agents.length > 0 || people.length > 0;
+  const dirty = !!opening.trim() || !!title.trim() || agents.length > 0 || people.length > 0;
 
   // A mask click must not drop what the user typed or picked; ✕ and Esc still close.
   useEffect(() => {
@@ -99,11 +136,31 @@ function CreateChannel({ existing, onCreated, projectId }: CreateChannelProps) {
   const joiningProject = options.project
     ? agentNames.filter((_, index) => !options.project!.memberIds.includes(agents[index].agentId))
     : [];
-  const canSubmit = canSubmitChannelMembers(agents, {
-    creating: !existing,
-    people: people.length,
-  });
+  const canSubmit =
+    (!proposal || agents.length > 0) &&
+    agents.every(
+      (a) =>
+        (!a.codexModel || validChannelModel(a.codexModel)) &&
+        (!proposal || options.agents?.some((opt) => opt.id === a.agentId)),
+    ) &&
+    canSubmitChannelMembers(agents, {
+      creating: !existing,
+      people: people.length,
+    });
 
+  const reject = async () => {
+    if (!proposal || busy) return;
+    setBusy(true);
+    try {
+      await channelService.rejectProposal(proposal.id);
+      close();
+      onRejected?.();
+    } catch (cause) {
+      setError(cause);
+    } finally {
+      setBusy(false);
+    }
+  };
   const submit = async () => {
     if (busy || !canSubmit) return;
     setBusy(true);
@@ -127,6 +184,10 @@ function CreateChannel({ existing, onCreated, projectId }: CreateChannelProps) {
         close();
       } else {
         const id = await channelActions.create({
+          ...(proposal && { proposalId: proposal.id }),
+          ...(opening.trim() && { opening: opening.trim() }),
+          ...(collaboration && coordinatorAgentId && { coordinatorAgentId }),
+          ...(collaboration && hops && { maxMentionHops: Number(hops) }),
           agents: selections,
           // The notice above the buttons names who joins the project.
           joinProject: true,
@@ -147,6 +208,7 @@ function CreateChannel({ existing, onCreated, projectId }: CreateChannelProps) {
 
   return (
     <Flexbox gap={16}>
+      {proposal && <Text>{t('proposal.from', { name: proposal.proposer })}</Text>}
       {direct && (
         <Text fontSize={12} type="secondary">
           {t('invite.directHint', { name: existing?.directAgentName || t('unnamedAgent') })}
@@ -171,11 +233,50 @@ function CreateChannel({ existing, onCreated, projectId }: CreateChannelProps) {
             id="channel-title"
             maxLength={CHANNEL_LIMITS.titleLength}
             placeholder={autoTitle}
-            prefix={<Icon icon={Hash} size={14} />}
+            prefix={<Icon icon={Hash} />}
             value={title}
             onChange={(event) => setTitle(event.target.value)}
-            onPressEnter={() => void submit()}
+            onPressEnter={proposal ? undefined : () => void submit()}
           />
+        </Flexbox>
+      )}
+      {collaboration && (
+        <Flexbox gap={8} inert={busy}>
+          <Text>{t('proposal.lead')}</Text>
+          <Select
+            aria-label={t('proposal.lead')}
+            value={coordinatorAgentId ?? ''}
+            options={[
+              { label: t('proposal.inherit'), value: '' },
+              ...agents.map((a, i) => ({ label: agentNames[i], value: a.agentId })),
+            ]}
+            onChange={(v) => setLead(String(v ?? ''))}
+          />
+          <Text>{t('proposal.hops')}</Text>
+          <Select
+            aria-label={t('proposal.hops')}
+            value={hops}
+            options={[
+              { label: t('proposal.inherit'), value: '' },
+              ...['3', '5', '10', '20', '50'].map((value) => ({ label: value, value })),
+            ]}
+            onChange={(v) => setHops(String(v ?? ''))}
+          />
+        </Flexbox>
+      )}
+      {!existing && (
+        <Flexbox gap={6} inert={busy}>
+          <label htmlFor="channel-opening">{t('proposal.opening')}</label>
+          <TextArea
+            id="channel-opening"
+            maxLength={4000}
+            rows={2}
+            value={opening}
+            onChange={(e) => setOpening(e.target.value)}
+          />
+          <Text fontSize={12} type="secondary">
+            {t('proposal.silent')}
+          </Text>
         </Flexbox>
       )}
       {joiningProject.length > 0 && (
@@ -199,6 +300,11 @@ function CreateChannel({ existing, onCreated, projectId }: CreateChannelProps) {
             {t('environment.resolveRequired')}
           </Text>
         )}
+        {proposal && (
+          <Button disabled={busy} onClick={() => void reject()}>
+            {t('proposal.reject')}
+          </Button>
+        )}
         <Button disabled={busy} onClick={close}>
           {t('cancel')}
         </Button>
@@ -208,7 +314,7 @@ function CreateChannel({ existing, onCreated, projectId }: CreateChannelProps) {
           variant="primary"
           onClick={() => void submit()}
         >
-          {t(existing && !direct ? 'invite.submit' : 'submit')}
+          {t(proposal ? 'proposal.approve' : existing && !direct ? 'invite.submit' : 'submit')}
         </Button>
       </Flexbox>
     </Flexbox>

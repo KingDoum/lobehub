@@ -13,8 +13,8 @@ import type { ChannelItem } from '../../schemas';
  * upstream behaviour: they never take part in discussion tracking or invitations.
  */
 
-/** Hops when neither metadata nor environment budgets them (upstream default). */
-export const DEFAULT_MENTION_HOPS = 3;
+/** Hops when neither metadata nor environment budgets them. */
+export const DEFAULT_MENTION_HOPS = 10;
 /** The lowest hop budget a Channel may set: one hand-off still works. */
 export const MIN_MENTION_HOPS = 1;
 /** The highest hop budget a Channel may set, so a typo cannot unbound a loop. */
@@ -260,7 +260,7 @@ export const channelCollaborationPolicy = (
 
 /**
  * The hop budget a reply may use. A run outside discussion tracking (a Thread, a private
- * conversation, a project Channel) keeps the upstream default so nothing new is enforced there.
+ * conversation, a project Channel) uses the code default so nothing new is enforced there.
  */
 export const mentionHopLimit = (
   channel: ChannelPolicySubject,

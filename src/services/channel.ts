@@ -3,8 +3,8 @@ import type {
   ChannelDetail,
   ChannelJoinableItem,
   ChannelListItem,
-  ChannelStartRoundtableParams,
   ChannelStartedRoundtable,
+  ChannelStartRoundtableParams,
   ChannelVisibility,
   ShareVisitorConversation,
   ShareVisitorTopicGroup,
@@ -14,6 +14,7 @@ import { lambdaClient } from '@/libs/trpc/client';
 
 export interface ChannelAgentSelection {
   agentId: string;
+  codexModel?: string;
   description?: string;
   deviceId?: string;
   name?: string;
@@ -36,6 +37,8 @@ export interface ChannelViewParams {
 }
 
 class ChannelService {
+  proposals = () => lambdaClient.channel.proposals.query();
+  rejectProposal = (id: string) => lambdaClient.channel.rejectProposal.mutate({ id });
   answerAsk = (input: {
     answers: ChannelAskAnswerItem[];
     channelId: string;
@@ -83,6 +86,10 @@ class ChannelService {
     lambdaClient.channel.removeMember.mutate({ channelId, memberId });
   leave = (channelId: string) => lambdaClient.channel.leave.mutate({ channelId });
   create = (input: {
+    coordinatorAgentId?: string;
+    maxMentionHops?: number;
+    opening?: string;
+    proposalId?: string;
     agents: ChannelAgentSelection[];
     joinProject?: boolean;
     projectId?: string;

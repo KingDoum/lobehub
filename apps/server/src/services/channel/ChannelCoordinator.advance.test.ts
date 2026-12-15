@@ -38,7 +38,9 @@ const {
   routedPresence: { isOnline: vi.fn(), prefetch: vi.fn() },
   wakePickedDevices: vi.fn(),
 }));
-vi.mock('@/database/repositories/channel', () => ({
+vi.mock('@/database/repositories/channel', async () => ({
+  channelCollaborationPolicy: (await import('@/database/repositories/channel/policy'))
+    .channelCollaborationPolicy,
   ChannelExecutionRepository: class {
     constructor() {
       return executions;
@@ -130,6 +132,22 @@ describe('Channel concurrent startup', () => {
     }));
   });
   afterEach(() => vi.restoreAllMocks());
+
+  it.each(['deepseek-flash', 'gpt-6.3-astra'])(
+    'forwards the frozen Codex model %s',
+    async (codexModel) => {
+      const claim = executions.claim.getMockImplementation()!;
+      executions.claim.mockImplementation(async (...args: Parameters<typeof claim>) => {
+        const claimed = await claim(...args);
+        return {
+          ...claimed,
+          job: { ...claimed.job, executionConfig: { runtime: 'codex', codexModel } },
+        };
+      });
+      await coordinator(1).advance('channel');
+      expect(execAgent.mock.calls[0][0]).toMatchObject({ provider: 'codex', model: codexModel });
+    },
+  );
 
   // A Channel binds no device by default: an unbound run keeps the Agent's own settings and the
   // requester's device for it, while a device picked in the Channel pins the run there.
@@ -367,6 +385,7 @@ describe('Channel concurrent startup', () => {
 
     expect(openChannelReply).toHaveBeenCalledWith(expect.anything(), 'channel', 'job-0', {
       admitShare: expect.any(Function),
+      mainFirst: false,
     });
     expect(order).toEqual(['open', 'claim']);
     const [{ prompt }] = execAgent.mock.calls[0];
