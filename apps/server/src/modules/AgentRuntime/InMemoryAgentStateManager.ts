@@ -1,4 +1,5 @@
-import { type AgentState } from '@lobechat/agent-runtime';
+import { type AgentState, getLlmCallCount, normalizeAgentState } from '@lobechat/agent-runtime';
+import type { FollowUpBehavior } from '@lobechat/types';
 import debug from 'debug';
 
 import { type AgentOperationMetadata, type StepResult } from './AgentStateManager';
@@ -14,7 +15,14 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
   private states: Map<string, AgentState> = new Map();
   private steps: Map<string, any[]> = new Map();
   private metadata: Map<string, AgentOperationMetadata> = new Map();
-  private events: Map<string, any[][]> = new Map();
+  private stepLocks: Map<string, { expiresAt: number; ownerId: string }> = new Map();
+  private inlineResumes: Map<string, string> = new Map();
+  private interrupted: Set<string> = new Set();
+  private queuedMessages = new Map<string, FollowUpBehavior | undefined>();
+
+  private executionLockKey(operationId: string): string {
+    return `agent_runtime_operation_lock:${operationId}`;
+  }
 
   async saveAgentState(operationId: string, state: AgentState): Promise<void> {
     // Deep clone to avoid reference issues
@@ -26,7 +34,7 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
       existingMeta.lastActiveAt = new Date().toISOString();
       existingMeta.status = state.status;
       existingMeta.totalCost = state.cost?.total || 0;
-      existingMeta.totalSteps = state.stepCount;
+      existingMeta.totalSteps = getLlmCallCount(state);
     }
 
     log('[%s] Saved state for step %d', operationId, state.stepCount);
@@ -40,7 +48,11 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
 
     log('[%s] Loaded state (step %d)', operationId, state.stepCount);
     // Return deep clone to prevent external modifications from affecting internal state
-    return structuredClone(state);
+    return normalizeAgentState(structuredClone(state));
+  }
+
+  async loadAgentStatus(operationId: string): Promise<AgentState['status'] | null> {
+    return this.states.get(operationId)?.status ?? null;
   }
 
   async saveStepResult(operationId: string, stepResult: StepResult): Promise<void> {
@@ -72,34 +84,16 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
       stepHistory.length = 200;
     }
 
-    // Save step event sequence
-    if (stepResult.events && stepResult.events.length > 0) {
-      let eventHistory = this.events.get(operationId);
-      if (!eventHistory) {
-        eventHistory = [];
-        this.events.set(operationId, eventHistory);
-      }
-      eventHistory.unshift(stepResult.events);
-      if (eventHistory.length > 200) {
-        eventHistory.length = 200;
-      }
-    }
-
     // Update operation metadata
     const existingMeta = this.metadata.get(operationId);
     if (existingMeta) {
       existingMeta.lastActiveAt = new Date().toISOString();
       existingMeta.status = stepResult.newState.status;
       existingMeta.totalCost = stepResult.newState.cost?.total || 0;
-      existingMeta.totalSteps = stepResult.newState.stepCount;
+      existingMeta.totalSteps = getLlmCallCount(stepResult.newState);
     }
 
-    log(
-      '[%s:%d] Saved step result with %d events',
-      operationId,
-      stepResult.stepIndex,
-      stepResult.events?.length || 0,
-    );
+    log('[%s:%d] Saved step result', operationId, stepResult.stepIndex);
   }
 
   async getExecutionHistory(operationId: string, limit: number = 50): Promise<any[]> {
@@ -119,20 +113,22 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
   async createOperationMetadata(
     operationId: string,
     data: {
-      agentConfig?: any;
+      acceptsMemberRuntimeEnd?: boolean;
       mirrorToOperationId?: string;
       modelRuntimeConfig?: any;
+      streamOwnerUserId?: string;
       userId?: string;
       workspaceId?: string;
     },
   ): Promise<void> {
     const metadata: AgentOperationMetadata = {
-      agentConfig: data.agentConfig,
+      acceptsMemberRuntimeEnd: data.acceptsMemberRuntimeEnd,
       createdAt: new Date().toISOString(),
       lastActiveAt: new Date().toISOString(),
       mirrorToOperationId: data.mirrorToOperationId,
       modelRuntimeConfig: data.modelRuntimeConfig,
       status: 'idle',
+      streamOwnerUserId: data.streamOwnerUserId,
       totalCost: 0,
       totalSteps: 0,
       userId: data.userId,
@@ -143,11 +139,38 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
     log('[%s] Created operation metadata', operationId);
   }
 
+  async markInterrupted(operationId: string): Promise<void> {
+    this.interrupted.add(operationId);
+  }
+
+  async isInterrupted(operationId: string): Promise<boolean> {
+    return this.interrupted.has(operationId);
+  }
+
+  async setQueuedMessages(
+    operationId: string,
+    pending: boolean,
+    followUpMode?: FollowUpBehavior,
+  ): Promise<void> {
+    if (pending) this.queuedMessages.set(operationId, followUpMode);
+    else this.queuedMessages.delete(operationId);
+  }
+
+  async hasQueuedMessages(operationId: string): Promise<boolean> {
+    return this.queuedMessages.has(operationId);
+  }
+
+  async getQueuedMessagesMode(operationId: string): Promise<FollowUpBehavior | undefined> {
+    return this.queuedMessages.get(operationId);
+  }
+
   async deleteAgentOperation(operationId: string): Promise<void> {
     this.states.delete(operationId);
     this.steps.delete(operationId);
     this.metadata.delete(operationId);
-    this.events.delete(operationId);
+    this.interrupted.delete(operationId);
+    this.queuedMessages.delete(operationId);
+    this.inlineResumes.delete(operationId);
     log('Deleted operation %s', operationId);
   }
 
@@ -219,16 +242,72 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
     return stats;
   }
 
-  async tryClaimStep(
-    _operationId: string,
-    _stepIndex: number,
-    _ttlSeconds?: number,
-  ): Promise<boolean> {
+  async saveInlineResume(operationId: string, serialized: string): Promise<boolean> {
+    this.inlineResumes.set(operationId, serialized);
     return true;
   }
 
-  async releaseStepLock(_operationId: string, _stepIndex: number): Promise<void> {
-    // noop
+  async loadInlineResume(operationId: string): Promise<null | string> {
+    return this.inlineResumes.get(operationId) ?? null;
+  }
+
+  async clearInlineResume(operationId: string, ownerId: string): Promise<void> {
+    // Mirrors CLEAR_OWNED_INLINE_RESUME_SCRIPT: only the current lock owner may
+    // drop the envelope, so a worker that lost the race cannot delete a live
+    // worker's recovery pointer.
+    const lock = this.stepLocks.get(this.executionLockKey(operationId));
+    if (lock?.ownerId !== ownerId) return;
+
+    this.inlineResumes.delete(operationId);
+  }
+
+  async tryClaimStep(
+    operationId: string,
+    _stepIndex: number,
+    ttlSeconds: number = 35,
+    ownerId: string = Date.now().toString(),
+  ): Promise<boolean> {
+    const key = this.executionLockKey(operationId);
+    const now = Date.now();
+    const existing = this.stepLocks.get(key);
+
+    // Re-entrant for the owner that already holds it, so an inline step loop can
+    // run several steps without dropping the lock between them. Mirrors
+    // CLAIM_OR_REENTER_LOCK_SCRIPT in the Redis-backed manager.
+    if (existing && existing.expiresAt > now && existing.ownerId !== ownerId) {
+      return false;
+    }
+
+    this.stepLocks.set(key, { expiresAt: now + ttlSeconds * 1000, ownerId });
+    return true;
+  }
+
+  async refreshStepLock(
+    operationId: string,
+    _stepIndex: number,
+    ttlSeconds: number,
+    ownerId?: string,
+  ): Promise<boolean> {
+    const key = this.executionLockKey(operationId);
+    const existing = this.stepLocks.get(key);
+
+    if (!existing || (ownerId && existing.ownerId !== ownerId)) {
+      return false;
+    }
+
+    existing.expiresAt = Date.now() + ttlSeconds * 1000;
+    return true;
+  }
+
+  async releaseStepLock(operationId: string, _stepIndex: number, ownerId?: string): Promise<void> {
+    const key = this.executionLockKey(operationId);
+    const existing = this.stepLocks.get(key);
+
+    if (!existing || (ownerId && existing.ownerId !== ownerId)) {
+      return;
+    }
+
+    this.stepLocks.delete(key);
   }
 
   async disconnect(): Promise<void> {
@@ -243,15 +322,8 @@ export class InMemoryAgentStateManager implements IAgentStateManager {
     this.states.clear();
     this.steps.clear();
     this.metadata.clear();
-    this.events.clear();
+    this.stepLocks.clear();
     log('All data cleared');
-  }
-
-  /**
-   * Get event history (for test verification)
-   */
-  getEventHistory(operationId: string): any[][] {
-    return this.events.get(operationId) ?? [];
   }
 }
 

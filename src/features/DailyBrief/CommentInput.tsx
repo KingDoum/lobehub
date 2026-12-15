@@ -1,6 +1,5 @@
 import { ChatInput, Editor, SendButton, useEditor } from '@lobehub/editor/react';
-import { Button, Flexbox } from '@lobehub/ui';
-import { cssVar } from 'antd-style';
+import { Button, cssVar, Flexbox } from '@lobehub/ui';
 import { ChevronLeft } from 'lucide-react';
 import { memo, useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -41,7 +40,7 @@ const CommentInput = memo<CommentInputProps>(({ onSubmit, onCancel }) => {
             disabled={submitting}
             icon={ChevronLeft}
             size={'small'}
-            type={'text'}
+            variant={'ghost'}
             style={{
               color: cssVar.colorTextDescription,
             }}

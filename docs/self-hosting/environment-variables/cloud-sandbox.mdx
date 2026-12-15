@@ -1,6 +1,8 @@
 ---
 title: Configuring Cloud Sandbox
-description: Configure the built-in Cloud Sandbox provider, including Market and self-hosted Onlyboxes.
+description: >-
+  Configure the built-in Cloud Sandbox provider, including Market and
+  self-hosted Onlyboxes.
 tags:
   - Cloud Sandbox
   - Onlyboxes
@@ -31,6 +33,13 @@ Supported values:
 - Description: Base URL of the Market service. Leave it unset when using the official Market; set it only when connecting to a self-hosted or dedicated Market service.
 - Default: `https://market.lobehub.com`
 - Example: `https://market.example.com`
+
+### `MARKET_INTERNAL_URL`
+
+- Type: Optional
+- Description: Address the LobeHub server uses for its own requests to the Market service, such as a private network address that skips the public CDN and proxies. Sign-in and URLs returned to the browser keep using `MARKET_BASE_URL`. When unset, server requests use `MARKET_BASE_URL`.
+- Default: -
+- Example: `http://market:3000`
 
 ### `MARKET_TRUSTED_CLIENT_ID`
 
@@ -79,7 +88,7 @@ Supported values:
 - Type: Optional
 - Description: Lease duration for persistent terminal sessions created by the Cloud Sandbox provider.
 - Default: `900`
-- Example: `3600`
+- Example: `900`
 
 ## Market Configuration
 

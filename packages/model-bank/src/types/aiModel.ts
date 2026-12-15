@@ -1,6 +1,28 @@
 import { z } from 'zod';
 
-import { type ModelParamsSchema, type VideoModelParamsSchema } from '../standard-parameters';
+import {
+  type ModelParamsSchema,
+  type MusicModelParamsSchema,
+  type TTSModelParamsSchema,
+  type TTSVoice,
+  type VideoModelParamsSchema,
+} from '../standard-parameters';
+import {
+  LEGACY_EXTEND_PARAMS,
+  LEGACY_REASONING_EFFORT_KEYS,
+  migrateModelSettings,
+  type MigrateModelSettingsContext,
+} from './legacyReasoningEffort';
+import {
+  type AiModelReasoningEffortSettings,
+  AiModelReasoningEffortSettingsSchema,
+  type ReasoningEffortLevel,
+  ReasoningEffortLevelSchema,
+} from './reasoningEffort';
+
+export * from './chatImageResolution';
+export * from './legacyReasoningEffort';
+export * from './reasoningEffort';
 
 export type ModelPriceCurrency = 'CNY' | 'USD';
 
@@ -21,9 +43,18 @@ export const AiModelTypeSchema = z.enum([
   'video',
   'text2music',
   'realtime',
+  'decision',
 ] as const);
 
 export type AiModelType = z.infer<typeof AiModelTypeSchema>;
+
+export const AgentCompatibilitySchema = z
+  .object({
+    serverDefaultHeterogeneousProfiles: z.array(z.string().min(1)).optional(),
+  })
+  .passthrough();
+
+export type AgentCompatibility = z.infer<typeof AgentCompatibilitySchema>;
 
 /**
  * The speech-to-text model type was renamed from the legacy `stt` to the
@@ -162,13 +193,17 @@ export type PricingUnitName =
 
   // Video-based pricing units
   | 'videoInput'
-  | 'videoGeneration';
+  | 'videoGeneration'
+
+  // Music-based pricing units
+  | 'musicGeneration'; // for text-to-music models
 
 export type PricingUnitType =
   | 'millionTokens' // per 1M tokens
   | 'millionCharacters' // per 1M characters
   | 'image' // per image
   | 'video' // per video
+  | 'song' // per generated song (music models)
   | 'megapixel' // per megapixel
   | 'second'; // per second
 
@@ -190,6 +225,14 @@ export interface FixedPricingUnit extends PricingUnitBase {
 }
 
 export interface TieredPricingUnit extends PricingUnitBase {
+  /**
+   * How tiers apply to a quantity:
+   * - `volume` (default): the whole quantity is billed at the rate of the tier it falls into
+   *   (e.g. Google's long-context pricing)
+   * - `graduated`: each tier bills only the part of the quantity inside it, so a zero-rate first
+   *   tier expresses a free allowance (e.g. fal's 4,096 free reference tokens per request)
+   */
+  mode?: 'graduated' | 'volume';
   strategy: 'tiered';
   tiers: Array<{
     /**
@@ -224,8 +267,51 @@ export interface Pricing {
    * Fallback approximate per-video price (USD) when detailed pricing table is unavailable
    */
   approximatePricePerVideo?: number;
+  /**
+   * Positive model-specific audio input token rate used for duration-based pre-flight estimates.
+   * Authoritative billing continues to use provider-reported usage.
+   */
+  audioTokensPerSecond?: number;
   currency?: ModelPriceCurrency;
   units: PricingUnit[];
+}
+
+/**
+ * Where a benchmark dimension's raw value comes from. `lobehub` marks values
+ * derived from our own data (e.g. the price axis) rather than an external board.
+ */
+export type ModelRatingSource = 'artificial-analysis' | 'design-arena' | 'lmarena' | 'lobehub';
+
+export interface ModelBenchmarkScore {
+  /**
+   * raw value from the source platform (index points / Elo / tokens per second /
+   * credits per million tokens), kept for tooltips and offline re-normalization
+   */
+  raw?: number;
+  /**
+   * normalized 0-100 score; semantics are pool-relative (the strongest model in
+   * the rated pool scores 100 on that dimension), not an absolute capability value
+   */
+  score: number;
+  source: ModelRatingSource;
+  /** click-through target showing the source leaderboard */
+  sourceUrl: string;
+  /** date the raw value was collected (YYYY-MM-DD) */
+  updatedAt: string;
+}
+
+/**
+ * Per-dimension benchmark ratings rendered as a radar chart. Every dimension is
+ * optional — external leaderboards lag behind new models, so the UI must handle
+ * missing dimensions (grey them out / skip the radar below a coverage threshold).
+ */
+export interface ModelRating {
+  agentic?: ModelBenchmarkScore;
+  design?: ModelBenchmarkScore;
+  intelligence?: ModelBenchmarkScore;
+  price?: ModelBenchmarkScore;
+  speed?: ModelBenchmarkScore;
+  writing?: ModelBenchmarkScore;
 }
 
 export interface AIBaseModelCard {
@@ -252,6 +338,12 @@ export interface AIBaseModelCard {
   generation?: string;
   id: string;
   /**
+   * Whether this card is listed by the vendor that makes the model, so its `pricing` is the
+   * official list price. Resellers that list another vendor's model (e.g. DeepSeek on Qwen)
+   * leave it unset. Unset also means "not checked yet", so treat it as unknown, not as false.
+   */
+  isOfficial?: boolean;
+  /**
    * knowledge cutoff date (YYYY-MM). When the provider distinguishes a "reliable
    * knowledge cutoff" from the broader training-data cutoff, use the reliable one.
    */
@@ -276,7 +368,54 @@ export interface AIBaseModelCard {
 
 export const isAiModelVisible = (model: { visible?: boolean }) => model.visible !== false;
 
+/**
+ * User-level reasoning picks for a model instance (userId + providerId + modelId),
+ * stored under `ai_models.config.chatConfig` on the personal-scope row (workspaceId IS NULL).
+ * Topic pins and sub-agent overrides use the same shape.
+ *
+ * Field names mirror the same-named `LobeAgentChatConfig` fields so
+ * `applyModelExtendParams` can consume this object unchanged. The levels a model
+ * accepts and its default come from its card (`settings.reasoningEffort`).
+ */
+export interface AiModelReasoningConfig {
+  reasoningEffort?: ReasoningEffortLevel;
+  reasoningMode?: 'standard' | 'pro';
+}
+
+export const AiModelReasoningConfigSchema = z.object({
+  reasoningEffort: ReasoningEffortLevelSchema.optional(),
+  reasoningMode: z.enum(['standard', 'pro']).optional(),
+});
+
+/**
+ * `AiModelReasoningConfigSchema` for client writes. Released clients still send
+ * the per-model legacy keys (`gpt5_6ReasoningEffort`, `thinkingLevel`, ...),
+ * which the plain object schema would strip, saving an empty pick. This schema
+ * keeps them so the write path can move them to `reasoningEffort` with the
+ * model in hand (`translateLegacyReasoningConfig`). The declared type stays the
+ * current shape, which is all current callers may send.
+ */
+export const AiModelReasoningConfigWriteSchema = AiModelReasoningConfigSchema.extend(
+  Object.fromEntries(LEGACY_REASONING_EFFORT_KEYS.map((key) => [key, z.string().optional()])),
+) as unknown as z.ZodType<AiModelReasoningConfig, AiModelReasoningConfig>;
+
+/**
+ * The AiModelReasoningConfig keys, i.e. the chat config fields that are user-level
+ * per-model settings rather than agent settings.
+ */
+export const MODEL_REASONING_CONFIG_KEYS = Object.keys(
+  AiModelReasoningConfigSchema.shape,
+) as (keyof AiModelReasoningConfig)[];
+
+export const REASONING_MODES = ['standard', 'pro'] as const;
+
 export interface AiModelConfig {
+  /**
+   * User-level default reasoning params for this model instance; see
+   * AiModelReasoningConfig. Not synced from remote model lists.
+   */
+  chatConfig?: AiModelReasoningConfig;
+
   /**
    * used in azure and volcengine
    */
@@ -298,28 +437,10 @@ export type ExtendParamsType =
   | 'preserveThinking'
   | 'enableAdaptiveThinking'
   | 'disableContextCaching'
-  | 'effort'
-  | 'deepseekV4ReasoningEffort'
-  | 'reasoningEffort'
-  | 'gpt5ReasoningEffort'
-  | 'gpt5_1ReasoningEffort'
-  | 'gpt5_2ReasoningEffort'
-  | 'gpt5_2ProReasoningEffort'
-  | 'glm5_2ReasoningEffort'
-  | 'grok4_20ReasoningEffort'
-  | 'grok4_3ReasoningEffort'
-  | 'hy3ReasoningEffort'
-  | 'ring2_6ReasoningEffort'
-  | 'codexMaxReasoningEffort'
-  | 'opus47Effort'
-  | 'step3_5ReasoningEffort'
+  | 'reasoningMode'
   | 'textVerbosity'
   | 'thinking'
   | 'thinkingBudget'
-  | 'thinkingLevel'
-  | 'thinkingLevel2'
-  | 'thinkingLevel3'
-  | 'thinkingLevel4'
   | 'imageAspectRatio'
   | 'imageAspectRatio2'
   | 'imageResolution'
@@ -337,10 +458,20 @@ export interface AiModelSettings {
   disabledParams?: DisabledParamType[];
   extendParams?: ExtendParamsType[];
   /**
+   * The model's reasoning effort control: selectable levels and the default
+   * level sent when the user has not picked one.
+   */
+  reasoningEffort?: AiModelReasoningEffortSettings;
+  /**
    * How the model layer implements search
    */
   searchImpl?: ModelSearchImplementType;
   searchProvider?: string;
+  /**
+   * The user's default voice for a `tts` model, used when a speech request names no voice.
+   * Takes precedence over the card's `parameters.voice.default`.
+   */
+  ttsVoice?: string;
 }
 
 export const ExtendParamsTypeSchema = z.enum([
@@ -351,28 +482,10 @@ export const ExtendParamsTypeSchema = z.enum([
   'preserveThinking',
   'enableAdaptiveThinking',
   'disableContextCaching',
-  'effort',
-  'deepseekV4ReasoningEffort',
-  'reasoningEffort',
-  'gpt5ReasoningEffort',
-  'gpt5_1ReasoningEffort',
-  'gpt5_2ReasoningEffort',
-  'gpt5_2ProReasoningEffort',
-  'glm5_2ReasoningEffort',
-  'grok4_20ReasoningEffort',
-  'grok4_3ReasoningEffort',
-  'hy3ReasoningEffort',
-  'ring2_6ReasoningEffort',
-  'codexMaxReasoningEffort',
-  'opus47Effort',
-  'step3_5ReasoningEffort',
+  'reasoningMode',
   'textVerbosity',
   'thinking',
   'thinkingBudget',
-  'thinkingLevel',
-  'thinkingLevel2',
-  'thinkingLevel3',
-  'thinkingLevel4',
   'imageAspectRatio',
   'imageAspectRatio2',
   'imageResolution',
@@ -392,14 +505,51 @@ export const DisabledParamTypeSchema = z.enum([
 export const AiModelSettingsSchema = z.object({
   disabledParams: z.array(DisabledParamTypeSchema).optional(),
   extendParams: z.array(ExtendParamsTypeSchema).optional(),
+  reasoningEffort: AiModelReasoningEffortSettingsSchema.optional(),
   searchImpl: ModelSearchImplementTypeSchema.optional(),
   searchProvider: z.string().optional(),
+  ttsVoice: z.string().optional(),
 });
+
+/**
+ * `AiModelSettingsSchema` for client writes. Released clients still offer the
+ * legacy effort extend params (`gpt5ReasoningEffort`, ...) in the custom-model
+ * form, which `ExtendParamsTypeSchema` rejects; they are accepted here so the
+ * router can move them to `settings.reasoningEffort` (see `migrateModelSettings`).
+ */
+export const AiModelSettingsWriteSchema = AiModelSettingsSchema.extend({
+  extendParams: z
+    .array(z.union([ExtendParamsTypeSchema, z.enum(LEGACY_EXTEND_PARAMS as [string, ...string[]])]))
+    .optional(),
+});
+
+export type AiModelSettingsWrite = z.infer<typeof AiModelSettingsWriteSchema>;
+
+/**
+ * Moves the legacy effort extend params of a client-written `settings` to
+ * `settings.reasoningEffort`; `cardDeclaresEffort` as in `migrateModelSettings`.
+ */
+export const translateLegacyModelSettings = (
+  settings: AiModelSettingsWrite | undefined,
+  context: MigrateModelSettingsContext,
+): AiModelSettings | undefined => {
+  if (!settings) return;
+  return AiModelSettingsSchema.parse(migrateModelSettings(settings, context) ?? settings);
+};
+
+/** The part of the image `ModelParamsSchema` a chat card carries. */
+export type ChatModelParamsSchema = Pick<ModelParamsSchema, 'resolution'>;
 
 export interface AIChatModelCard extends AIBaseModelCard {
   abilities?: ModelAbilities;
+  agentCompatibility?: AgentCompatibility;
   config?: AiModelConfig;
   maxOutput?: number;
+  /**
+   * Same schema as the `:image` card. Chat reads only `resolution`: its `enum` lists the levels
+   * the chat `imageResolution` control offers and the runtime forwards (1K / 2K / 4K when absent).
+   */
+  parameters?: ChatModelParamsSchema;
   pricing?: Pricing;
   settings?: AiModelSettings;
   type: 'chat';
@@ -424,14 +574,47 @@ export interface AIVideoModelCard extends AIBaseModelCard {
   type: 'video';
 }
 
+export interface AIText2MusicModelCard extends AIBaseModelCard {
+  /**
+   * How many songs one request returns.
+   * Generation pre-creates this many result rows.
+   * @default 1
+   */
+  outputsPerRequest?: number;
+  /**
+   * Standard music parameters the model accepts and their allowed values.
+   */
+  parameters?: MusicModelParamsSchema;
+  pricing?: Pricing;
+  type: 'text2music';
+}
+
 export interface AITTSModelCard extends AIBaseModelCard {
+  /**
+   * Standard TTS parameters the model accepts and their allowed values.
+   */
+  parameters?: TTSModelParamsSchema;
   pricing?: Pricing;
   type: 'tts';
+  /**
+   * Voice catalog. `payload.voice` takes one of these ids.
+   */
+  voices?: TTSVoice[];
 }
 
 export interface AIASRModelCard extends AIBaseModelCard {
   pricing?: Pricing;
   type: 'asr';
+}
+
+/**
+ * Decision models answer caller-defined typed questions with calibrated probabilities
+ * instead of generating text, and are called through `decide` rather than `chat`.
+ * @see https://openrouter.ai/docs/guides/community/jev
+ */
+export interface AIDecisionModelCard extends AIBaseModelCard {
+  pricing?: Pricing;
+  type: 'decision';
 }
 
 export interface AIRealtimeModelCard extends AIBaseModelCard {
@@ -464,15 +647,21 @@ export interface AIRealtimeModelCard extends AIBaseModelCard {
 
 export interface AiFullModelCard extends AIBaseModelCard {
   abilities?: ModelAbilities;
+  agentCompatibility?: AgentCompatibility;
   config?: AiModelConfig;
   contextWindowTokens?: number;
   displayName?: string;
   id: string;
   maxDimension?: number;
-  parameters?: ModelParamsSchema;
+  /** Songs returned per request, for `text2music` models. */
+  outputsPerRequest?: number;
+  /** Image generation params, standard TTS params for `tts`, music params for `text2music`, or a chat card's `resolution`. */
+  parameters?:
+    ModelParamsSchema | TTSModelParamsSchema | MusicModelParamsSchema | ChatModelParamsSchema;
   pricing?: Pricing;
   settings?: AiModelSettings;
   type: AiModelType;
+  voices?: TTSVoice[];
 }
 
 export interface LobeDefaultAiModelListItem extends AiFullModelCard {
@@ -502,26 +691,33 @@ export type CreateAiModelParams = z.infer<typeof CreateAiModelSchema>;
 
 export interface AiProviderModelListItem {
   abilities?: ModelAbilities;
+  agentCompatibility?: AgentCompatibility;
   config?: AiModelConfig;
   contextWindowTokens?: number;
+  description?: string;
   displayName?: string;
   enabled: boolean;
   family?: string;
   generation?: string;
   id: string;
   knowledgeCutoff?: string;
-  parameters?: ModelParamsSchema;
+  parameters?: ModelParamsSchema | ChatModelParamsSchema;
   pricing?: Pricing;
   releasedAt?: string;
   settings?: AiModelSettings;
   source?: AiModelSourceType;
   type: AiModelType;
   visible?: boolean;
+  /** Voice catalog of a built-in `tts` model, carried over from its card. */
+  voices?: TTSVoice[];
 }
 
 // Update
 export const UpdateAiModelSchema = z.object({
   abilities: AiModelAbilitiesSchema.optional(),
+  // NOTE: `chatConfig` is deliberately NOT accepted here — model-instance reasoning
+  // defaults go through the dedicated updateAiModelReasoningConfig procedure so the
+  // generic update path can never carry (and thus never stomp) that namespace.
   config: z
     .object({
       deploymentName: z.string().optional(),
@@ -591,7 +787,9 @@ export interface EnabledAiModel {
   generation?: string;
   id: string;
   knowledgeCutoff?: string;
-  parameters?: ModelParamsSchema;
+  maxOutput?: number;
+  /** Image generation params, or standard TTS params for `tts` models. */
+  parameters?: ModelParamsSchema | TTSModelParamsSchema | ChatModelParamsSchema;
   pricing?: Pricing;
   providerId: string;
   releasedAt?: string;

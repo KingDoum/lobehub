@@ -6,6 +6,11 @@ import pc from 'picocolors';
 import { getTrpcClient } from '../api/client';
 import { confirm, outputJson, printTable, timeAgo, truncate } from '../utils/format';
 import { log } from '../utils/logger';
+import { resolveUrlBuilder, resourcePath, withUrls } from './resourceUrl';
+import { registerTopicExportCommand } from './topic/export';
+import { registerTopicLifecycleCommands } from './topic/lifecycle';
+import { registerTopicSendCommand } from './topic/send';
+import { registerTopicViewCommand } from './topic/view';
 
 export function registerTopicCommand(program: Command) {
   const topic = program.command('topic').description('Manage conversation topics');
@@ -16,6 +21,14 @@ export function registerTopicCommand(program: Command) {
     .command('list')
     .description('List topics')
     .option('--agent-id <id>', 'Filter by agent ID')
+    .option(
+      '--parent-topic-id <tpc_id>',
+      'Only the topics opened from this one (its child topics), whatever their agent',
+    )
+    .option(
+      '--opened-by-me',
+      'Only the topics this conversation opened (--parent-topic-id from LOBEHUB_TOPIC_ID)',
+    )
     .option('-L, --limit <n>', 'Page size', '30')
     .option('-P, --page <n>', 'Page number', '1')
     .option('--json [fields]', 'Output JSON, optionally specify fields (comma-separated)')
@@ -24,12 +37,22 @@ export function registerTopicCommand(program: Command) {
         agentId?: string;
         json?: string | boolean;
         limit?: string;
+        openedByMe?: boolean;
         page?: string;
+        parentTopicId?: string;
       }) => {
+        const parentTopicId =
+          options.parentTopicId ?? (options.openedByMe ? process.env.LOBEHUB_TOPIC_ID : undefined);
+        if (options.openedByMe && !parentTopicId) {
+          log.error('--opened-by-me needs LOBEHUB_TOPIC_ID; pass --parent-topic-id instead.');
+          process.exit(1);
+          return;
+        }
         const client = await getTrpcClient();
 
         const input: Record<string, any> = {};
         if (options.agentId) input.agentId = options.agentId;
+        if (parentTopicId) input.openedByTopicId = parentTopicId;
         if (options.limit) input.pageSize = Number.parseInt(options.limit, 10);
         const page = options.page ? Number.parseInt(options.page, 10) : undefined;
         if (page !== undefined && page > 1) input.current = page - 1;
@@ -39,12 +62,31 @@ export function registerTopicCommand(program: Command) {
 
         if (options.json !== undefined) {
           const fields = typeof options.json === 'string' ? options.json : undefined;
-          outputJson(items, fields);
+          outputJson(
+            withUrls(items, await resolveUrlBuilder(client), (item: any) =>
+              resourcePath.topic({ ...item, agentId: item.agentId ?? options.agentId }),
+            ),
+            fields,
+          );
           return;
         }
 
         if (items.length === 0) {
           console.log('No topics found.');
+          return;
+        }
+
+        // Child topics may run other agents: say which.
+        if (parentTopicId) {
+          printTable(
+            items.map((t: any) => [
+              t.id || '',
+              truncate(t.title || 'Untitled', 50),
+              t.agentId || '',
+              t.updatedAt ? timeAgo(t.updatedAt) : '',
+            ]),
+            ['ID', 'TITLE', 'AGENT', 'UPDATED'],
+          );
           return;
         }
 
@@ -77,7 +119,12 @@ export function registerTopicCommand(program: Command) {
 
       if (options.json !== undefined) {
         const fields = typeof options.json === 'string' ? options.json : undefined;
-        outputJson(items, fields);
+        outputJson(
+          withUrls(items, await resolveUrlBuilder(client), (item: any) =>
+            resourcePath.topic({ ...item, agentId: item.agentId ?? options.agentId }),
+          ),
+          fields,
+        );
         return;
       }
 
@@ -315,7 +362,12 @@ export function registerTopicCommand(program: Command) {
 
       if (options.json !== undefined) {
         const fields = typeof options.json === 'string' ? options.json : undefined;
-        outputJson(items, fields);
+        outputJson(
+          withUrls(items, await resolveUrlBuilder(client), (item: any) =>
+            resourcePath.topic({ agentId: item.agent?.id, groupId: item.group?.id, id: item.id }),
+          ),
+          fields,
+        );
         return;
       }
 
@@ -333,169 +385,8 @@ export function registerTopicCommand(program: Command) {
       printTable(rows, ['ID', 'TITLE', 'UPDATED']);
     });
 
-  // ── view ──────────────────────────────────────────────
-
-  topic
-    .command('view <id>')
-    .description('View topic details and its messages')
-    .option('-L, --limit <n>', 'Max messages to fetch per page', '50')
-    .option('--from <n>', 'Show messages starting from this index (1-based)', '1')
-    .option('--to <n>', 'Show messages up to this index (inclusive)')
-    .option('--no-messages', 'Skip messages, show topic metadata only')
-    .option('--json', 'Output JSON')
-    .action(
-      async (
-        id: string,
-        options: {
-          from?: string;
-          json?: boolean;
-          limit?: string;
-          messages?: boolean;
-          to?: string;
-        },
-      ) => {
-        const client = await getTrpcClient();
-
-        // ── 1. Fetch topic detail (single query by id) ──
-        const topicDetail = await client.topic.getTopicDetail.query({ id } as any);
-
-        // ── 2. Fetch messages only when needed ──
-        if (options.messages === false) {
-          // --no-messages: skip message query entirely
-          if (options.json) {
-            console.log(JSON.stringify({ messages: [], topic: topicDetail ?? { id } }, null, 2));
-            return;
-          }
-          console.log('');
-          console.log(
-            `${pc.bold('Topic:')}   ${pc.cyan((topicDetail as any)?.title ?? id)}  ${pc.dim(`(${id})`)}`,
-          );
-          console.log('');
-          return;
-        }
-
-        const msgLimit = Number.parseInt(options.limit || '50', 10);
-        const msgResult = await client.message.getMessages.query({
-          pageSize: msgLimit,
-          topicId: id,
-        } as any);
-        const allMessages: any[] = Array.isArray(msgResult)
-          ? msgResult
-          : ((msgResult as any).items ?? []);
-
-        // Apply --from / --to slicing (1-based)
-        const fromIdx = Math.max(1, Number.parseInt(options.from || '1', 10)) - 1;
-        const toIdx = options.to ? Number.parseInt(options.to, 10) : allMessages.length;
-        const messages = allMessages.slice(fromIdx, toIdx);
-
-        if (options.json) {
-          console.log(
-            JSON.stringify(
-              {
-                messages: messages.map((m: any) => ({
-                  content: m.content ?? null,
-                  createdAt: m.createdAt ?? null,
-                  id: m.id,
-                  parentId: m.parentId ?? null,
-                  role: m.role,
-                  threadId: m.threadId ?? null,
-                  tools: m.tools ?? null,
-                })),
-                topic: { id },
-              },
-              null,
-              2,
-            ),
-          );
-          return;
-        }
-
-        // ── Header ──
-        const t = topicDetail as any;
-        console.log('');
-        console.log(`${pc.bold('Topic:')}   ${pc.cyan(t?.title ?? id)}  ${pc.dim(`(${id})`)}`);
-        if (t?.favorite) console.log(`${pc.bold('Favorite:')} ★`);
-        if (t?.updatedAt) console.log(`${pc.bold('Updated:')}  ${timeAgo(t.updatedAt)}`);
-        if (t?.status) console.log(`${pc.bold('Status:')}   ${t.status}`);
-        if (t?.model) console.log(`${pc.bold('Model:')}    ${t.model}${t.provider ? ` (${t.provider})` : ''}`);
-        console.log('');
-
-        // ── Messages ──
-        if (messages.length === 0) {
-          console.log(pc.dim('  (no messages)'));
-          return;
-        }
-
-        // Build parentId → children map for thread display
-        const childrenOf = new Map<string | null, any[]>();
-        for (const m of messages) {
-          const key = m.parentId ?? null;
-          if (!childrenOf.has(key)) childrenOf.set(key, []);
-          childrenOf.get(key)!.push(m);
-        }
-
-        const printMessage = (m: any, depth: number) => {
-          const indent = '  '.repeat(depth + 1);
-          const roleLabel =
-            m.role === 'user'
-              ? pc.green('user     ')
-              : m.role === 'tool'
-                ? pc.yellow('tool     ')
-                : pc.blue('assistant');
-          const threadMark = depth > 0 ? pc.dim('↳ ') : '';
-
-          // Full content (no truncation)
-          const content = (m.content || '').trim();
-          if (content) {
-            console.log(`${indent}${threadMark}${roleLabel}  ${content}`);
-          }
-
-          // Tool calls (assistant requesting tools)
-          if (m.tools && Array.isArray(m.tools) && m.tools.length > 0) {
-            for (const tool of m.tools) {
-              const toolName = tool.function?.name ?? tool.id ?? 'unknown';
-              const toolArgs = tool.function?.arguments
-                ? (() => {
-                    try {
-                      return JSON.stringify(JSON.parse(tool.function.arguments), null, 2)
-                        .split('\n')
-                        .map((l: string) => `${indent}    ${l}`)
-                        .join('\n');
-                    } catch {
-                      return `${indent}    ${tool.function.arguments}`;
-                    }
-                  })()
-                : '';
-              console.log(`${indent}  ${pc.yellow('⚙')} ${pc.bold(toolName)}`);
-              if (toolArgs) console.log(toolArgs);
-            }
-          }
-
-          // Render thread children recursively
-          const children = childrenOf.get(m.id) ?? [];
-          for (const child of children) {
-            printMessage(child, depth + 1);
-          }
-        };
-
-        // Print only top-level messages (parentId === null/undefined, or parentId not in current page)
-        const msgIds = new Set(messages.map((m: any) => m.id));
-        const topLevel = messages.filter(
-          (m: any) => !m.parentId || !msgIds.has(m.parentId),
-        );
-
-        for (const m of topLevel) {
-          printMessage(m, 0);
-        }
-
-        if (allMessages.length > msgLimit) {
-          console.log('');
-          console.log(
-            pc.dim(
-              `  … total ${allMessages.length} messages, showing ${fromIdx + 1}–${Math.min(toIdx, allMessages.length)}. Use -L / --from / --to to paginate.`,
-            ),
-          );
-        }
-      },
-    );
+  registerTopicExportCommand(topic);
+  registerTopicViewCommand(topic);
+  registerTopicSendCommand(topic);
+  registerTopicLifecycleCommands(topic);
 }

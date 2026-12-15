@@ -5,9 +5,11 @@ import { LinkIcon, Trash2Icon } from 'lucide-react';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import AsyncError from '@/components/AsyncError';
 import { usePermission } from '@/hooks/usePermission';
 
 import { createMessengerLinkModal } from '../LinkModal';
+import { MessengerPushSection } from './MessengerPush';
 import {
   DetailLayout,
   IntegrationDetailSkeleton,
@@ -21,7 +23,7 @@ interface TelegramDetailProps {
   appId?: string;
   botUsername?: string;
   name: string;
-  onBack: () => void;
+  onBack?: () => void;
 }
 
 // Telegram is the only remaining global-token bot with no install audit list,
@@ -34,13 +36,14 @@ const TelegramDetail = memo<TelegramDetailProps>(({ appId, botUsername, name, on
 
   const data = useMessengerData('telegram');
   const { handleSetActive, handleUnlink } = useLinkActions({
-    installationsMutate: data.installationsMutate,
-    linksMutate: data.linksMutate,
     name,
     platform: 'telegram',
   });
 
-  if (data.isInitialLoading) return <IntegrationDetailSkeleton withNestedContent />;
+  if (data.error && data.isInitialLoading)
+    return <AsyncError error={data.error} variant={'block'} onRetry={data.mutate} />;
+  if (data.isInitialLoading)
+    return <IntegrationDetailSkeleton withNestedContent platform={'telegram'} />;
 
   const { links } = data;
   const hasLinks = links.length > 0;
@@ -65,7 +68,7 @@ const TelegramDetail = memo<TelegramDetailProps>(({ appId, botUsername, name, on
     <Button
       disabled={!canCreate || !canEdit}
       icon={<Icon icon={LinkIcon} />}
-      type="primary"
+      variant="primary"
       onClick={handleOpenLink}
     >
       {t('messenger.linkCta')}
@@ -78,6 +81,9 @@ const TelegramDetail = memo<TelegramDetailProps>(({ appId, botUsername, name, on
       headerAction={headerAction}
       name={name}
       platform="telegram"
+      extraSections={
+        hasLinks ? <MessengerPushSection name={name} platform="telegram" /> : undefined
+      }
       onBack={onBack}
     >
       {link ? (

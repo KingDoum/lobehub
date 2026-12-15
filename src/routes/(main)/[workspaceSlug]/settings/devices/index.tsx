@@ -1,31 +1,46 @@
 'use client';
 
-import { Button, Icon } from '@lobehub/ui';
-import { MonitorUpIcon } from 'lucide-react';
 import { memo, useState } from 'react';
-import { useTranslation } from 'react-i18next';
+import { useParams } from 'react-router';
 
-import { DeviceConnectModal, DeviceManager } from '@/features/DeviceManager';
-import SettingHeader from '@/routes/(main)/settings/features/SettingHeader';
+import { DeviceConnectModal, DeviceDetailPage, DeviceManager } from '@/features/DeviceManager';
+import { useWorkspaceAwareNavigate } from '@/features/Workspace/useWorkspaceAwareNavigate';
 
+/**
+ * Workspace device settings: one list of the shared pool every member sees
+ * and the caller's own private enrollments, the private ones marked with a
+ * lock. A device enrolled from here registers as private
+ * (`lh connect … --workspace <id>` without `--public`); its card menu
+ * publishes it to the workspace.
+ */
 const WorkspaceDevicesSetting = memo(() => {
-  const { t } = useTranslation('setting');
   const [open, setOpen] = useState(false);
+  const { sub: deviceId } = useParams<{ sub?: string }>();
+  const navigate = useWorkspaceAwareNavigate();
+
+  if (deviceId)
+    return (
+      <DeviceDetailPage
+        deviceId={deviceId}
+        scope={'workspace'}
+        onBack={() => navigate('/settings/devices')}
+      />
+    );
 
   return (
     <>
-      <SettingHeader
-        title={t('tab.devices')}
-        extra={
-          <Button icon={<Icon icon={MonitorUpIcon} />} size={'small'} onClick={() => setOpen(true)}>
-            {t('devices.connectWizard.button')}
-          </Button>
-        }
+      <DeviceManager
+        scope={'workspace'}
+        onConnect={() => setOpen(true)}
+        onOpenDevice={(id) => navigate(`/settings/devices/${encodeURIComponent(id)}`)}
       />
 
-      <DeviceManager scope={'workspace'} onConnect={() => setOpen(true)} />
-
-      <DeviceConnectModal open={open} scope={'workspace'} onClose={() => setOpen(false)} />
+      <DeviceConnectModal
+        open={open}
+        scope={'workspace'}
+        visibility={'private'}
+        onClose={() => setOpen(false)}
+      />
     </>
   );
 });

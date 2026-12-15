@@ -1,8 +1,14 @@
 import { vi } from 'vitest';
 
+import { aiChatService } from '@/services/aiChat';
 import { chatService } from '@/services/chat';
 import { messageService } from '@/services/message';
-import { agentChatConfigSelectors, agentSelectors } from '@/store/agent/selectors';
+import {
+  agentByIdSelectors,
+  agentChatConfigSelectors,
+  agentSelectors,
+} from '@/store/agent/selectors';
+import { useToolStore } from '@/store/tool';
 
 import { useChatStore } from '../../../../store';
 import { messageMapKey } from '../../../../utils/messageMapKey';
@@ -25,6 +31,9 @@ export const setupMockSelectors = (
   // Mock getAgentConfigById to return config for any agentId
   const getAgentConfig = () => createMockAgentConfig(options.agentConfig);
   vi.spyOn(agentSelectors, 'getAgentConfigById').mockImplementation(() => getAgentConfig);
+  vi.spyOn(agentByIdSelectors, 'getAgentById').mockImplementation(
+    () => () => options.agentMeta || {},
+  );
 
   vi.spyOn(agentChatConfigSelectors, 'currentChatConfig').mockImplementation(() =>
     createMockChatConfig(options.chatConfig),
@@ -33,6 +42,8 @@ export const setupMockSelectors = (
   vi.spyOn(agentSelectors, 'currentAgentMeta').mockImplementation(
     () => options.agentMeta || { tags: [] },
   );
+
+  vi.spyOn(useToolStore.getState(), 'ensureAgentSkillsLoaded').mockResolvedValue(undefined);
 };
 
 /**
@@ -65,9 +76,23 @@ export const createMockAbortController = () => {
  * Setup spies for message service methods
  */
 export const spyOnMessageService = () => {
+  const batchMutateSpy = vi
+    .spyOn(messageService, 'batchMutate')
+    .mockImplementation(async (operations) => ({
+      results: operations.map((operation, index) => ({
+        id: operation.type === 'createMessage' ? operation.message.id : operation.id,
+        index,
+        success: true,
+        type: operation.type,
+      })),
+      success: true,
+    }));
   const createMessageSpy = vi
     .spyOn(messageService, 'createMessage')
-    .mockResolvedValue({ id: TEST_IDS.NEW_MESSAGE_ID, messages: [] });
+    .mockImplementation(async (params) => ({
+      id: TEST_IDS.NEW_MESSAGE_ID,
+      messages: [{ ...params, id: TEST_IDS.NEW_MESSAGE_ID } as any],
+    }));
   const updateMessageSpy = vi
     .spyOn(messageService, 'updateMessage')
     .mockResolvedValue({ messages: [], success: true });
@@ -82,6 +107,7 @@ export const spyOnMessageService = () => {
     .mockResolvedValue(undefined as any);
 
   return {
+    batchMutateSpy,
     createMessageSpy,
     removeMessageSpy,
     updateMessageErrorSpy,
@@ -108,6 +134,7 @@ export const spyOnChatService = () => {
  */
 export const resetTestEnvironment = () => {
   vi.clearAllMocks();
+  vi.spyOn(aiChatService, 'resolveConversationMode').mockResolvedValue('agent');
   useChatStore.setState(
     {
       activeAgentId: TEST_IDS.SESSION_ID,

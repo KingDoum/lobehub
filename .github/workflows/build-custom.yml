@@ -1,0 +1,153 @@
+name: Build Custom LobeHub Artifacts
+
+on:
+  push:
+    branches:
+      - 'release/v2.2.*'
+      - 'release/v2.3.*'
+  workflow_dispatch:
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+  NODE_VERSION: '24.16.0'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ github.ref_name }}
+            type=sha,format=short
+          labels: |
+            org.opencontainers.image.description=Custom LobeHub build with TOOL_RESULT_MAX_LENGTH and CRAWL_MAX_HTML_SIZE env vars
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          load: true
+          platforms: linux/amd64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Save image as artifact
+        run: |
+          # Find image by repository name (the image has multiple tags from metadata-action)
+          IMAGE=$(docker images "ghcr.io/kingdoum/lobehub" -q | head -1)
+          if [ -z "$IMAGE" ]; then
+            echo "ERROR: image not found locally"
+            docker images | head -10
+            exit 1
+          fi
+          docker save "$IMAGE" | gzip > lobe-image.tar.gz
+          echo "Image size: $(du -sh lobe-image.tar.gz | cut -f1)"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lobehub-custom-image
+          path: lobe-image.tar.gz
+          retention-days: 7
+
+  build-desktop-windows:
+    name: Build Windows Desktop
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      DESKTOP_APP_ID: com.kingdoum.lobehub-desktop
+      DESKTOP_DISABLE_AUTO_UPDATE: '1'
+      DESKTOP_DOWNLOAD_URL: https://lobe.113096.xyz:4443
+      DESKTOP_EXECUTABLE_NAME: LobeHubFork
+      DESKTOP_PACKAGE_NAME: lobehub-fork-desktop
+      DESKTOP_PRODUCT_NAME: LobeHub Fork
+      DESKTOP_PROTOCOL_SCHEME: kingdou-lobehub
+      DESKTOP_REMOTE_SERVER_URL: https://lobe.113096.xyz:4443
+      DEVICE_GATEWAY_URL: https://device-gateway.113096.xyz:4443
+      UPDATE_CHANNEL: stable
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup desktop build
+        uses: ./.github/actions/desktop-build-setup
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Resolve desktop version
+        id: version
+        shell: bash
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building Windows Desktop $version from ${GITHUB_SHA}"
+
+      - name: Set desktop package version
+        shell: bash
+        run: npm run workflow:set-desktop-version "${{ steps.version.outputs.version }}" stable
+
+      - name: Generate build-only server secrets
+        shell: bash
+        run: |
+          node -e 'console.log("KEY_VAULTS_SECRET=" + require("node:crypto").randomBytes(32).toString("base64"))' >> "$GITHUB_ENV"
+
+      - name: Build Windows installer
+        shell: bash
+        env:
+          RELEASE_NOTES: Custom fork build from ${{ github.sha }}
+          APP_URL: http://localhost:3015
+          DATABASE_URL: 'postgresql://postgres@localhost:5432/postgres'
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          TEMP: C:\temp
+          TMP: C:\temp
+        run: |
+          mkdir -p /c/temp
+          npm run desktop:package:app
+
+      - name: Verify Windows installer
+        shell: bash
+        run: |
+          installer="$(find apps/desktop/release -maxdepth 1 -type f -name '*.exe' -print -quit)"
+          test -n "$installer" || {
+            echo "No Windows installer was produced"
+            find apps/desktop/release -maxdepth 2 -type f -print || true
+            exit 1
+          }
+          echo "Windows installer: $installer"
+
+      - name: Upload Windows Desktop
+        uses: ./.github/actions/desktop-upload-artifacts
+        with:
+          artifact-name: lobehub-desktop-windows-${{ steps.version.outputs.version }}-${{ github.run_number }}
+          retention-days: 14

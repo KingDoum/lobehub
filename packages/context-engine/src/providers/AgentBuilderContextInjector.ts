@@ -14,6 +14,15 @@ const log = debug('context-engine:provider:AgentBuilderContextInjector');
 
 const SYSTEM_ROLE_CONTEXT_PREVIEW_LENGTH = 10_000;
 
+/** The chatConfig fields `updateAgentConfig` lets the builder change (see its manifest). */
+const CHAT_CONFIG_CONTEXT_FIELDS = [
+  'enableCompressHistory',
+  'enableHistoryCount',
+  'enableReasoning',
+  'enableStreaming',
+  'historyCount',
+] as const;
+
 /**
  * Official tool item for Agent Builder context
  */
@@ -52,6 +61,8 @@ export interface AgentBuilderContext {
     avatar?: string;
     backgroundColor?: string;
     description?: string;
+    /** The agent's personal name, as opposed to `title` (the role it plays) */
+    name?: string;
     tags?: string[];
     title?: string;
   };
@@ -76,7 +87,13 @@ const defaultFormatAgentContext = (context: AgentBuilderContext): string => {
 
   // Add meta section
   if (context.meta) {
-    const metaFields: string[] = [];
+    // `<name>` leads and always carries a usable label: an agent with no personal
+    // name falls back to its role, the same rule the UI renders by. An empty
+    // element was tried first and rejected — it made the builder treat "no name"
+    // as a hole to fill, when the product answer is simply to use the role.
+    const metaFields: string[] = [
+      `  <name>${escapeXml(context.meta.name?.trim() || context.meta.title?.trim() || '')}</name>`,
+    ];
     if (context.meta.title) metaFields.push(`  <title>${escapeXml(context.meta.title)}</title>`);
     if (context.meta.description)
       metaFields.push(`  <description>${escapeXml(context.meta.description)}</description>`);
@@ -87,9 +104,7 @@ const defaultFormatAgentContext = (context: AgentBuilderContext): string => {
     if (context.meta.tags && context.meta.tags.length > 0)
       metaFields.push(`  <tags>${context.meta.tags.join(', ')}</tags>`);
 
-    if (metaFields.length > 0) {
-      parts.push(`<agent_meta>\n${metaFields.join('\n')}\n</agent_meta>`);
-    }
+    parts.push(`<agent_meta>\n${metaFields.join('\n')}\n</agent_meta>`);
   }
 
   // Add config section
@@ -113,6 +128,21 @@ const defaultFormatAgentContext = (context: AgentBuilderContext): string => {
         .join('\n');
       configFields.push(`  <openingQuestions>\n${questions}\n  </openingQuestions>`);
     }
+    const { chatConfig, params } = context.config;
+    const formatSettings = (tag: string, entries: [string, unknown][]) =>
+      `  <${tag}>\n${entries
+        .map(
+          ([key, value]) =>
+            `    <setting name="${escapeXml(key)}">${escapeXml(typeof value === 'object' ? JSON.stringify(value) : String(value))}</setting>`,
+        )
+        .join('\n')}\n  </${tag}>`;
+    const paramEntries = Object.entries(params ?? {}).filter(([, value]) => value !== undefined);
+    if (paramEntries.length > 0) configFields.push(formatSettings('params', paramEntries));
+    const chatConfigEntries = CHAT_CONFIG_CONTEXT_FIELDS.filter(
+      (key) => chatConfig?.[key] !== undefined,
+    ).map((key): [string, unknown] => [key, chatConfig![key]]);
+    if (chatConfigEntries.length > 0)
+      configFields.push(formatSettings('chatConfig', chatConfigEntries));
     if (context.config.systemRole) {
       const systemRole =
         context.config.systemRole.length > SYSTEM_ROLE_CONTEXT_PREVIEW_LENGTH

@@ -1,5 +1,5 @@
 import { TRPCError } from '@trpc/server';
-import { DEFAULT_MODEL_PROVIDER_LIST } from 'model-bank/modelProviders';
+import { getDefaultModelProviderList } from 'model-bank/modelProviders';
 import { z } from 'zod';
 
 import { withScopedPermission } from '@/business/server/trpc-middlewares/rbacPermission';
@@ -8,6 +8,7 @@ import { AiProviderModel } from '@/database/models/aiProvider';
 import { router } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
+import { parseJwtExpiry } from '@/server/services/oauthDeviceFlow';
 import {
   getOAuthService,
   GithubCopilotOAuthService,
@@ -15,7 +16,6 @@ import {
 
 const oauthProcedure = wsCompatProcedure.use(serverDatabase).use(async (opts) => {
   const { ctx } = opts;
-  const wsId = ctx.workspaceId ?? undefined;
   const gateKeeper = await KeyVaultsGateKeeper.initWithEnvKey();
 
   return opts.next({
@@ -31,7 +31,7 @@ const oauthWriteProcedure = oauthProcedure.use(withScopedPermission('ai_provider
  * Get OAuth Device Flow config for a provider
  */
 function getOAuthConfig(providerId: string) {
-  const provider = DEFAULT_MODEL_PROVIDER_LIST.find((p) => p.id === providerId);
+  const provider = getDefaultModelProviderList().find((p) => p.id === providerId);
 
   if (!provider?.settings?.oauthDeviceFlow) {
     return null;
@@ -95,6 +95,7 @@ export const oauthDeviceFlowRouter = router({
         interval: deviceCodeResponse.interval,
         userCode: deviceCodeResponse.userCode,
         verificationUri: deviceCodeResponse.verificationUri,
+        verificationUriComplete: deviceCodeResponse.verificationUriComplete,
       };
     }),
 
@@ -159,15 +160,21 @@ export const oauthDeviceFlowRouter = router({
       const pollResult = await service.pollForToken(config, input.deviceCode);
 
       if (pollResult.status === 'success' && pollResult.tokens) {
+        // Expiry: prefer the explicit expires_in, fall back to the JWT exp
+        // claim — some providers (e.g. xAI) don't always return expires_in.
+        const expiresAt = pollResult.tokens.expiresIn
+          ? Date.now() + pollResult.tokens.expiresIn * 1000
+          : parseJwtExpiry(pollResult.tokens.accessToken);
+
         // Save tokens to keyVaults
         await ctx.aiProviderModel.updateConfig(
           input.providerId,
           {
             keyVaults: {
+              oauthAccountId: pollResult.tokens.accountId,
               oauthAccessToken: pollResult.tokens.accessToken,
-              oauthTokenExpiresAt: pollResult.tokens.expiresIn
-                ? String(Date.now() + pollResult.tokens.expiresIn * 1000)
-                : undefined,
+              oauthRefreshToken: pollResult.tokens.refreshToken,
+              oauthTokenExpiresAt: expiresAt ? String(expiresAt) : undefined,
             },
           },
           ctx.gateKeeper.encrypt,
@@ -193,7 +200,9 @@ export const oauthDeviceFlowRouter = router({
             bearerTokenExpiresAt: undefined,
             githubAvatarUrl: undefined,
             githubUsername: undefined,
+            oauthAccountId: undefined,
             oauthAccessToken: undefined,
+            oauthRefreshToken: undefined,
             oauthTokenExpiresAt: undefined,
           },
         },

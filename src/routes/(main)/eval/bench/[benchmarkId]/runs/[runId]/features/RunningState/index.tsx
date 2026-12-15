@@ -1,12 +1,13 @@
 'use client';
 
-import { Icon } from '@lobehub/ui';
-import { createStaticStyles, cx } from 'antd-style';
+import { createStaticStyles, cssVar, cx, Icon } from '@lobehub/ui';
 import { Brain, ChartBar, Loader2, MessageSquare } from 'lucide-react';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-const styles = createStaticStyles(({ css, cssVar }) => ({
+import { ICON_SIZE } from '@/const/iconSize';
+
+const styles = createStaticStyles(({ css }) => ({
   center: css`
     position: absolute;
     inset: 0;
@@ -18,7 +19,7 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
     width: 40px;
     height: 40px;
     margin: auto;
-    border-radius: 50%;
+    border-radius: 999px;
 
     color: ${cssVar.colorTextSecondary};
 
@@ -36,7 +37,7 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
   `,
   hint: css`
     margin-block-start: 24px;
-    font-size: 13px;
+    font-size: ${cssVar.fontSize};
     color: ${cssVar.colorTextQuaternary};
   `,
   icon: css`
@@ -49,7 +50,7 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
 
     width: 30px;
     height: 30px;
-    border-radius: 8px;
+    border-radius: ${cssVar.borderRadius};
   `,
   icon1: css`
     inset-block-start: 15px;
@@ -75,7 +76,7 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
 
     margin: auto;
     border: 1px dashed ${cssVar.colorBorderSecondary};
-    border-radius: 50%;
+    border-radius: 999px;
   `,
   orbit1: css`
     width: 200px;
@@ -105,6 +106,10 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
     }
 
     animation: orbit-spin 20s linear infinite;
+
+    @media (prefers-reduced-motion: reduce) {
+      animation: none;
+    }
   `,
   spinner: css`
     @keyframes spin {
@@ -118,6 +123,10 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
     }
 
     animation: spin 1.5s linear infinite;
+
+    @media (prefers-reduced-motion: reduce) {
+      animation: none;
+    }
   `,
 }));
 
@@ -131,16 +140,16 @@ const RunningState = memo(() => {
         <div className={cx(styles.orbit, styles.orbit2)} />
         <div className={cx(styles.orbit, styles.orbit3)} />
         <div className={cx(styles.icon, styles.icon1)}>
-          <Icon icon={Brain} size={16} />
+          <Icon icon={Brain} size={ICON_SIZE.md} />
         </div>
         <div className={cx(styles.icon, styles.icon2)}>
-          <Icon icon={MessageSquare} size={16} />
+          <Icon icon={MessageSquare} size={ICON_SIZE.md} />
         </div>
         <div className={cx(styles.icon, styles.icon3)}>
-          <Icon icon={ChartBar} size={16} />
+          <Icon icon={ChartBar} size={ICON_SIZE.md} />
         </div>
         <div className={styles.center}>
-          <Icon className={styles.spinner} icon={Loader2} size={18} />
+          <Icon className={styles.spinner} icon={Loader2} size={ICON_SIZE.lg} />
         </div>
       </div>
       <div className={styles.hint}>{t('run.running.hint')}</div>

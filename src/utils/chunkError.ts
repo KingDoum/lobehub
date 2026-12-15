@@ -25,16 +25,40 @@ export function isChunkLoadError(error: unknown): boolean {
 
 const RELOAD_KEY = 'lobe-chunk-reload';
 
+const notifiedErrors = new WeakSet<object>();
+let reloadScheduled = false;
+
+// One failed import() surfaces several times — `vite:preloadError`, then the
+// rethrown `unhandledrejection`, then the router ErrorBoundary render — all
+// carrying the same Error instance. Only the first one may act on it.
+function isAlreadyNotified(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  if (notifiedErrors.has(error)) return true;
+
+  notifiedErrors.add(error);
+  return false;
+}
+
 /**
- * Auto-reload on chunk load error. Uses sessionStorage to prevent infinite reload loops.
+ * Reload immediately on the first chunk error, then delay subsequent attempts.
  */
-export function notifyChunkError(): void {
-  const reloaded = sessionStorage.getItem(RELOAD_KEY);
-  if (reloaded) {
-    sessionStorage.removeItem(RELOAD_KEY);
-    toast.error('There is a new version for the web app. Refresh the page to update');
+export function notifyChunkError(error?: unknown): void {
+  if (isAlreadyNotified(error)) return;
+
+  // Persist the first attempt so subsequent failures show the update toast
+  // for five seconds before retrying the reload.
+  if (sessionStorage.getItem(RELOAD_KEY)) {
+    toast.error({
+      description: 'There is a new version for the web app. Refresh the page to update',
+      id: 'lobe-chunk-error',
+    });
+    if (!reloadScheduled) {
+      reloadScheduled = true;
+      window.setTimeout(() => window.location.reload(), 5000);
+    }
     return;
   }
+
   sessionStorage.setItem(RELOAD_KEY, '1');
   window.location.reload();
 }

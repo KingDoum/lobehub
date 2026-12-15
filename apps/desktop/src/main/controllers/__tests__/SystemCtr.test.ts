@@ -1,5 +1,5 @@
 import type { ThemeMode } from '@lobechat/electron-client-ipc';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { App } from '@/core/App';
 import type { IpcContext } from '@/utils/ipc';
@@ -8,21 +8,28 @@ import { __resetMacPermissionsModuleCache, __setMacPermissionsModule } from '@/u
 
 import SystemController from '../SystemCtr';
 
-const { ipcHandlers, ipcMainHandleMock, permissionsMock } = vi.hoisted(() => {
-  const handlers = new Map<string, (event: any, ...args: any[]) => any>();
-  const handle = vi.fn((channel: string, handler: any) => {
-    handlers.set(channel, handler);
-  });
-  const permissions = {
-    askForAccessibilityAccess: vi.fn(() => undefined),
-    askForCameraAccess: vi.fn(() => Promise.resolve('authorized')),
-    askForFullDiskAccess: vi.fn(() => undefined),
-    askForMicrophoneAccess: vi.fn(() => Promise.resolve('authorized')),
-    askForScreenCaptureAccess: vi.fn(() => undefined),
-    getAuthStatus: vi.fn(() => 'authorized'),
-  };
-  return { ipcHandlers: handlers, ipcMainHandleMock: handle, permissionsMock: permissions };
-});
+const { fontListGetFonts2Mock, ipcHandlers, ipcMainHandleMock, permissionsMock } = vi.hoisted(
+  () => {
+    const handlers = new Map<string, (event: any, ...args: any[]) => any>();
+    const handle = vi.fn((channel: string, handler: any) => {
+      handlers.set(channel, handler);
+    });
+    const permissions = {
+      askForAccessibilityAccess: vi.fn(() => undefined),
+      askForCameraAccess: vi.fn(() => Promise.resolve('authorized')),
+      askForFullDiskAccess: vi.fn(() => undefined),
+      askForMicrophoneAccess: vi.fn(() => Promise.resolve('authorized')),
+      askForScreenCaptureAccess: vi.fn(() => undefined),
+      getAuthStatus: vi.fn(() => 'authorized'),
+    };
+    return {
+      fontListGetFonts2Mock: vi.fn(),
+      ipcHandlers: handlers,
+      ipcMainHandleMock: handle,
+      permissionsMock: permissions,
+    };
+  },
+);
 
 const invokeIpc = async <T = any>(
   channel: string,
@@ -34,6 +41,8 @@ const invokeIpc = async <T = any>(
 
   const fakeEvent = {
     sender: context?.sender ?? ({ id: 'test' } as any),
+    // IpcHandler only serves the renderer's top-level frame.
+    senderFrame: { parent: null, url: 'app://renderer/' },
   };
 
   if (payload === undefined) {
@@ -43,22 +52,15 @@ const invokeIpc = async <T = any>(
   return handler(fakeEvent, payload);
 };
 
-// Mock logger
-vi.mock('@/utils/logger', () => ({
-  createLogger: () => ({
-    debug: vi.fn(),
-    error: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-  }),
-}));
-
 // Mock electron
 vi.mock('electron', () => ({
   app: {
     getAppPath: vi.fn(() => '/mock/app/path'),
     getLocale: vi.fn(() => 'en-US'),
     getPath: vi.fn((name: string) => `/mock/path/${name}`),
+    getPreferredSystemLanguages: vi.fn(() => ['en-US']),
+    getVersion: vi.fn(() => '2.0.0'),
+    isPackaged: false,
   },
   desktopCapturer: {
     getSources: vi.fn(async () => []),
@@ -76,6 +78,8 @@ vi.mock('electron', () => ({
   },
   shell: {
     openExternal: vi.fn().mockResolvedValue(undefined),
+    openPath: vi.fn().mockResolvedValue(''),
+    showItemInFolder: vi.fn(),
   },
   systemPreferences: {
     askForMediaAccess: vi.fn(async () => true),
@@ -84,9 +88,47 @@ vi.mock('electron', () => ({
   },
 }));
 
-// Mock electron-is
-vi.mock('electron-is', () => ({
+const structuredLogMock = vi.hoisted(() => ({
+  flushStructuredLogs: vi.fn(async () => {}),
+  getStructuredLogDirectory: vi.fn(() => '/mock/path/userData/logs'),
+}));
+vi.mock('@/utils/structuredLog', () => structuredLogMock);
+
+const debugLoggingMock = vi.hoisted(() => ({ setDebugLogging: vi.fn() }));
+vi.mock('@/modules/debugLogging', () => debugLoggingMock);
+
+const diagnosticsBundleMock = vi.hoisted(() => ({
+  writeDiagnosticsBundle: vi.fn(async ({ outputDirectory }: { outputDirectory: string }) => ({
+    fileName: 'LobeHub-diagnostics-20261113-080000.zip',
+    filePath: `${outputDirectory}/LobeHub-diagnostics-20261113-080000.zip`,
+    size: 2048,
+  })),
+}));
+vi.mock('@/modules/diagnostics/bundle', () => diagnosticsBundleMock);
+vi.mock('@/modules/updater/configs', () => ({
+  AUTO_UPDATE_DISABLED: false,
+  BUILD_CHANNEL: 'stable',
+}));
+
+const remoteDebuggingMock = vi.hoisted(() => ({
+  REMOTE_DEBUGGING_PORT: 9222,
+  getRemoteDebuggingLaunchState: vi.fn(() => ({ active: false, openedByLaunchOption: false })),
+}));
+vi.mock('@/modules/remoteDebugging', () => remoteDebuggingMock);
+
+// Mock platform detection
+vi.mock('@/utils/platform', () => ({
   macOS: vi.fn(() => true),
+}));
+
+// Sever RemoteServerConfigCtr's heavy import chain — the class only serves as
+// the getController token here, and mockApp.getController ignores it anyway.
+vi.mock('../RemoteServerConfigCtr', () => ({
+  default: class MockRemoteServerConfigCtr {},
+}));
+
+vi.mock('font-list', () => ({
+  getFonts2: fontListGetFonts2Mock,
 }));
 
 // Mock node-mac-permissions
@@ -118,10 +160,23 @@ const mockI18n = {
   ns: vi.fn((namespace: string) => (key: string) => `${namespace}.${key}`),
 };
 
+const mockGetDesktopBootstrapIdentity = vi.fn(() => ({
+  isIdentityResolved: true,
+  userId: 'user_1',
+}));
+
+const mockPermissionGuide = {
+  open: vi.fn(async (_permission: string) => false),
+};
+
 const mockApp = {
   appStoragePath: '/mock/storage',
   browserManager: mockBrowserManager,
+  getController: vi.fn(() => ({
+    getDesktopBootstrapIdentity: mockGetDesktopBootstrapIdentity,
+  })),
   i18n: mockI18n,
+  permissionGuide: mockPermissionGuide,
   storeManager: mockStoreManager,
 } as unknown as App;
 
@@ -136,6 +191,8 @@ describe('SystemController', () => {
     // Reset and inject mock permissions module for testing
     __resetMacPermissionsModuleCache();
     __setMacPermissionsModule(permissionsMock as any);
+    fontListGetFonts2Mock.mockResolvedValue([]);
+    mockPermissionGuide.open.mockResolvedValue(false);
     controller = new SystemController(mockApp);
   });
 
@@ -158,6 +215,235 @@ describe('SystemController', () => {
         },
       });
     });
+
+    it('omits user folders that Electron cannot resolve instead of throwing', async () => {
+      const { app } = await import('electron');
+      const getPath = vi.mocked(app.getPath);
+      const original = getPath.getMockImplementation();
+      getPath.mockImplementation((name: string) => {
+        if (name === 'pictures') throw new Error("Failed to get 'pictures' path");
+        return `/mock/path/${name}`;
+      });
+
+      try {
+        const result = await invokeIpc('system.getAppState');
+
+        expect(result.userPath.pictures).toBeUndefined();
+        expect(result.userPath.home).toBe('/mock/path/home');
+      } finally {
+        getPath.mockImplementation(original!);
+      }
+    });
+  });
+
+  describe('desktop onboarding', () => {
+    it('persists the explicit completion state', async () => {
+      await invokeIpc('system.setDesktopOnboardingCompleted', true);
+
+      expect(mockStoreManager.set).toHaveBeenCalledWith('desktopOnboardingCompleted', true);
+    });
+  });
+
+  describe('debug logging', () => {
+    // `const/dir` reads `isPackaged` at import, so flip it only around these cases.
+    beforeEach(async () => {
+      const { app } = await import('electron');
+      Object.assign(app, { isPackaged: true });
+    });
+    afterEach(async () => {
+      const { app } = await import('electron');
+      Object.assign(app, { isPackaged: false });
+    });
+
+    it('reports the persisted setting for a packaged build', async () => {
+      mockStoreManager.get.mockReturnValueOnce(true);
+
+      expect(await invokeIpc('system.getDebugLoggingSettings')).toEqual({
+        alwaysOn: false,
+        enabled: true,
+      });
+    });
+
+    it('reports when a timed setting turns itself off', async () => {
+      mockStoreManager.get.mockReturnValueOnce(true).mockReturnValueOnce(1_800_000_000_000);
+
+      expect(await invokeIpc('system.getDebugLoggingSettings')).toEqual({
+        alwaysOn: false,
+        enabled: true,
+        expiresAt: 1_800_000_000_000,
+      });
+    });
+
+    it('applies the chosen duration and returns the new state', async () => {
+      mockStoreManager.get.mockReturnValueOnce(true);
+
+      const result = await invokeIpc('system.setDebugLogging', '24h');
+
+      expect(debugLoggingMock.setDebugLogging).toHaveBeenCalledWith(mockStoreManager, '24h');
+      expect(result).toMatchObject({ alwaysOn: false, enabled: true });
+    });
+
+    it('exports the diagnostics zip to Downloads and selects it', async () => {
+      const { shell } = await import('electron');
+
+      const result = await invokeIpc('system.exportDiagnostics');
+
+      expect(structuredLogMock.flushStructuredLogs).toHaveBeenCalled();
+      expect(diagnosticsBundleMock.writeDiagnosticsBundle).toHaveBeenCalledWith(
+        expect.objectContaining({
+          logDirectory: '/mock/path/userData/logs',
+          outputDirectory: '/mock/path/downloads',
+          systemInfo: expect.objectContaining({
+            app: expect.objectContaining({ isPackaged: true }),
+            os: expect.objectContaining({ platform: process.platform }),
+          }),
+        }),
+      );
+      expect(shell.showItemInFolder).toHaveBeenCalledWith(
+        '/mock/path/downloads/LobeHub-diagnostics-20261113-080000.zip',
+      );
+      expect(result).toMatchObject({ size: 2048 });
+    });
+
+    it('falls back to the log folder when Downloads cannot be written', async () => {
+      const { shell } = await import('electron');
+      diagnosticsBundleMock.writeDiagnosticsBundle.mockRejectedValueOnce(
+        Object.assign(new Error('EACCES'), { code: 'EACCES' }),
+      );
+
+      await invokeIpc('system.exportDiagnostics');
+
+      expect(diagnosticsBundleMock.writeDiagnosticsBundle).toHaveBeenLastCalledWith(
+        expect.objectContaining({ outputDirectory: '/mock/path/userData/logs' }),
+      );
+      expect(shell.showItemInFolder).toHaveBeenCalledWith(
+        '/mock/path/userData/logs/LobeHub-diagnostics-20261113-080000.zip',
+      );
+    });
+
+    it('opens the structured log directory', async () => {
+      const { shell } = await import('electron');
+      await invokeIpc('system.openLogDirectory');
+
+      expect(shell.openPath).toHaveBeenCalledWith('/mock/path/userData/logs');
+    });
+  });
+
+  describe('remote debugging', () => {
+    it('reports the persisted toggle with the current launch state', async () => {
+      mockStoreManager.get.mockReturnValueOnce(true);
+
+      expect(await invokeIpc('system.getRemoteDebuggingSettings')).toEqual({
+        active: false,
+        enabled: true,
+        openedByLaunchOption: false,
+        port: 9222,
+      });
+    });
+
+    it('persists the toggle for the next launch without opening CDP now', async () => {
+      mockStoreManager.get.mockReturnValueOnce(true);
+
+      const result = await invokeIpc('system.setRemoteDebuggingEnabled', true);
+
+      expect(mockStoreManager.set).toHaveBeenCalledWith('remoteDebuggingEnabled', true);
+      expect(result).toMatchObject({ active: false, enabled: true });
+    });
+  });
+
+  describe('setLastWorkspaceSlug', () => {
+    it("records the slug under the current account's entry", async () => {
+      mockStoreManager.get.mockReturnValueOnce({ user_2: 'other' });
+
+      await invokeIpc('system.setLastWorkspaceSlug', 'acme');
+
+      expect(mockStoreManager.set).toHaveBeenCalledWith('lastWorkspaceSlugByAccount', {
+        user_1: 'acme',
+        user_2: 'other',
+      });
+    });
+
+    it("clears only the current account's entry on personal scope", async () => {
+      mockStoreManager.get.mockReturnValueOnce({ user_1: 'acme', user_2: 'other' });
+
+      await invokeIpc('system.setLastWorkspaceSlug', null);
+
+      expect(mockStoreManager.set).toHaveBeenCalledWith('lastWorkspaceSlugByAccount', {
+        user_2: 'other',
+      });
+    });
+
+    it('does nothing when no account identity is available', async () => {
+      mockGetDesktopBootstrapIdentity.mockReturnValueOnce({ isIdentityResolved: true } as any);
+
+      await invokeIpc('system.setLastWorkspaceSlug', 'acme');
+
+      expect(mockStoreManager.set).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getSystemMonospaceFonts', () => {
+    it('returns sorted unique monospace families and caches the system query', async () => {
+      fontListGetFonts2Mock.mockResolvedValue([
+        { familyName: 'Inter', monospace: false, name: 'Inter' },
+        { familyName: ' Menlo ', monospace: true, name: ' Menlo ' },
+        { familyName: '"Courier New"', monospace: true, name: 'Courier New' },
+        { familyName: 'menlo', monospace: true, name: 'menlo' },
+        { familyName: '', monospace: true, name: '' },
+      ]);
+
+      const firstResult = await invokeIpc('system.getSystemMonospaceFonts');
+      const secondResult = await invokeIpc('system.getSystemMonospaceFonts');
+
+      expect(firstResult).toEqual([
+        { label: 'Courier New', value: '"Courier New"' },
+        { label: 'Menlo', value: 'Menlo' },
+      ]);
+      expect(secondResult).toEqual(firstResult);
+      expect(fontListGetFonts2Mock).toHaveBeenCalledOnce();
+      expect(fontListGetFonts2Mock).toHaveBeenCalledWith();
+    });
+  });
+
+  describe('permission drag guide', () => {
+    it('should guide accessibility through the drag panel without pre-registering the app', async () => {
+      mockPermissionGuide.open.mockResolvedValue(true);
+      permissionsMock.getAuthStatus.mockReturnValue('denied');
+
+      const result = await invokeIpc('system.requestAccessibilityAccess');
+
+      expect(mockPermissionGuide.open).toHaveBeenCalledWith('accessibility');
+      expect(permissionsMock.askForAccessibilityAccess).not.toHaveBeenCalled();
+      expect(result).toBe(false);
+
+      permissionsMock.getAuthStatus.mockReturnValue('authorized');
+    });
+
+    it('should guide screen recording without the system prompt', async () => {
+      mockPermissionGuide.open.mockResolvedValue(true);
+      permissionsMock.getAuthStatus.mockReturnValue('denied');
+
+      await invokeIpc('system.requestScreenAccess');
+
+      expect(mockPermissionGuide.open).toHaveBeenCalledWith('screen');
+      expect(permissionsMock.askForScreenCaptureAccess).not.toHaveBeenCalled();
+
+      permissionsMock.getAuthStatus.mockReturnValue('authorized');
+    });
+
+    it('should skip the Full Disk Access dialog when the guide opens', async () => {
+      const { dialog } = await import('electron');
+      mockPermissionGuide.open.mockResolvedValue(true);
+      permissionsMock.getAuthStatus.mockReturnValue('denied');
+
+      const result = await invokeIpc('system.promptFullDiskAccessIfNotGranted');
+
+      expect(result).toBe('opened_settings');
+      expect(mockPermissionGuide.open).toHaveBeenCalledWith('fullDisk');
+      expect(dialog.showMessageBox).not.toHaveBeenCalled();
+
+      permissionsMock.getAuthStatus.mockReturnValue('authorized');
+    });
   });
 
   describe('accessibility', () => {
@@ -172,7 +458,7 @@ describe('SystemController', () => {
     });
 
     it('should return true on non-macOS when requesting accessibility access', async () => {
-      const { macOS } = await import('electron-is');
+      const { macOS } = await import('@/utils/platform');
       vi.mocked(macOS).mockReturnValue(false);
       // Clear the injected module to simulate non-macOS behavior
       __setMacPermissionsModule(null);
@@ -231,7 +517,7 @@ describe('SystemController', () => {
     });
 
     it('should return true on non-macOS', async () => {
-      const { macOS } = await import('electron-is');
+      const { macOS } = await import('@/utils/platform');
       const { shell } = await import('electron');
       vi.mocked(macOS).mockReturnValue(false);
       // Clear the injected module to simulate non-macOS behavior
@@ -270,7 +556,7 @@ describe('SystemController', () => {
     });
 
     it('should return true on non-macOS and not open settings', async () => {
-      const { macOS } = await import('electron-is');
+      const { macOS } = await import('@/utils/platform');
       vi.mocked(macOS).mockReturnValue(false);
 
       const result = await invokeIpc('system.requestScreenAccess');
@@ -305,7 +591,7 @@ describe('SystemController', () => {
     });
 
     it('should return true on non-macOS', async () => {
-      const { macOS } = await import('electron-is');
+      const { macOS } = await import('@/utils/platform');
       vi.mocked(macOS).mockReturnValue(false);
 
       const result = await invokeIpc('system.getFullDiskAccessStatus');

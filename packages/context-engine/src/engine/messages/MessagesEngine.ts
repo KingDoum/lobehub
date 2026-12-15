@@ -1,10 +1,15 @@
+import { normalizeBuiltinToolIdentifier } from '@lobechat/types';
 import debug from 'debug';
 
 import type { OpenAIChatMessage } from '@/types/index';
 
 import { ContextEngine } from '../../pipeline';
+import { isModelPromptFeatureEnabled } from '../../policies/modelPromptPolicy';
 import {
+  ActivationResultTrimProcessor,
   AgentCouncilFlattenProcessor,
+  AgentSenderMessageProcessor,
+  cacheEconomicsForProvider,
   CompressedGroupRoleTransformProcessor,
   DisabledToolCallFilter,
   GroupMessageFlattenProcessor,
@@ -12,45 +17,66 @@ import {
   GroupRoleTransformProcessor,
   HistoryTruncateProcessor,
   InputTemplateProcessor,
+  LH_COMMAND_TOOL_IDENTIFIERS,
   MessageCleanupProcessor,
   MessageContentProcessor,
+  PlaceholderMessageFilterProcessor,
   PlaceholderVariablesProcessor,
   ReactionFeedbackProcessor,
+  RevokedDocumentResultFilter,
+  StaleToolResultTrimProcessor,
+  SubAgentResultMessageProcessor,
   SupervisorRoleRestoreProcessor,
   TaskCallbackMessageProcessor,
   TaskMessageProcessor,
   TasksFlattenProcessor,
+  ToolActivationAnchorProcessor,
   ToolCallProcessor,
   ToolMessageReorder,
   VerifyMessageProcessor,
 } from '../../processors';
 import {
+  A2UI_TOOL_ID,
   ActiveTopicDocumentContextInjector,
+  AgentAccountContextInjector,
   AgentBuilderContextInjector,
   AgentDocumentBeforeSystemInjector,
+  AgentDocumentChangesInjector,
   AgentDocumentContextInjector,
   AgentDocumentMessageInjector,
   AgentDocumentSystemAppendInjector,
   AgentDocumentSystemReplaceInjector,
+  AgentIdentityInjector,
   AgentManagementContextInjector,
   BotPlatformContextInjector,
+  ConnectorOwnershipInjector,
+  ContextSelectionsInjector,
   DiscordContextProvider,
+  DocumentReferenceContextInjector,
   EvalContextSystemInjector,
+  ExpertiseContextInjector,
   ForceFinishSummaryInjector,
+  GoalContextSyntheticInjector,
   GroupAgentBuilderContextInjector,
   GroupContextInjector,
   HistorySummaryProvider,
+  InlineVisualsProvider,
   KnowledgeInjector,
   LocalSystemToolSnapshotInjector,
-  ModelKnowledgeCutoffProvider,
-  OnboardingActionHintInjector,
-  OnboardingContextInjector,
-  OnboardingSyntheticStateInjector,
-  PageEditorContextInjector,
-  PageSelectionsInjector,
+  ModelInfoProvider,
   PlanInjector,
+  ProjectContextInjector,
+  ProjectInstructionsInjector,
+  RuntimeAdditionalContextProvider,
+  SandboxChangesInjector,
+  selectActivatedSkills,
   SelectedSkillInjector,
+  selectToolPromptManifests,
+  SKILL_STORE_TOOL_ID,
+  SkillChangesInjector,
   SkillContextProvider,
+  SkillImportRouteInjector,
+  SourceDeviceInjector,
   SystemDateProvider,
   SystemRoleInjector,
   TaskManagerContextInjector,
@@ -59,13 +85,25 @@ import {
   ToolSystemRoleProvider,
   TopicReferenceContextInjector,
   UserMemoryInjector,
+  WorkspaceContextInjector,
 } from '../../providers';
 import { SelectedToolInjector } from '../../providers/SelectedToolInjector';
 import type { ContextProcessor } from '../../types';
+import { parseReferDocumentTags } from '../documentReference';
 import { ToolNameResolver } from '../tools';
+import { generateToolsFromManifest } from '../tools/utils';
+import { parseReferTopicTags } from '../topicReference';
+import { ContextReplayCoordinator } from './contextReplay';
+import { prepareContextReplay } from './contextReplay/access';
 import type { MessagesEngineParams, MessagesEngineResult } from './types';
 
 const log = debug('context-engine:MessagesEngine');
+
+/** `AttachmentsIdentifier` from `@lobechat/builtin-tool-attachments`, inlined to avoid a package cycle */
+const ATTACHMENTS_TOOL_ID = 'lobe-attachments';
+const AGENT_DOCUMENTS_TOOL_ID = 'lobe-agent-documents';
+/** `SkillsIdentifier` from `@lobechat/builtin-tool-skills`, inlined for the same reason */
+const SKILLS_TOOL_ID = 'builtin-skills';
 
 /**
  * MessagesEngine - High-level message processing engine
@@ -104,6 +142,7 @@ export class MessagesEngine {
    * Process messages and return OpenAI-compatible format
    */
   async process(): Promise<MessagesEngineResult> {
+    this.params = await prepareContextReplay(this.params);
     const pipeline = this.buildPipeline();
     const result = await pipeline.process({ messages: this.params.messages });
 
@@ -127,7 +166,22 @@ export class MessagesEngine {
    * Build the processing pipeline based on configuration
    */
   private buildPipeline(): ContextEngine {
-    const processors = this.buildProcessors();
+    let processors = this.buildProcessors();
+    if (this.params.contextReplay) {
+      const replay = new ContextReplayCoordinator(
+        this.params.contextReplay,
+        this.params.contextReplay.sessionKey ??
+          `${this.params.provider}:${this.params.model}:${this.params.contextReplay.actorId ?? this.params.agentGroup?.currentAgentId ?? 'default'}:${this.params.agentGroup?.currentAgentRole ?? 'agent'}`,
+        this.params.variableGenerators,
+        (this.params.toolsConfig?.manifests ?? []).flatMap(generateToolsFromManifest),
+      );
+      processors = processors.map((processor) => replay.wrap(processor));
+      processors.splice(
+        processors.findIndex((processor) => processor.name === 'MessageContentProcessor'),
+        0,
+        replay.materialize,
+      );
+    }
     log(`Built pipeline with ${processors.length} processors`);
     return new ContextEngine({ pipeline: processors });
   }
@@ -138,12 +192,16 @@ export class MessagesEngine {
   private buildProcessors(): ContextProcessor[] {
     const {
       model,
+      modelDisplayName,
       modelKnowledgeCutoff,
       provider,
       systemRole,
+      agentIdentity,
+      agentAccountContext,
       inputTemplate,
       enableAgentMode,
       enableHistoryCount,
+      enableStaleToolResultTrim,
       historyCount,
       forceFinish,
       historySummary,
@@ -160,19 +218,28 @@ export class MessagesEngine {
       messages,
       agentBuilderContext,
       botPlatformContext,
+      inlineVisuals,
+      workspaceContext,
       discordContext,
+      connectorOwnershipNote,
       evalContext,
-      onboardingContext,
+      projectInstructions,
       agentManagementContext,
       groupAgentBuilderContext,
+      additionalContexts,
       agentGroup,
       agentDocuments,
+      agentDocumentChanges,
+      skillChanges,
+      sandboxChanges,
+      revokedDocumentReads,
       planTodo,
       userMemory,
       initialContext,
       stepContext,
-      pageContentContext,
       topicReferences,
+      documentReferences,
+      enableModelInfo,
       enableSystemDate,
       timezone,
     } = this.params;
@@ -192,27 +259,86 @@ export class MessagesEngine {
     // agent-management context (<current_agent> + <available_agents>).
     // Anything else — system role, knowledge bases, memory, web-browsing tool
     // prompts — remains untouched.
+    const referenceMessages = this.params.contextReplay
+      ? [messages.findLast((message) => message.role === 'user')].filter((message) => !!message)
+      : messages;
+    const documentIds = new Set(
+      parseReferDocumentTags(referenceMessages).map((reference) => reference.documentId),
+    );
+    const topicIds = new Set(
+      parseReferTopicTags(referenceMessages).map((reference) => reference.topicId),
+    );
+    const scopedDocuments = this.params.contextReplay
+      ? documentReferences?.filter((reference) => documentIds.has(reference.documentId))
+      : documentReferences;
+    const scopedTopics = this.params.contextReplay
+      ? topicReferences?.filter((reference) => topicIds.has(reference.topicId))
+      : topicReferences;
     const isAgentMode = enableAgentMode !== false;
     const isAgentManagementEnabled = !!agentManagementContext && isAgentMode;
     const hasAgentDocuments = !!agentDocuments && agentDocuments.length > 0 && isAgentMode;
-    // Page editor is enabled if either direct pageContentContext or initialContext.pageEditor is provided
-    const isPageEditorEnabled = !!pageContentContext || !!initialContext?.pageEditor;
     const hasActiveTopicDocument = !!initialContext?.activeTopicDocument;
-    // Plan/Todo is enabled if planTodo.enabled is true and either plan or todos is provided
+    // Runtime message state is authoritative, including an empty clear tombstone.
     const isPlanEnabled = planTodo?.enabled && planTodo?.plan;
-    const isTodoEnabled = planTodo?.enabled && planTodo?.todos;
+    const effectiveTodos =
+      stepContext?.todos !== undefined
+        ? stepContext.todos
+        : planTodo?.enabled
+          ? planTodo.todos
+          : undefined;
+    const isTodoEnabled = effectiveTodos !== undefined;
 
-    // System date is redundant when web-browsing or memory tools are enabled,
-    // as they already include current date in their system prompts
     const toolIds = toolsConfig?.tools || [];
-    const hasDateAwareTools =
-      toolIds.includes('lobe-web-browsing') || toolIds.includes('lobe-user-memory');
-    const isSystemDateEnabled = enableSystemDate !== false && !hasDateAwareTools;
+    // Keep SystemDateProvider independent of dynamically activated tools:
+    // toggling it off when web-browsing or user-memory is activated mid-run
+    // mutates the leading system message and invalidates the prompt-cache prefix.
+    const isSystemDateEnabled = enableSystemDate !== false;
+    // An eval attempt renders "today" from its case clock, never the wall clock.
+    const evalClock = evalContext?.sessionDate ? new Date(evalContext.sessionDate) : undefined;
     const currentUserMessage = [...messages]
       .reverse()
       .find((m) => m.role === 'user' && typeof m.content === 'string')?.content as
-      | string
-      | undefined;
+      string | undefined;
+
+    // Mirror the injection gates of SkillContextProvider / ToolSystemRoleProvider
+    // (enable flags + FC support + the shared select predicates) so
+    // ActivationResultTrimProcessor only trims activation tool results whose full
+    // documentation is confirmed to be injected into the system prompt for this
+    // request.
+    const canUseFC = capabilities?.isCanUseFC || (() => true);
+    // Oversized file previews may only promise `readAttachment` when the model is actually sent that
+    // tool; custom / exclusive tool modes, share visitors and clients without it get a plain preview.
+    const canReadAttachment = toolIds.includes(ATTACHMENTS_TOOL_ID) && !!canUseFC(model, provider);
+    // Same gate for referenced agent documents: only point at `readDocument` when it is sent.
+    const canReadDocuments =
+      toolIds.includes(AGENT_DOCUMENTS_TOOL_ID) && !!canUseFC(model, provider);
+    // Same gate for filesystem skills: only require `activateSkill` when it is sent. A Custom-mode
+    // agent or a goal turn that did not pin Skills still reaches them through readFile, and a run
+    // that deferred the skill APIs has Skills enabled with its sandbox shell only.
+    const skillsManifest = toolsConfig?.manifests?.find(
+      (manifest) => manifest.identifier === SKILLS_TOOL_ID,
+    );
+    const canActivateSkill =
+      toolIds.includes(SKILLS_TOOL_ID) &&
+      (!skillsManifest || skillsManifest.api.some((api) => api.name === 'activateSkill')) &&
+      !!canUseFC(model, provider);
+    const injectedActivatedSkills =
+      isAgentMode && (skillsConfig?.enabledSkills?.length ?? 0) > 0
+        ? selectActivatedSkills(skillsConfig?.enabledSkills)
+        : [];
+    const injectedToolManifests =
+      (toolsConfig?.manifests?.length ?? 0) > 0 && !!canUseFC(model, provider)
+        ? selectToolPromptManifests(toolsConfig?.manifests)
+        : [];
+
+    // The skill-import route is only actionable when the Skill Store is reachable this
+    // run — either already enabled, or listed for the activator to turn on.
+    const isSkillStoreReachable =
+      (toolsConfig?.manifests ?? []).some((m) => m.identifier === SKILL_STORE_TOOL_ID) ||
+      (toolDiscoveryConfig?.availableTools ?? []).some((t) => t.identifier === SKILL_STORE_TOOL_ID);
+    const isA2uiReachable =
+      (toolsConfig?.manifests ?? []).some((m) => m.identifier === A2UI_TOOL_ID) ||
+      (toolDiscoveryConfig?.availableTools ?? []).some((t) => t.identifier === A2UI_TOOL_ID);
 
     // Shared config for all agent document injectors
     const agentDocConfig = {
@@ -222,6 +348,15 @@ export class MessagesEngine {
     };
 
     return [
+      // =============================================
+      // Phase 0: Placeholder Residue Filtering
+      // Drop failed/abandoned assistant placeholders ("..." rows) BEFORE
+      // truncation so residue never consumes history slots and never lands
+      // at the payload tail (Claude 4.6+ rejects trailing assistant turns)
+      // =============================================
+
+      new PlaceholderMessageFilterProcessor(),
+
       // =============================================
       // Phase 1: History Truncation
       // MUST run first — all subsequent processors work on truncated messages only
@@ -238,6 +373,31 @@ export class MessagesEngine {
       new AgentDocumentBeforeSystemInjector(agentDocConfig),
       // Agent's system role (creates the initial system message)
       new SystemRoleInjector({ systemRole }),
+      // Both sit directly after the persona because that is exactly where they
+      // used to be: the server concatenated them onto `agentConfig.systemRole`
+      // several pipeline stages before the engine ran. Moving them later would
+      // push them behind every other Phase 2 provider.
+      //
+      // Connector attribution precedes the project instructions because
+      // `discoverTools` runs before `prepareOperation` in the agent pipeline,
+      // so that is the order the appends produced. Reversing these two changes
+      // which block the model reads last.
+      new ConnectorOwnershipInjector({ note: connectorOwnershipNote }),
+      new ProjectInstructionsInjector({ instructions: projectInstructions }),
+      // Agent identity (name/title) — lets the model answer "who are you?"
+      // with the user-given name. Group chat establishes identity through
+      // GroupContextInjector instead, so it is suppressed there.
+      new AgentIdentityInjector({
+        enabled: !isGroupContextEnabled,
+        identity: agentIdentity,
+      }),
+      // The agent's own accounts + inbox, as first-class state. Injected right
+      // after the person's identity because it refines "who am I" with "and I
+      // can be reached here". Skipped entirely when the agent owns nothing.
+      new AgentAccountContextInjector({
+        context: agentAccountContext,
+        enabled: isAgentMode,
+      }),
       // Eval context (appends envPrompt)
       new EvalContextSystemInjector({ enabled: !!evalContext?.envPrompt, evalContext }),
       // Bot platform context (formatting instructions for non-Markdown platforms)
@@ -246,13 +406,43 @@ export class MessagesEngine {
         enabled: !!botPlatformContext,
       }),
       // System date
-      new SystemDateProvider({ enabled: isSystemDateEnabled, timezone }),
-      // Model knowledge cutoff
-      new ModelKnowledgeCutoffProvider({ knowledgeCutoff: modelKnowledgeCutoff }),
+      new SystemDateProvider({ enabled: isSystemDateEnabled, now: evalClock, timezone }),
+      // Model info (name / id / knowledge cutoff)
+      new ModelInfoProvider({
+        displayName: modelDisplayName,
+        enabled: enableModelInfo !== false,
+        knowledgeCutoff: modelKnowledgeCutoff,
+        modelId: model,
+        nativeMediaCapabilities: {
+          audio: capabilities?.isCanUseAudio?.(model, provider),
+          video: capabilities?.isCanUseVideo?.(model, provider),
+          vision: capabilities?.isCanUseVision?.(model, provider),
+        },
+      }),
+      // Workspace context (app origin + workspace slug → correct in-app links).
+      // Sits with the other environment facts (date / model) after the
+      // persona-level injectors.
+      new WorkspaceContextInjector({
+        context: workspaceContext,
+        enabled: !!workspaceContext,
+      }),
+      // Charts and headline numbers drawn inline as ```a2ui fences. Only where the card tool is
+      // reachable (the client renders A2UI), never on bot platforms, which show the raw fence,
+      // never when the run's host reads its reply somewhere that cannot draw fences, and only for
+      // models evaluated to write valid cards.
+      new InlineVisualsProvider({
+        enabled:
+          inlineVisuals !== false &&
+          isA2uiReachable &&
+          !botPlatformContext &&
+          isModelPromptFeatureEnabled('inlineVisuals', model),
+      }),
       // Skill context (available skills list + activated skill content).
       // Disabled in chat mode — pairs with the tools-engine gate so the LLM
       // sees neither the manifests nor the discovery prompt.
       new SkillContextProvider({
+        canActivateSkill,
+        canInstallSkill: isSkillStoreReachable,
         enabled:
           isAgentMode && !!(skillsConfig?.enabledSkills && skillsConfig.enabledSkills.length > 0),
         enabledSkills: skillsConfig?.enabledSkills,
@@ -280,6 +470,11 @@ export class MessagesEngine {
 
       // User memory
       new UserMemoryInjector({ ...userMemory, enabled: isUserMemoryEnabled }),
+      // Operation-scoped learned expertise (captured once and reused verbatim across steps)
+      new ExpertiseContextInjector({
+        enabled: this.params.enableExpertise,
+        expertise: this.params.expertise,
+      }),
       // Group context (agent identity and group info for multi-agent chat)
       new GroupContextInjector({
         currentAgentId: agentGroup?.currentAgentId,
@@ -296,6 +491,7 @@ export class MessagesEngine {
       new PlanInjector({ enabled: !!isPlanEnabled, plan: planTodo?.plan }),
       // Knowledge (agent files + knowledge bases)
       new KnowledgeInjector({
+        canReadAttachment,
         fileContents: knowledge?.fileContents,
         knowledgeBases: knowledge?.knowledgeBases,
       }),
@@ -322,11 +518,6 @@ export class MessagesEngine {
         enabled: isGroupAgentBuilderEnabled,
         groupContext: groupAgentBuilderContext,
       }),
-      // Onboarding context (phase guidance + document contents — stable, cacheable)
-      new OnboardingContextInjector({
-        enabled: !!onboardingContext?.phaseGuidance,
-        onboardingContext,
-      }),
 
       // =============================================
       // Phase 4: User Message Augmentation
@@ -335,47 +526,69 @@ export class MessagesEngine {
 
       // Agent documents → after-first-user, context-end
       new AgentDocumentMessageInjector(agentDocConfig),
+      // Agent-document change notes → the user message each belongs to (the
+      // index renders a snapshot; these say what changed since). Not gated on
+      // `hasAgentDocuments`: a snapshot taken before the first document has no
+      // rows, and the notes are then the only place new documents appear.
+      new AgentDocumentChangesInjector({
+        changes: agentDocumentChanges,
+        enabled: isAgentMode && !!agentDocumentChanges,
+      }),
+      // Skill-index change notes → the user message each belongs to (the
+      // `<available_skills>` block renders a snapshot; these say what changed
+      // since). Not gated on `skillsConfig.enabledSkills`: a snapshot taken
+      // before the first skill has no rows, and the notes are then the only
+      // place newly installed or enabled skills appear.
+      new SkillChangesInjector({
+        canActivateSkill,
+        changes: skillChanges,
+        enabled: isAgentMode && !!skillChanges,
+      }),
+      // Cloud-sandbox change notes → the user message each belongs to (the
+      // sandbox workspace / uploaded-files blocks render a snapshot; these say
+      // what changed since).
+      new SandboxChangesInjector({ changes: sandboxChanges, enabled: !!sandboxChanges }),
       // Active topic document → last user message, for continuing document work outside page scope
       new ActiveTopicDocumentContextInjector({
         activeTopicDocument: initialContext?.activeTopicDocument,
-        enabled: hasActiveTopicDocument && !isPageEditorEnabled,
+        enabled: hasActiveTopicDocument,
       }),
+      // LobeHub skill URLs in the current message → route them to the Skill Store
+      // instead of letting the model crawl the page and follow its CLI steps.
+      new SkillImportRouteInjector({ enabled: isSkillStoreReachable }),
       // Selected skills (ephemeral user-selected slash skills for this request)
       new SelectedSkillInjector({ enabled: hasSelectedSkills, selectedSkills }),
       // Selected tools (ephemeral user-selected @tool for this request)
       new SelectedToolInjector({ enabled: hasSelectedTools, selectedTools }),
-      // Page selections (inject user-selected text into each user message)
-      new PageSelectionsInjector({ enabled: isPageEditorEnabled }),
+      // Generic user-attached selections from chat/code/text contexts.
+      new ContextSelectionsInjector({
+        enabled: true,
+        mcpAppsEnabled: this.params.enableMcpAppContext,
+      }),
+      // The machine each user message was sent from (`metadata.sourceDevice`)
+      new SourceDeviceInjector({ enabled: true }),
       // Local-system file snapshots (replay send-time @file reads as real tool results)
       new LocalSystemToolSnapshotInjector({ enabled: true }),
-      // Page Editor context (inject current page content to last user message)
-      new PageEditorContextInjector({
-        enabled: isPageEditorEnabled,
-        pageContentContext:
-          pageContentContext ??
-          (initialContext?.pageEditor
-            ? {
-                markdown: initialContext.pageEditor.markdown,
-                metadata: {
-                  charCount: initialContext.pageEditor.metadata.charCount,
-                  lineCount: initialContext.pageEditor.metadata.lineCount,
-                  title: initialContext.pageEditor.metadata.title,
-                },
-                xml: stepContext?.stepPageEditor?.xml || initialContext.pageEditor.xml,
-              }
-            : undefined),
+      // Project context (members, linked knowledge, open tasks) for a run inside a project
+      new ProjectContextInjector({
+        contextPrompt: initialContext?.projectContext?.contextPrompt,
+        enabled: !!initialContext?.projectContext?.contextPrompt,
       }),
       // Task Manager page context (inject current tasks list/detail to last user message)
       new TaskManagerContextInjector({
         contextPrompt: initialContext?.taskManager?.contextPrompt,
         enabled: !!initialContext?.taskManager?.contextPrompt,
       }),
-      // Todo list (at end of last user message)
-      new TodoInjector({ enabled: !!isTodoEnabled, todos: planTodo?.todos }),
       // Topic Reference context (referenced topic summaries to last user message)
       new TopicReferenceContextInjector({
         enabled: !!(topicReferences && topicReferences.length > 0),
-        topicReferences,
+        topicReferences: scopedTopics,
+      }),
+      // Document Reference context (dragged/referenced agent documents to last user message)
+      new DocumentReferenceContextInjector({
+        canReadDocuments,
+        documentReferences: scopedDocuments,
+        enabled: !!(documentReferences && documentReferences.length > 0),
       }),
 
       // =============================================
@@ -383,22 +596,28 @@ export class MessagesEngine {
       // Inject high-churn runtime guidance at the tail to preserve stable prefix caching
       // =============================================
 
-      // Onboarding synthetic state (fake getOnboardingState tool call pair to drive action loop)
-      new OnboardingSyntheticStateInjector({
-        enabled: !!onboardingContext?.phaseGuidance,
-        onboardingContext,
+      // Goal progress overview (goal detail page conversation) — a synthetic
+      // getGoalContext tool pair after the last user message: environment
+      // state arrives as machine-provided tool output, not as user words.
+      new GoalContextSyntheticInjector({
+        enabled: !!initialContext?.goalOverview,
+        overview: initialContext?.goalOverview,
       }),
-      // Onboarding action hints (phase-specific tool call reminders)
-      new OnboardingActionHintInjector({
-        enabled: !!onboardingContext?.phaseGuidance,
-        onboardingContext,
+      // Todo list (standalone virtual tail message)
+      new TodoInjector({
+        enabled: isTodoEnabled && planTodo?.injectTodos !== false,
+        todos: effectiveTodos,
       }),
+      new RuntimeAdditionalContextProvider({ additionalContexts }),
 
       // =============================================
       // Phase 5: Message Transformation
       // Flattens group/task messages, applies templates and variables
       // =============================================
 
+      // Background sub-agent results arrive as user messages from the
+      // sub-agent; mark them as its report before any user-text template
+      new SubAgentResultMessageProcessor(),
       // Input template processing
       new InputTemplateProcessor({ inputTemplate }),
       // AgentCouncil message flatten
@@ -409,12 +628,26 @@ export class MessagesEngine {
       new TasksFlattenProcessor(),
       // Task message processing
       new TaskMessageProcessor(),
+      // Second placeholder pass: the flatten steps above can expand "..."
+      // residue hidden inside group/council/tasks children (invisible to the
+      // Phase 0 pass, which only sees top-level messages), and
+      // TaskMessageProcessor converts flattened `task` rows into assistant
+      // messages — so this pass must run AFTER that conversion to catch
+      // task-shaped residue too.
+      new PlaceholderMessageFilterProcessor(),
       // Verify (delivery-checker) cards: drop empty UI-only ones; surface
       // auto-repair failure feedback as a user turn for the repair run
       new VerifyMessageProcessor(),
       // Task-callback cards: surface a finished task's handoff as a user turn
       // so the creator agent reads it and continues
       new TaskCallbackMessageProcessor(),
+      // Revoked document reads — withholds historical readKnowledge /
+      // readDocument bodies of documents deleted or disabled since they were
+      // read, so a removed standing rule stops steering the agent. MUST run
+      // AFTER the flatten steps (nested tool results become `role: 'tool'`
+      // rows there) and BEFORE the group role transforms below, which fold
+      // other members' results into user text and drop `plugin`.
+      new RevokedDocumentResultFilter({ revokedDocumentReads }),
       // Supervisor role restore
       new SupervisorRoleRestoreProcessor(),
       // Compressed group role transform
@@ -440,6 +673,29 @@ export class MessagesEngine {
             }),
           ]
         : []),
+      // Dynamic-activation result trimming — replaces activateTools /
+      // activateSkill tool-result documents that are ALSO injected into the
+      // system prompt (by ToolSystemRoleProvider / SkillContextProvider above)
+      // with a short confirmation, so each activated document reaches the LLM
+      // payload exactly once. MUST run AFTER the flatten steps (grouped /
+      // compressed tool rows are only hoisted back to `role: 'tool'` with
+      // plugin/pluginState there) and BEFORE ToolCallProcessor.
+      new ActivationResultTrimProcessor({
+        injectedManifests: injectedToolManifests,
+        injectedSkills: injectedActivatedSkills,
+      }),
+      // Stale tool-result trimming — replaces the bodies of superseded tool
+      // results (file reads later overwritten, stale browser snapshots, old
+      // command output) with short placeholders. Rules are monotone so the
+      // trimmed prefix stays byte-stable across requests and the prompt-cache
+      // prefix survives; savings land at the operation boundary where the
+      // cache is cold anyway. Same pipeline position constraints as
+      // ActivationResultTrimProcessor above. Cache economics (TTL, read/write
+      // prices) follow the active provider.
+      new StaleToolResultTrimProcessor({
+        economics: cacheEconomicsForProvider(provider),
+        enabled: enableStaleToolResultTrim !== false,
+      }),
       // Placeholder variables processing — MUST run AFTER all flatten / role
       // transform steps. AssistantGroup / Supervisor messages keep their real
       // content (including any `{{...}}` placeholders inside tool results)
@@ -458,8 +714,17 @@ export class MessagesEngine {
 
       // Reaction feedback
       new ReactionFeedbackProcessor({ enabled: true }),
+      // Who sent an agent → agent message, and how to reply (string content only)
+      new AgentSenderMessageProcessor({
+        // Enabled now or activatable on demand: either way the agent can run `lh`.
+        canRunLhCommand: [
+          ...(toolsConfig?.manifests ?? []).map((manifest) => manifest.identifier),
+          ...(toolDiscoveryConfig?.availableTools ?? []).map((tool) => tool.identifier),
+        ].some((identifier) => LH_COMMAND_TOOL_IDENTIFIERS.includes(identifier)),
+      }),
       // Message content processing (image encoding, multimodal)
       new MessageContentProcessor({
+        canReadAttachment,
         fileContext: fileContext || { enabled: true, includeFileUrl: true },
         isCanUseAudio: capabilities?.isCanUseAudio || (() => false),
         isCanUseVideo: capabilities?.isCanUseVideo || (() => false),
@@ -469,7 +734,11 @@ export class MessagesEngine {
       }),
       // Tool call processing
       new ToolCallProcessor({
-        genToolCallingName: this.toolNameResolver.generate.bind(this.toolNameResolver),
+        // A call persisted under a renamed tool's legacy id (`lobe-skills`) is
+        // named after the tool's current id, so the history matches the tools
+        // this request declares and the model does not copy the old name.
+        genToolCallingName: (identifier, apiName, type) =>
+          this.toolNameResolver.generate(normalizeBuiltinToolIdentifier(identifier), apiName, type),
         isCanUseFC: capabilities?.isCanUseFC || (() => true),
         model,
         provider,
@@ -488,6 +757,15 @@ export class MessagesEngine {
       new ToolMessageReorder(),
       // Force finish summary (when maxSteps exceeded)
       new ForceFinishSummaryInjector({ enabled: !!forceFinish }),
+      // Only paired activation results still present in the outgoing conversation can own tools.
+      ...(toolsConfig?.anchorActivatedTools
+        ? [
+            new ToolActivationAnchorProcessor({
+              manifests: injectedToolManifests,
+              variableGenerators,
+            }),
+          ]
+        : []),
       // Message cleanup (final step)
       new MessageCleanupProcessor(),
     ];

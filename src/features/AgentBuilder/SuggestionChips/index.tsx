@@ -1,7 +1,6 @@
 'use client';
 
-import { ActionIcon, Block, Flexbox, Skeleton as LobeSkeleton, Text } from '@lobehub/ui';
-import { cssVar } from 'antd-style';
+import { ActionIcon, Block, cssVar, Flexbox, Skeleton, Text } from '@lobehub/ui';
 import { RefreshCw } from 'lucide-react';
 import { memo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -65,24 +64,8 @@ const ChipItem = memo<ChipItemProps>(({ title, prompt, index, tracingId, disable
 const ChipSkeleton = memo(() => (
   <Block style={{ borderRadius: cssVar.borderRadiusLG }} variant={'outlined'}>
     <Flexbox gap={8} paddingBlock={12} paddingInline={14}>
-      <LobeSkeleton.Button
-        active
-        size={'small'}
-        style={{ borderRadius: 4, height: 14, minWidth: 96, width: 96 }}
-      />
-      <Flexbox gap={6}>
-        <LobeSkeleton.Button
-          active
-          block
-          size={'small'}
-          style={{ borderRadius: 4, height: 10, minWidth: '100%' }}
-        />
-        <LobeSkeleton.Button
-          active
-          size={'small'}
-          style={{ borderRadius: 4, height: 10, minWidth: '60%', width: '60%' }}
-        />
-      </Flexbox>
+      <Skeleton.Text fontSize={14} width={96} />
+      <Skeleton.Text rows={2} width={['100%', '60%']} />
     </Flexbox>
   </Block>
 ));
@@ -104,7 +87,7 @@ interface SuggestionChipsProps {
 const SuggestionChips = memo<SuggestionChipsProps>(
   ({ mode, builderAgentId, count = 3, disabled }) => {
     const { t: tCommon } = useTranslation('common');
-    const { contextSummary, generationMode, locale } = useBuilderContext(mode);
+    const { contextSummary, generationMode, locale, targetId } = useBuilderContext(mode);
 
     const builderConfig = useAgentStore((s) =>
       agentByIdSelectors.getAgentConfigById(builderAgentId)(s),
@@ -120,6 +103,7 @@ const SuggestionChips = memo<SuggestionChipsProps>(
       mode: generationMode,
       model: model ?? '',
       provider: provider ?? '',
+      targetId,
     });
 
     // First load with nothing to show yet — card-shaped skeleton that keeps the

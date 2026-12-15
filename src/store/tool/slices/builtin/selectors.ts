@@ -1,16 +1,17 @@
 import {
   alwaysOnToolIds,
-  manualModeExcludeToolIds,
+  isOnDemandBuiltinTool,
   runtimeManagedToolIds,
 } from '@lobechat/builtin-tools';
-import { type BuiltinSkill, type LobeToolMeta } from '@lobechat/types';
+import { legacyBuiltinSkillIds } from '@lobechat/mecha/builtinSkillGate';
+import type { BuiltinSkillManifest, LobeToolMeta } from '@lobechat/types';
 
 import {
   isBuiltinSkillAvailableInCurrentEnv,
   isBuiltinToolAvailableInCurrentEnv,
 } from '@/helpers/toolAvailability';
 
-import { type ToolStoreState } from '../../initialState';
+import type { ToolStoreState } from '../../initialState';
 import { agentSkillsSelectors } from '../agentSkills/selectors';
 import { ComposioServerStatus } from '../composioStore';
 
@@ -36,7 +37,7 @@ const toBuiltinMetaWithAvailability = (
   availableInWeb: isBuiltinToolAvailableInCurrentEnv(t.identifier),
 });
 
-const toSkillMeta = (s: BuiltinSkill): LobeToolMeta => ({
+const toSkillMeta = (s: BuiltinSkillManifest): LobeToolMeta => ({
   author: 'LobeHub',
   identifier: s.identifier,
   meta: {
@@ -47,7 +48,7 @@ const toSkillMeta = (s: BuiltinSkill): LobeToolMeta => ({
   type: 'builtin' as const,
 });
 
-const toSkillMetaWithAvailability = (s: BuiltinSkill): LobeToolMetaWithAvailability => ({
+const toSkillMetaWithAvailability = (s: BuiltinSkillManifest): LobeToolMetaWithAvailability => ({
   ...toSkillMeta(s),
   availableInWeb: isBuiltinSkillAvailableInCurrentEnv(s.identifier),
 });
@@ -73,6 +74,22 @@ const getComposioMetasWithAvailability = (s: ToolStoreState): LobeToolMetaWithAv
 
 // Set form for O(1) lookup inside the filter loop.
 const RUNTIME_MANAGED_TOOL_IDS = new Set(runtimeManagedToolIds);
+const ALWAYS_ON_TOOL_IDS = new Set(alwaysOnToolIds);
+
+/**
+ * Agent Profile only owns tools whose lifecycle can genuinely be controlled by
+ * the agent's plugin policy. Runtime-managed tools (for example Web Browsing),
+ * non-discoverable infrastructure, and system-fixed tools do not satisfy that
+ * contract.
+ */
+const isProfileConfigurableBuiltinTool = (
+  tool: ToolStoreState['builtinTools'][number],
+): boolean => {
+  if (tool.discoverable === false) return false;
+  if (RUNTIME_MANAGED_TOOL_IDS.has(tool.identifier)) return false;
+
+  return !ALWAYS_ON_TOOL_IDS.has(tool.identifier);
+};
 
 /**
  * Shared list builder for the chat-input Tools popover.
@@ -86,7 +103,7 @@ const RUNTIME_MANAGED_TOOL_IDS = new Set(runtimeManagedToolIds);
  *    selector both honor it).
  * 2. Tools listed in `runtimeManagedToolIds` — these have their enabled state forced
  *    by `AgentToolsEngine` runtime rules (e.g. cloud-sandbox is on iff cloud runtime,
- *    web-browsing is on iff search enabled, agent-documents is on iff agent has docs).
+ *    web-browsing is on iff search is enabled).
  *    Showing a toggle the user can't actually affect would be a UI lie.
  */
 const buildVisibleMetaList = (
@@ -97,6 +114,7 @@ const buildVisibleMetaList = (
 
   const builtinMetas = s.builtinTools
     .filter((item) => {
+      if (ALWAYS_ON_TOOL_IDS.has(item.identifier)) return false;
       // Filter hidden tools (unless caller opts in)
       if (item.hidden && !includeHidden) return false;
       // Even when `includeHidden` is true, never expose pure infra tools.
@@ -110,7 +128,10 @@ const buildVisibleMetaList = (
       if (!isBuiltinToolAvailableInCurrentEnv(item.identifier)) return false;
 
       // Exclude uninstalled tools
-      if (uninstalledBuiltinTools.includes(item.identifier)) {
+      if (
+        !isOnDemandBuiltinTool(item.identifier) &&
+        uninstalledBuiltinTools.includes(item.identifier)
+      ) {
         return false;
       }
 
@@ -119,12 +140,7 @@ const buildVisibleMetaList = (
     .map(toBuiltinMeta);
 
   const skillMetas = (s.builtinSkills || [])
-    .filter((skill) => {
-      if (!isBuiltinSkillAvailableInCurrentEnv(skill.identifier)) return false;
-      if (uninstalledBuiltinTools.includes(skill.identifier)) return false;
-
-      return true;
-    })
+    .filter((skill) => isBuiltinSkillAvailableInCurrentEnv(skill.identifier))
     .map(toSkillMeta);
   const agentSkillMetas = agentSkillsSelectors.agentSkillMetaList(s);
 
@@ -140,29 +156,29 @@ const metaList = (s: ToolStoreState): LobeToolMeta[] =>
   buildVisibleMetaList(s, { includeHidden: false });
 
 /**
- * Same as `metaList` but also surfaces builtin tools that are normally hidden
- * (e.g. web-browsing, cloud-sandbox). Used by the chat-input Tools popover when
- * the agent is in manual skill-activate mode so users can explicitly enable or
- * disable tools the activator would otherwise auto-activate.
+ * Same as `metaList` but also surfaces eligible builtin tools that are normally
+ * hidden (e.g. task and agent-management). Used by the chat-input Tools popover
+ * when the agent is in manual skill-activate mode.
  *
- * Pure infrastructure tools (the activator itself, agent-builder helpers, etc.)
- * are still excluded — they are never user-toggleable.
+ * Pure infrastructure and runtime-managed tools are still excluded because the
+ * user's toggle cannot truthfully control them.
  */
 const metaListIncludingHidden = (s: ToolStoreState): LobeToolMeta[] =>
   buildVisibleMetaList(s, { includeHidden: true });
 
-// Tools that should never be exposed in agent profile configuration
+// Legacy exclusions for broad metadata inventories. Agent Profile visibility
+// is governed by `isProfileConfigurableBuiltinTool` instead.
 const EXCLUDED_TOOLS = new Set([
   'lobe-agent-builder',
   'lobe-group-agent-builder',
   'lobe-group-management',
-  'lobe-skills',
+  'builtin-skills',
 ]);
 
 /**
- * Get all builtin tools meta list (includes hidden tools and platform-specific tools)
- * Used for agent profile tool configuration where all tools should be configurable
- * Returns availability info so UI can show hints for unavailable tools
+ * Get broad builtin-tool metadata (including hidden/platform-specific tools).
+ * Used by detail, lookup, and context-building surfaces rather than as a
+ * user-configurable Agent Profile list.
  */
 const allMetaList = (s: ToolStoreState): LobeToolMetaWithAvailability[] => {
   const builtinMetas = s.builtinTools
@@ -179,7 +195,12 @@ const allMetaList = (s: ToolStoreState): LobeToolMetaWithAvailability[] => {
     .agentSkillMetaList(s)
     .map((meta) => ({ ...meta, availableInWeb: true }));
 
-  return [...skillMetas, ...agentSkillMetas, ...builtinMetas, ...getComposioMetasWithAvailability(s)];
+  return [
+    ...skillMetas,
+    ...agentSkillMetas,
+    ...builtinMetas,
+    ...getComposioMetasWithAvailability(s),
+  ];
 };
 
 /**
@@ -191,11 +212,7 @@ const discoverableMetaList = (s: ToolStoreState): LobeToolMeta[] => {
   const { uninstalledBuiltinTools } = s;
 
   const skillMetas = (s.builtinSkills || [])
-    .filter((skill) => {
-      if (!isBuiltinSkillAvailableInCurrentEnv(skill.identifier)) return false;
-      if (uninstalledBuiltinTools.includes(skill.identifier)) return false;
-      return true;
-    })
+    .filter((skill) => isBuiltinSkillAvailableInCurrentEnv(skill.identifier))
     .map(toSkillMeta);
 
   const agentSkillMetas = agentSkillsSelectors.agentSkillMetaList(s);
@@ -204,7 +221,11 @@ const discoverableMetaList = (s: ToolStoreState): LobeToolMeta[] => {
     .filter((item) => {
       // Exclude pure infrastructure tools (never user-facing)
       if (item.discoverable === false) return false;
-      if (uninstalledBuiltinTools.includes(item.identifier)) return false;
+      if (
+        !isOnDemandBuiltinTool(item.identifier) &&
+        uninstalledBuiltinTools.includes(item.identifier)
+      )
+        return false;
       return true;
     })
     .map(toBuiltinMeta);
@@ -213,8 +234,9 @@ const discoverableMetaList = (s: ToolStoreState): LobeToolMeta[] => {
 };
 
 /**
- * Get installed builtin tools meta list (excludes uninstalled, includes hidden and platform-specific)
- * Used for agent profile tool configuration where only installed tools should be shown
+ * Get broad installed builtin-tool metadata (including hidden and
+ * platform-specific tools). This is an inventory/lookup selector; Agent
+ * Profile uses `installedProfileConfigurableMetaList` for its picker.
  */
 const installedAllMetaList = (s: ToolStoreState): LobeToolMetaWithAvailability[] => {
   const { uninstalledBuiltinTools } = s;
@@ -222,7 +244,11 @@ const installedAllMetaList = (s: ToolStoreState): LobeToolMetaWithAvailability[]
   const builtinMetas = s.builtinTools
     .filter((item) => {
       if (EXCLUDED_TOOLS.has(item.identifier)) return false;
-      if (uninstalledBuiltinTools.includes(item.identifier)) return false;
+      if (
+        !isOnDemandBuiltinTool(item.identifier) &&
+        uninstalledBuiltinTools.includes(item.identifier)
+      )
+        return false;
 
       return true;
     })
@@ -231,42 +257,44 @@ const installedAllMetaList = (s: ToolStoreState): LobeToolMetaWithAvailability[]
   return [...builtinMetas, ...getComposioMetasWithAvailability(s)];
 };
 
-const MANUAL_MODE_EXCLUDE_TOOL_IDS = new Set(manualModeExcludeToolIds);
+/**
+ * Installed builtin tools that Agent Profile can truthfully enable or disable.
+ *
+ * This intentionally differs from `installedAllMetaList`, which is also used
+ * by inventory/detail surfaces and therefore contains runtime-managed and
+ * internal tools for lookup purposes.
+ */
+const installedProfileConfigurableMetaList = (
+  s: ToolStoreState,
+): LobeToolMetaWithAvailability[] => {
+  const { uninstalledBuiltinTools } = s;
+
+  const builtinMetas = s.builtinTools
+    .filter(isProfileConfigurableBuiltinTool)
+    .filter(
+      (item) =>
+        isOnDemandBuiltinTool(item.identifier) ||
+        !uninstalledBuiltinTools.includes(item.identifier),
+    )
+    .map(toBuiltinMetaWithAvailability);
+
+  return [...builtinMetas, ...getComposioMetasWithAvailability(s)];
+};
 
 /**
- * Get meta for the application-fixed tools (always-on, not user-controllable) that should
- * be shown read-only in the chat-input Tools popover's "Pinned" section.
- *
- * These tools are normally `hidden` (and some are `discoverable: false`), so they never
- * appear in `metaList` / `metaListIncludingHidden`. Here we read them directly from
- * `builtinTools` by identifier, preserving the `alwaysOnToolIds` order and dropping any
- * that aren't available in the current environment.
- *
- * The list must match what the engine actually enables: in manual skill-activate mode the
- * discovery tools in `manualModeExcludeToolIds` (activator, skill-store) are stripped from
- * the defaults before the enable checker runs, so they are NOT on — exclude them here too,
- * otherwise the UI would claim a fixed tool that the runtime omits.
+ * Builtin identifiers hidden from Agent Profile. Their config entries remain
+ * intact so non-profile flows are unaffected.
  */
-const fixedDisplayMetaList =
-  ({ isManualMode }: { isManualMode: boolean } = { isManualMode: false }) =>
-  (s: ToolStoreState): LobeToolMeta[] =>
-    alwaysOnToolIds
-      .filter((id) => !(isManualMode && MANUAL_MODE_EXCLUDE_TOOL_IDS.has(id)))
-      .map((id) => s.builtinTools.find((tool) => tool.identifier === id))
-      .filter((tool): tool is ToolStoreState['builtinTools'][number] => !!tool)
-      .filter((tool) => isBuiltinToolAvailableInCurrentEnv(tool.identifier))
-      .map(toBuiltinMeta);
+const nonProfileConfigurableBuiltinToolIds = (s: ToolStoreState): string[] =>
+  s.builtinTools
+    .filter((tool) => !isProfileConfigurableBuiltinTool(tool))
+    .map((tool) => tool.identifier);
 
 /**
- * Get installed builtin skills (excludes uninstalled ones)
+ * Bundled skills available on this client, including those awaiting an agent opt-in.
  */
-const installedBuiltinSkills = (s: ToolStoreState): BuiltinSkill[] =>
-  (s.builtinSkills || []).filter((skill) => {
-    if (!isBuiltinSkillAvailableInCurrentEnv(skill.identifier)) return false;
-    if (s.uninstalledBuiltinTools.includes(skill.identifier)) return false;
-
-    return true;
-  });
+const installedBuiltinSkills = (s: ToolStoreState): BuiltinSkillManifest[] =>
+  (s.builtinSkills || []).filter((skill) => isBuiltinSkillAvailableInCurrentEnv(skill.identifier));
 
 /**
  * Get uninstalled builtin tool identifiers
@@ -279,14 +307,23 @@ const uninstalledBuiltinTools = (s: ToolStoreState): string[] => s.uninstalledBu
 const isBuiltinToolInstalled = (identifier: string) => (s: ToolStoreState) =>
   !s.uninstalledBuiltinTools.includes(identifier);
 
+/**
+ * Whether an Agent's choice for this identifier must record `builtinOverride`,
+ * so it takes precedence over a legacy library-wide uninstall.
+ */
+const needsBuiltinOverride = (identifier: string): boolean =>
+  isOnDemandBuiltinTool(identifier) || legacyBuiltinSkillIds.includes(identifier);
+
 export const builtinToolSelectors = {
   allMetaList,
   discoverableMetaList,
-  fixedDisplayMetaList,
   installedAllMetaList,
   installedBuiltinSkills,
+  installedProfileConfigurableMetaList,
   isBuiltinToolInstalled,
   metaList,
   metaListIncludingHidden,
+  needsBuiltinOverride,
+  nonProfileConfigurableBuiltinToolIds,
   uninstalledBuiltinTools,
 };

@@ -1,3 +1,4 @@
+import { ToolNameResolver } from './ToolNameResolver';
 import type {
   ActivatedStepTool,
   LobeToolManifest,
@@ -29,6 +30,7 @@ export class ToolResolver {
     operationToolSet: OperationToolSet,
     stepDelta: StepToolDelta,
     accumulatedActivations: ActivatedStepTool[] = [],
+    allowedToolNames?: string[],
   ): ResolvedToolSet {
     // Start from operation-level snapshot (shallow copies, with safe defaults)
     const tools: UniformTool[] = [...(operationToolSet.tools ?? [])];
@@ -45,14 +47,53 @@ export class ToolResolver {
       }
     }
 
+    const deferredManifestMap = operationToolSet.deferredManifestMap ?? {};
+
     // Apply accumulated step-level activations from previous steps
     for (const activation of accumulatedActivations) {
-      this.applyActivation(activation, tools, manifestMap, sourceMap, enabledToolIds);
+      this.applyActivation(
+        activation,
+        tools,
+        manifestMap,
+        sourceMap,
+        enabledToolIds,
+        deferredManifestMap,
+      );
     }
 
     // Apply current step delta activations
     for (const activation of stepDelta.activatedTools) {
-      this.applyActivation(activation, tools, manifestMap, sourceMap, enabledToolIds);
+      this.applyActivation(
+        activation,
+        tools,
+        manifestMap,
+        sourceMap,
+        enabledToolIds,
+        deferredManifestMap,
+      );
+    }
+
+    const shouldFilterByToolNames = allowedToolNames !== undefined;
+    const allowedToolNameSet = new Set(allowedToolNames ?? []);
+    const toolNameResolver = new ToolNameResolver();
+
+    let promptManifestMap = manifestMap;
+    if (shouldFilterByToolNames) {
+      promptManifestMap = {};
+
+      for (const [identifier, manifest] of Object.entries(manifestMap)) {
+        const api = manifest.api.filter(({ name }) =>
+          allowedToolNameSet.has(toolNameResolver.generate(identifier, name, manifest.type)),
+        );
+
+        if (api.length > 0) {
+          promptManifestMap[identifier] = {
+            ...manifest,
+            api,
+            ...(api.length < manifest.api.length && { systemRole: undefined }),
+          };
+        }
+      }
     }
 
     // Handle deactivation (e.g. forceFinish strips all tools)
@@ -61,6 +102,7 @@ export class ToolResolver {
         enabledToolIds: [],
         executorMap,
         manifestMap, // keep manifests for ToolNameResolver
+        promptManifestMap: {},
         sourceMap,
         tools: [],
       };
@@ -70,16 +112,24 @@ export class ToolResolver {
     const seen = new Set<string>();
     const dedupedTools: UniformTool[] = [];
     for (const tool of tools) {
+      if (shouldFilterByToolNames && !allowedToolNameSet.has(tool.function.name)) {
+        continue;
+      }
       if (!seen.has(tool.function.name)) {
         seen.add(tool.function.name);
         dedupedTools.push(tool);
       }
     }
 
+    const resolvedEnabledToolIds = shouldFilterByToolNames
+      ? enabledToolIds.filter((id) => !!promptManifestMap[id])
+      : enabledToolIds;
+
     return {
-      enabledToolIds: [...new Set(enabledToolIds)],
+      enabledToolIds: [...new Set(resolvedEnabledToolIds)],
       executorMap,
       manifestMap,
+      promptManifestMap,
       sourceMap,
       tools: dedupedTools,
     };
@@ -91,13 +141,19 @@ export class ToolResolver {
     manifestMap: Record<string, LobeToolManifest>,
     sourceMap: Record<string, ToolSource>,
     enabledToolIds: string[],
+    deferredManifestMap: Record<string, LobeToolManifest>,
   ): void {
-    // Skip if already present
-    if (manifestMap[activation.id]) return;
+    // A tool the operation deferred is promoted to its full manifest, even when
+    // a narrowed one is already enabled. The schemas both manifests share are
+    // deduplicated by function name afterwards.
+    const deferredManifest = deferredManifestMap[activation.id];
+    const presentManifest = manifestMap[activation.id];
+    if (presentManifest && (!deferredManifest || presentManifest === deferredManifest)) return;
 
-    if (activation.manifest) {
-      manifestMap[activation.id] = activation.manifest;
-      const newTools = generateToolsFromManifest(activation.manifest);
+    const manifest = deferredManifest ?? activation.manifest;
+    if (manifest) {
+      manifestMap[activation.id] = manifest;
+      const newTools = generateToolsFromManifest(manifest);
       tools.push(...newTools);
       enabledToolIds.push(activation.id);
 

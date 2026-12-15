@@ -4,12 +4,20 @@ import { type UpdateTopicValue } from '@/server/routers/lambda/generationTopic';
 import { type ImageGenerationTopic } from '@/types/generation';
 
 export class ServerService {
-  async getAllGenerationTopics(type?: 'image' | 'video'): Promise<ImageGenerationTopic[]> {
+  async getAllGenerationTopics(
+    type?: 'image' | 'music' | 'video',
+  ): Promise<ImageGenerationTopic[]> {
     return lambdaClient.generationTopic.getAllGenerationTopics.query(type ? { type } : undefined);
   }
 
-  async createTopic(type?: 'image' | 'video'): Promise<string> {
-    return lambdaClient.generationTopic.createTopic.mutate(type ? { type } : undefined);
+  async createTopic(
+    type?: 'image' | 'music' | 'video',
+    visibility?: 'private' | 'public',
+    title?: string,
+  ): Promise<string> {
+    return lambdaClient.generationTopic.createTopic.mutate(
+      type || visibility || title ? { title, type, visibility } : undefined,
+    );
   }
 
   async updateTopic(id: string, data: UpdateTopicValue): Promise<GenerationTopicItem | undefined> {
@@ -22,6 +30,10 @@ export class ServerService {
 
   async deleteTopic(id: string): Promise<GenerationTopicItem | undefined> {
     return lambdaClient.generationTopic.deleteTopic.mutate({ id });
+  }
+
+  async setTopicVisibility(id: string, visibility: 'private' | 'public'): Promise<void> {
+    await lambdaClient.generationTopic.setTopicVisibility.mutate({ id, visibility });
   }
 }
 

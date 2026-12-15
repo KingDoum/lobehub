@@ -2,15 +2,26 @@
 
 import { AGENT_CHAT_TOPIC_URL } from '@lobechat/const';
 import type { GroupedTopic } from '@lobechat/types';
-import { ActionIcon, Checkbox, DropdownMenu, Flexbox, Icon, Tag, Text } from '@lobehub/ui';
-import { createStaticStyles, cssVar } from 'antd-style';
-import { FolderIcon, MoreHorizontal, Star } from 'lucide-react';
+import {
+  ActionIcon,
+  Checkbox,
+  createStaticStyles,
+  cssVar,
+  DropdownMenu,
+  Flexbox,
+  Icon,
+  Tag,
+  Text,
+} from '@lobehub/ui';
+import { FolderIcon, MoreHorizontal, Pin } from 'lucide-react';
 import { Fragment, memo, type MouseEvent, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate } from 'react-router';
 
+import { getPlatformIcon } from '@/features/AgentChannel/const';
+import { useTopicItemDropdownMenu } from '@/features/AgentSidebar/Topic/List/Item/useDropdownMenu';
+import { useWorkspaceAwareNavigate } from '@/features/Workspace/useWorkspaceAwareNavigate';
 import { useActivityTime } from '@/hooks/useActivityTime';
-import { useTopicItemDropdownMenu } from '@/routes/(main)/agent/_layout/Sidebar/Topic/List/Item/useDropdownMenu';
+import { densityVars } from '@/styles/densityVars';
 import type { ChatTopic } from '@/types/topic';
 
 import StatusDot from './StatusDot';
@@ -18,7 +29,7 @@ import { useTopicsViewStore } from './store';
 import type { GroupBy, TriggerFilter } from './types';
 import { getProjectGroupTitle, getProjectLabel, getTimeGroupTitle } from './utils';
 
-const KNOWN_TRIGGERS: readonly TriggerFilter[] = ['chat', 'api', 'task', 'eval'];
+const KNOWN_TRIGGERS: readonly TriggerFilter[] = ['chat', 'bot', 'webhook', 'api', 'task', 'eval'];
 
 const styles = createStaticStyles(({ css }) => ({
   cell: css`
@@ -33,8 +44,8 @@ const styles = createStaticStyles(({ css }) => ({
     gap: 6px;
     align-items: baseline;
 
-    padding-block: 8px;
-    padding-inline: 16px;
+    padding-block: ${densityVars.spaceSm};
+    padding-inline: ${densityVars.cardPadding};
     border-block-end: 1px solid ${cssVar.colorSplit};
 
     font-size: 12px;
@@ -55,11 +66,11 @@ const styles = createStaticStyles(({ css }) => ({
 
     display: grid;
     grid-template-columns: 24px minmax(0, 1fr) 120px 100px 80px 100px 32px;
-    gap: 12px;
+    gap: ${densityVars.contentGap};
     align-items: center;
 
-    padding-block: 10px;
-    padding-inline: 16px;
+    padding-block: ${densityVars.spaceMd};
+    padding-inline: ${densityVars.cardPadding};
     border-block-end: 1px solid ${cssVar.colorSplit};
 
     font-size: 12px;
@@ -87,11 +98,11 @@ const styles = createStaticStyles(({ css }) => ({
 
     display: grid;
     grid-template-columns: 24px minmax(0, 1fr) 120px 100px 80px 100px 32px;
-    gap: 12px;
+    gap: ${densityVars.contentGap};
     align-items: center;
 
-    padding-block: 10px;
-    padding-inline: 16px;
+    padding-block: ${densityVars.spaceMd};
+    padding-inline: ${densityVars.cardPadding};
     border-block-end: 1px solid ${cssVar.colorSplit};
 
     transition: background 0.12s;
@@ -138,7 +149,7 @@ interface RowProps {
 
 const Row = memo<RowProps>(({ topic, agentId }) => {
   const { t } = useTranslation('topic');
-  const navigate = useNavigate();
+  const navigate = useWorkspaceAwareNavigate();
 
   const selectMode = useTopicsViewStore((s) => s.selectMode);
   const selected = useTopicsViewStore((s) => s.selectedIds.includes(topic.id));
@@ -177,6 +188,9 @@ const Row = memo<RowProps>(({ topic, agentId }) => {
     ? (rawTrigger as TriggerFilter)
     : 'chat';
   const triggerLabel = t(`management.filters.trigger.${triggerKey}` as any) as string;
+  // Bot source platform icon (same identity mark as the sidebar topic item).
+  const botPlatform = topic.metadata?.bot?.platform;
+  const BotPlatformIcon = botPlatform ? getPlatformIcon(botPlatform) : undefined;
 
   return (
     <div
@@ -192,9 +206,16 @@ const Row = memo<RowProps>(({ topic, agentId }) => {
         />
       </div>
       <div className={styles.cell}>
-        <Flexbox horizontal align={'center'} gap={6}>
+        <Flexbox horizontal align={'center'} gap={6} style={{ fontSize: 13 }}>
           {topic.favorite && (
-            <Icon icon={Star} size={12} style={{ color: cssVar.colorWarning, flexShrink: 0 }} />
+            <Icon icon={Pin} style={{ color: cssVar.colorTextTertiary, flexShrink: 0 }} />
+          )}
+          {BotPlatformIcon && (
+            <BotPlatformIcon
+              color={cssVar.colorTextDescription}
+              size="1em"
+              style={{ flexShrink: 0 }}
+            />
           )}
           <Text className={styles.title} fontSize={13} weight={500}>
             {topic.title || t('defaultTitle')}
@@ -208,7 +229,7 @@ const Row = memo<RowProps>(({ topic, agentId }) => {
       </div>
       <div className={styles.cell}>
         {projectLabel ? (
-          <Tag bordered={false} icon={<Icon icon={FolderIcon} size={11} />} size={'small'}>
+          <Tag icon={<Icon icon={FolderIcon} />} size={'small'}>
             {projectLabel}
           </Tag>
         ) : (
@@ -282,7 +303,7 @@ const TopicListView = memo<TopicListViewProps>(({ groups, agentId, showGroupTitl
         if (group.children.length === 0) return null;
         const title =
           groupBy === 'byProject'
-            ? getProjectGroupTitle(group.id, group.title, t)
+            ? getProjectGroupTitle(group, t)
             : group.title || getTimeGroupTitle(group.id, t);
         return (
           <Fragment key={group.id}>

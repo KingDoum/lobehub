@@ -1,6 +1,4 @@
-import { type ActionIconProps } from '@lobehub/ui';
-import { ActionIcon, DropdownMenu } from '@lobehub/ui';
-import { confirmModal } from '@lobehub/ui/base-ui';
+import { ActionIcon, type ActionIconProps, confirmModal, DropdownMenu } from '@lobehub/ui';
 import { MoreHorizontal, Pencil, Trash2 } from 'lucide-react';
 import { type KeyboardEvent, type MouseEvent } from 'react';
 import { memo } from 'react';
@@ -44,14 +42,14 @@ const ActivityDropdown = memo<ActivityDropdownProps>(({ id, size = 'small' }) =>
 
   const menuItems = [
     {
-      icon: <Pencil size={14} />,
+      icon: <Pencil size="1em" />,
       key: 'edit',
       label: t('activity.actions.edit'),
       onClick: handleMenuClick,
     },
     {
       danger: true,
-      icon: <Trash2 size={14} />,
+      icon: <Trash2 size="1em" />,
       key: 'delete',
       label: t('activity.actions.delete'),
       onClick: handleMenuClick,

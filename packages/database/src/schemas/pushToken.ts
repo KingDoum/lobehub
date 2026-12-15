@@ -1,10 +1,12 @@
-import { index, pgTable, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import type { ApnsEnvironment, PushApp } from '@lobechat/types';
+import { sql } from 'drizzle-orm';
+import { check, index, pgTable, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 import { createdAt, timestamptz } from './_helpers';
 import { users } from './user';
 
 /**
- * Stores Expo push notification tokens registered by mobile clients.
+ * Stores push notification tokens registered by mobile clients.
  *
  * One row per (userId, deviceId) — a single user may have multiple devices
  * (e.g. iPhone + Android tablet), each receiving its own notifications.
@@ -22,7 +24,7 @@ export const pushTokens = pgTable(
       .references(() => users.id, { onDelete: 'cascade' })
       .notNull(),
 
-    /** Expo push token, format `ExponentPushToken[xxx]` */
+    /** Expo push token (`ExponentPushToken[xxx]`), or Lobot's hex APNs device token */
     expoToken: text('expo_token').notNull(),
 
     /** Stable device id persisted on the client (expo-secure-store) */
@@ -31,8 +33,17 @@ export const pushTokens = pgTable(
     /** `ios` | `android` */
     platform: text('platform').notNull(),
 
+    /** The app the token belongs to; a push for one app never reaches the other. */
+    app: text('app').$type<PushApp>().default('lobehub').notNull(),
+
+    /** APNs environment of native pushes: ActivityKit, and every push to Lobot. */
+    apnsEnvironment: text('apns_environment').$type<ApnsEnvironment>(),
+
     appVersion: text('app_version'),
     locale: text('locale'),
+
+    /** App-wide ActivityKit token used to start a Live Activity remotely. */
+    liveActivityPushToStartToken: text('live_activity_push_to_start_token'),
 
     createdAt: createdAt(),
     lastSeenAt: timestamptz('last_seen_at').defaultNow().notNull(),
@@ -44,8 +55,54 @@ export const pushTokens = pgTable(
     index('idx_push_tokens_user').on(table.userId),
     /** Future: cleanup long-inactive tokens by lastSeenAt */
     index('idx_push_tokens_last_seen').on(table.lastSeenAt),
+    check(
+      'push_tokens_apns_environment_check',
+      sql`${table.apnsEnvironment} IS NULL OR ${table.apnsEnvironment} IN ('sandbox', 'production')`,
+    ),
   ],
 );
 
 export type NewPushToken = typeof pushTokens.$inferInsert;
 export type PushTokenItem = typeof pushTokens.$inferSelect;
+
+/**
+ * Per-activity ActivityKit update tokens. A user may have concurrent approval
+ * activities and multiple iOS devices, so these cannot live as one column on
+ * `push_tokens`.
+ */
+export const pushLiveActivities = pgTable(
+  'push_live_activities',
+  {
+    id: uuid('id').defaultRandom().primaryKey().notNull(),
+    userId: text('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    deviceId: text('device_id').notNull(),
+    /** Opaque durable key shared by one sealed intervention batch/activity. */
+    activityKey: text('activity_key').notNull(),
+    /** Diagnostic grouping only; never use it to update/end one activity. */
+    operationId: text('operation_id').notNull(),
+    activityId: text('activity_id').notNull(),
+    pushToken: text('push_token').notNull(),
+    apnsEnvironment: text('apns_environment').$type<ApnsEnvironment>().notNull(),
+    createdAt: createdAt(),
+    lastSeenAt: timestamptz('last_seen_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_push_live_activities_user_device_activity').on(
+      table.userId,
+      table.deviceId,
+      table.activityKey,
+    ),
+    index('idx_push_live_activities_user_activity').on(table.userId, table.activityKey),
+    index('idx_push_live_activities_user_operation').on(table.userId, table.operationId),
+    index('idx_push_live_activities_last_seen').on(table.lastSeenAt),
+    check(
+      'push_live_activities_apns_environment_check',
+      sql`${table.apnsEnvironment} IN ('sandbox', 'production')`,
+    ),
+  ],
+);
+
+export type NewPushLiveActivity = typeof pushLiveActivities.$inferInsert;
+export type PushLiveActivityItem = typeof pushLiveActivities.$inferSelect;

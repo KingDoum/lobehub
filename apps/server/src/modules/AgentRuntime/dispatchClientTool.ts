@@ -1,3 +1,4 @@
+import { mcpTransportCallId } from '@lobechat/mcp-elicitation/transport';
 import type { ChatToolPayload } from '@lobechat/types';
 import debug from 'debug';
 
@@ -12,8 +13,19 @@ import type { IStreamEventManager } from './types';
 const log = debug('lobe-server:agent-runtime:dispatch-client-tool');
 
 interface DispatchContext {
+  agentId?: string | null;
+  /** Assistant message that carries this tool call. */
+  assistantMessageId?: string;
+  documentId?: string | null;
+  groupId?: string | null;
+  mcpElicitation?: boolean;
   operationId: string;
+  rootOperationId?: string;
+  scope?: string | null;
+  sourceMessageId?: string | null;
   streamManager: IStreamEventManager;
+  taskId?: string | null;
+  threadId?: string | null;
   /**
    * Per-call execution budget in milliseconds, normally produced by
    * `resolveToolTimeoutMs`. When omitted, falls back to the global default
@@ -22,6 +34,9 @@ interface DispatchContext {
    * a suggester, this dispatcher is the arbiter.
    */
   timeoutMs?: number;
+  topicId?: string | null;
+  userId?: string;
+  workspaceId?: string;
 }
 
 const clampTimeout = (value: number): number =>
@@ -62,6 +77,22 @@ export async function dispatchClientTool(
 ): Promise<ToolExecutionResultResponse> {
   const { operationId, streamManager } = ctx;
   const startedAt = Date.now();
+  const isMcp = ctx.mcpElicitation || chatToolPayload.type === 'mcp';
+  if (isMcp && (!ctx.userId || !ctx.assistantMessageId))
+    return buildErrorResult(
+      0,
+      'MCP invocation requires its user and assistant identity',
+      'invalid_identity',
+    );
+  const transportCallId = isMcp
+    ? mcpTransportCallId({
+        userId: ctx.userId!,
+        workspaceId: ctx.workspaceId,
+        operationId,
+        assistantMessageId: ctx.assistantMessageId!,
+        toolCallId: chatToolPayload.id,
+      })
+    : chatToolPayload.id;
 
   if (typeof streamManager.sendToolExecute !== 'function') {
     return buildErrorResult(
@@ -98,14 +129,24 @@ export async function dispatchClientTool(
     );
 
     await streamManager.sendToolExecute(operationId, {
+      agentId: ctx.agentId,
       apiName: chatToolPayload.apiName,
       arguments: chatToolPayload.arguments,
+      assistantMessageId: ctx.assistantMessageId,
+      documentId: ctx.documentId,
       executionTimeoutMs: timeoutMs,
+      groupId: ctx.groupId,
       identifier: chatToolPayload.identifier,
-      toolCallId: chatToolPayload.id,
+      rootOperationId: ctx.rootOperationId ?? operationId,
+      scope: ctx.scope,
+      sourceMessageId: ctx.sourceMessageId,
+      taskId: ctx.taskId,
+      threadId: ctx.threadId,
+      toolCallId: transportCallId,
+      topicId: ctx.topicId,
     });
 
-    const result = await waiter.waitForResult(chatToolPayload.id, timeoutMs);
+    const result = await waiter.waitForResult(transportCallId, timeoutMs);
     const executionTime = Date.now() - startedAt;
 
     if (!result) {
@@ -134,9 +175,19 @@ function projectToExecutionResult(
 ): ToolExecutionResultResponse {
   return {
     content: payload.content ?? '',
+    // Absent when the device or the gateway is too old to report it; the
+    // server-observed `executionTime` is always present.
+    deviceExecutionTime: payload.executionTimeMs,
     error: payload.error,
     executionTime,
     state: payload.state,
+    toolMessageId:
+      typeof payload.state?.mcpToolMessageId === 'string'
+        ? payload.state.mcpToolMessageId
+        : undefined,
     success: payload.success,
+    // Forward the client-relayed Work registration intent so the agent runtime
+    // loop calls `registerWork` (the persist path strips it — never hits the DB).
+    workRegistration: payload.workRegistration,
   };
 }

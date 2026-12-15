@@ -1,5 +1,6 @@
-import type { ChatToolPayload } from '@lobechat/types';
+import type { ChatToolPayload, ModelUsage } from '@lobechat/types';
 
+import type { CompressionCacheSignal, CompressionStrategy } from './instruction';
 import type { AgentState, ToolsCalling } from './state';
 
 export interface AgentEventInit {
@@ -19,6 +20,17 @@ export interface AgentEventLlmStream {
 export interface AgentEventLlmResult {
   result: unknown;
   type: 'llm_result';
+}
+
+export interface AgentEventStreamRetry {
+  data: {
+    attempt: number;
+    delayMs: number;
+    errorType?: string;
+    kind?: string;
+    maxAttempts: number;
+  };
+  type: 'stream_retry';
 }
 
 export interface AgentEventToolPending {
@@ -68,6 +80,7 @@ export type FinishReason =
   | 'agent_decision' // Agent decided to finish
   | 'queued_message_interrupt' // Soft interrupt: user queued a message during execution
   | 'error_recovery' // Finished due to unrecoverable error
+  | 'tool_name_unresolved' // Stopped after consecutive tool calls named tools that do not exist
   | 'system_shutdown'; // System is shutting down
 
 export interface AgentEventDone {
@@ -100,9 +113,19 @@ export interface AgentEventResumed {
 }
 
 export interface AgentEventCompressionComplete {
+  /** Prompt-cache warmth the path was chosen by. */
+  cache?: CompressionCacheSignal;
+  /** Strategies that failed before the one that produced the summary, in order. */
+  fallbackFrom?: CompressionStrategy[];
   groupId: string;
+  /** Model that wrote the summary. */
+  model?: string;
   parentMessageId?: string;
+  provider?: string;
+  strategy?: CompressionStrategy;
   type: 'compression_complete';
+  /** Usage of the summary request, including cached input when the prefix was reused. */
+  usage?: ModelUsage;
 }
 
 export interface AgentEventCompressionError {
@@ -120,6 +143,7 @@ export type AgentEvent =
   | AgentEventLlmStart
   | AgentEventLlmStream
   | AgentEventLlmResult
+  | AgentEventStreamRetry
   // Tool invocation
   | AgentEventToolPending
   | AgentEventToolResult

@@ -1,10 +1,12 @@
 import type { ImporterEntryData, ImportPgDataStructure, ImportResultData } from '@lobechat/types';
 import { and, eq, inArray } from 'drizzle-orm';
 
+import { clampToolIdentifier } from '@/utils/clampToolIdentifier';
 import { uuid } from '@/utils/uuid';
 
 import * as EXPORT_TABLES from '../../schemas';
 import type { LobeChatDatabase } from '../../type';
+import { getUniqueViolation } from '../../utils/uniqueViolation';
 import { buildWorkspaceWhere } from '../../utils/workspace';
 import { DeprecatedDataImporterRepos } from './deprecated';
 
@@ -43,6 +45,9 @@ interface TableImportConfig {
   table: string;
   // Unique constraint fields
   uniqueConstraints?: string[];
+  // Treat `uniqueConstraints` as ONE combined unique key (e.g. ai_models `(id, providerId)`)
+  // instead of checking every field on its own.
+  uniqueTogether?: boolean;
 }
 
 // Import table configuration
@@ -77,6 +82,7 @@ const IMPORT_TABLE_CONFIG: TableImportConfig[] = [
     ],
     table: 'aiModels',
     uniqueConstraints: ['id', 'providerId'],
+    uniqueTogether: true,
   },
   {
     table: 'sessionGroups',
@@ -105,6 +111,10 @@ const IMPORT_TABLE_CONFIG: TableImportConfig[] = [
   },
   {
     relations: [
+      {
+        field: 'agentId',
+        sourceTable: 'agents',
+      },
       {
         field: 'sessionId',
         sourceTable: 'sessions',
@@ -173,6 +183,10 @@ const IMPORT_TABLE_CONFIG: TableImportConfig[] = [
   },
   {
     conflictStrategy: 'skip',
+    fieldProcessors: {
+      apiName: (value) => clampToolIdentifier(value),
+      identifier: (value) => clampToolIdentifier(value),
+    },
     preserveId: true, // Uses message ID as primary key
     relations: [
       {
@@ -331,9 +345,9 @@ export class DataImporterRepos {
    * Extract detailed information from error
    */
   private extractErrorDetails(error: any) {
-    if (error.code === '23505') {
-      // PostgreSQL unique constraint error code
-      const match = error.detail?.match(/Key \((.+?)\)=\((.+?)\) already exists/);
+    const violation = getUniqueViolation(error);
+    if (violation) {
+      const match = violation.detail?.match(/Key \((.+?)\)=\((.+?)\) already exists/);
       if (match) {
         return {
           constraintType: 'unique',
@@ -344,6 +358,26 @@ export class DataImporterRepos {
     }
 
     return error.detail || 'Unknown error details';
+  }
+
+  /**
+   * Ownership predicate for "does this row already exist" lookups, so they only ever see the
+   * importing user's (or workspace's) rows. Without it, tables whose ids are public identifiers
+   * (`ai_providers.id = 'openai'`, `ai_models.id = 'gpt-4o'`) would match every tenant's rows.
+   */
+  private buildOwnerFilter(table: any) {
+    if ('workspaceId' in table && 'userId' in table) {
+      return buildWorkspaceWhere(
+        { includeTrashed: true, userId: this.userId, workspaceId: this.workspaceId },
+        table as any,
+      );
+    }
+    if ('userId' in table) return eq(table.userId, this.userId);
+
+    // user_settings has no user_id column: its primary key *is* the user id
+    if (table === EXPORT_TABLES.userSettings) return eq(table.id, this.userId);
+
+    throw new Error('Import table has no ownership column, refusing to run an unscoped lookup');
   }
 
   /**
@@ -362,6 +396,7 @@ export class DataImporterRepos {
       isCompositeKey = false,
       uniqueConstraints = [],
       conflictStrategy = 'override',
+      uniqueTogether = false,
       fieldProcessors = {},
       relations = [],
       selfReferences = [],
@@ -387,7 +422,11 @@ export class DataImporterRepos {
           const workspaceFilter =
             'workspaceId' in table
               ? buildWorkspaceWhere(
-                  { userId: this.userId, workspaceId: this.workspaceId },
+                  {
+                    includeTrashed: true,
+                    userId: this.userId,
+                    workspaceId: this.workspaceId,
+                  },
                   table as any,
                 )
               : eq(table.userId, this.userId);
@@ -402,7 +441,7 @@ export class DataImporterRepos {
         const ids = tableData.map((item) => item.id).filter(Boolean);
         if (ids.length > 0) {
           const idExistingRecords = await trx.query[tableName].findMany({
-            where: inArray(table.id, ids),
+            where: and(this.buildOwnerFilter(table), inArray(table.id, ids)),
           });
 
           // Merge into existing records set
@@ -444,7 +483,11 @@ export class DataImporterRepos {
           !existingRecords.some(
             (record) =>
               (record.clientId === (item.clientId || item.id) && record.clientId) ||
-              (preserveId && !isCompositeKey && record.id === item.id),
+              (preserveId &&
+                !isCompositeKey &&
+                record.id === item.id &&
+                (!uniqueTogether ||
+                  uniqueConstraints.every((field) => record[field] === item[field]))),
           ),
       );
 
@@ -487,6 +530,11 @@ export class DataImporterRepos {
             ...('workspaceId' in table ? { workspaceId: this.workspaceId ?? null } : {}),
           };
         }
+
+        // Surrogate primary key (ai_providers / ai_models `_id`): never carry it over from the
+        // export, otherwise importing a backup into another account collides on the primary key
+        // of the source rows. Let the database generate a fresh one.
+        if ('_id' in table) delete newRecord._id;
 
         // Apply field processors
         for (const field in fieldProcessors) {
@@ -543,7 +591,11 @@ export class DataImporterRepos {
             if ('workspaceId' in table) {
               whereConditions.push(
                 buildWorkspaceWhere(
-                  { userId: this.userId, workspaceId: this.workspaceId },
+                  {
+                    includeTrashed: true,
+                    userId: this.userId,
+                    workspaceId: this.workspaceId,
+                  },
                   table as any,
                 ),
               );
@@ -603,21 +655,30 @@ export class DataImporterRepos {
             }
           }
         } else {
-          // Process unique constraints
-          for (const field of uniqueConstraints) {
-            if (!record.newRecord[field]) continue;
+          // Process unique constraints (always scoped to the importing user / workspace).
+          // `uniqueTogether` tables check all fields as ONE combined key.
+          const checks = uniqueTogether
+            ? [uniqueConstraints]
+            : uniqueConstraints.map((field) => [field]);
+
+          for (const fields of checks) {
+            if (fields.length === 0 || fields.some((f) => !record.newRecord[f])) continue;
+
+            const field = fields.join(',');
+            const uniqueWhere = and(
+              this.buildOwnerFilter(table),
+              ...fields.map((f) => eq(table[f], record.newRecord[f])),
+            );
 
             // Check if field value already exists
-            const exists = await trx.query[tableName].findFirst({
-              where: eq(table[field], record.newRecord[field]),
-            });
+            const exists = await trx.query[tableName].findFirst({ where: uniqueWhere });
 
             if (exists) {
               // Record conflict
               if (!this.conflictRecords[tableName]) this.conflictRecords[tableName] = [];
               this.conflictRecords[tableName].push({
                 field,
-                value: record.newRecord[field],
+                value: fields.map((f) => record.newRecord[f]).join(','),
               });
 
               // Apply conflict strategy
@@ -637,18 +698,17 @@ export class DataImporterRepos {
                 }
                 case 'override': {
                   // Apply field processor
-                  if (field in fieldProcessors) {
-                    record.newRecord[field] = fieldProcessors[field](record.newRecord[field]);
+                  for (const f of fields) {
+                    if (f in fieldProcessors) {
+                      record.newRecord[f] = fieldProcessors[f](record.newRecord[f]);
+                    }
                   }
                   break;
                 }
 
                 case 'merge': {
                   // Merge data
-                  await trx
-                    .update(table)
-                    .set(record.newRecord)
-                    .where(eq(table[field], record.newRecord[field]));
+                  await trx.update(table).set(record.newRecord).where(uniqueWhere);
                   record.newRecord._skip = true;
                   if (result.updated) result.updated++;
                   else {
@@ -714,8 +774,9 @@ export class DataImporterRepos {
           console.error(`Error batch inserting ${tableName}:`, error);
 
           // Handle error and record
-          if ((error as any).code === '23505') {
-            const match = (error as any).detail?.match(/Key \((.+?)\)=\((.+?)\) already exists/);
+          const violation = getUniqueViolation(error);
+          if (violation) {
+            const match = violation.detail?.match(/Key \((.+?)\)=\((.+?)\) already exists/);
             if (match) {
               const conflictField = match[1];
 

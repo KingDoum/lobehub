@@ -1,10 +1,23 @@
 import dayjs from 'dayjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { agentOperations, agents, messages } from '@/database/schemas';
 import { type LobeChatDatabase } from '@/database/type';
 import { type MessageMetadata } from '@/types/message';
 
 import { UsageRecordService } from './index';
+
+/**
+ * Recursively walk an object graph (cycle-safe) looking for `target` as a
+ * substring of any string value. Used to assert that a bound value (e.g. an
+ * agent id) made it into the composed drizzle WHERE clause.
+ */
+const deepIncludes = (value: unknown, target: string, seen = new Set<unknown>()): boolean => {
+  if (typeof value === 'string') return value.includes(target);
+  if (!value || typeof value !== 'object' || seen.has(value)) return false;
+  seen.add(value);
+  return Object.values(value as Record<string, unknown>).some((v) => deepIncludes(v, target, seen));
+};
 
 describe('UsageRecordService', () => {
   let service: UsageRecordService;
@@ -19,6 +32,23 @@ describe('UsageRecordService', () => {
     mockDb.select = vi.fn().mockReturnValue({ from: mockFrom });
   };
 
+  // Variant that also captures the args passed to `.where(...)` so tests can
+  // assert what ended up in the composed WHERE clause.
+  const setupCapturingMock = (mockMessages: any[]) => {
+    const whereArgs: unknown[] = [];
+    const mockOrderBy = vi.fn().mockResolvedValue(mockMessages);
+    const mockWhere = vi.fn().mockImplementation((arg: unknown) => {
+      whereArgs.push(arg);
+      return { orderBy: mockOrderBy };
+    });
+    const mockFrom = vi.fn().mockImplementation((table: unknown) => ({
+      where:
+        table === agents || table === agentOperations ? vi.fn().mockResolvedValue([]) : mockWhere,
+    }));
+    mockDb.select = vi.fn().mockReturnValue({ from: mockFrom });
+    return { whereArgs };
+  };
+
   beforeEach(() => {
     // Create a fresh mock for each test
     const mockOrderBy = vi.fn();
@@ -31,6 +61,115 @@ describe('UsageRecordService', () => {
     } as unknown as LobeChatDatabase;
 
     service = new UsageRecordService(mockDb, userId);
+  });
+
+  it('uses the native Claude total once across the operation and keeps its token counts', async () => {
+    const common = {
+      createdAt: new Date('2026-12-01T12:00:00'),
+      model: 'claude-opus-4-8',
+      provider: 'claude-code',
+      usage: { totalInputTokens: 100, totalOutputTokens: 40, totalTokens: 140 },
+    };
+    const inRange = { ...common, metadata: { operationId: 'run-a' } };
+    const outOfRange = {
+      ...common,
+      createdAt: new Date('2026-11-30T12:00:00'),
+      metadata: { heteroRunCostUsd: 0.03, operationId: 'run-a' },
+    };
+    const operationWhere = vi.fn().mockResolvedValue([{ id: 'run-a', metadata: {} }]);
+    const messagesOrderBy = vi
+      .fn()
+      .mockResolvedValueOnce([inRange])
+      .mockResolvedValueOnce([outOfRange, inRange]);
+    const from = vi.fn((table: unknown) => {
+      if (table === agents) {
+        return {
+          where: vi
+            .fn()
+            .mockResolvedValue([
+              { agencyConfig: { heterogeneousProvider: { type: 'claude-code' } } },
+            ]),
+        };
+      }
+      if (table === agentOperations) return { where: operationWhere };
+      expect(table).toBe(messages);
+      return { where: vi.fn().mockReturnValue({ orderBy: messagesOrderBy }) };
+    });
+    mockDb.select = vi.fn().mockReturnValue({ from });
+
+    const stats = await service.getAgentUsageStats('agent', '2026-12-01', '2026-12-02');
+
+    expect(stats.summary.totalTokens).toBe(140);
+    expect(stats.sources.subscription?.totalCost).toBeCloseTo(0.015);
+    expect(stats.byModel[0]).toMatchObject({ billing: 'subscription', totalTokens: 140 });
+    expect(stats.byModel[0].cost).toBeCloseTo(0.015);
+    expect(deepIncludes(operationWhere.mock.calls[0][0], userId)).toBe(true);
+    expect(deepIncludes(operationWhere.mock.calls[0][0], 'run-a')).toBe(true);
+  });
+
+  describe('relay charges without messages in range', () => {
+    const relayRun = {
+      createdAt: new Date('2026-12-01T23:50:00'),
+      id: 'run-b',
+      metadata: {
+        serverDefaultHeterogeneous: true,
+        serverDefaultRelayUsage: { calls: 1, costUsd: 0.02, totalTokens: 100 },
+      },
+      model: 'lobehub/fixture-model',
+      provider: 'claude-code',
+    };
+    const setup = (attributedElsewhere: { operationId: string }[]) => {
+      const relayWhere = vi.fn().mockResolvedValue([relayRun]);
+      const distinctWhere = vi.fn().mockResolvedValue(attributedElsewhere);
+      const from = vi.fn((table: unknown) => {
+        if (table === agents) {
+          return {
+            where: vi
+              .fn()
+              .mockResolvedValue([
+                { agencyConfig: { heterogeneousProvider: { type: 'claude-code' } } },
+              ]),
+          };
+        }
+        if (table === agentOperations) return { where: relayWhere };
+        return { where: vi.fn().mockReturnValue({ orderBy: vi.fn().mockResolvedValue([]) }) };
+      });
+      mockDb.select = vi.fn().mockReturnValue({ from });
+      mockDb.selectDistinct = vi
+        .fn()
+        .mockReturnValue({ from: vi.fn().mockReturnValue({ where: distinctWhere }) });
+      return { relayWhere };
+    };
+
+    it('counts a run that never got an attributed message', async () => {
+      setup([]);
+      const stats = await service.getAgentUsageStats('agent', '2026-12-01', '2026-12-01');
+
+      expect(stats.sources.system?.totalCost).toBeCloseTo(0.02);
+    });
+
+    it('leaves a run to its messages when they fall outside the range', async () => {
+      setup([{ operationId: 'run-b' }]);
+      const stats = await service.getAgentUsageStats('agent', '2026-12-01', '2026-12-01');
+
+      expect(stats.sources.system).toBeUndefined();
+    });
+
+    it('skips runs whose topic is in the recycle bin, like their messages', async () => {
+      const { relayWhere } = setup([]);
+      await service.getAgentUsageStats('agent', '2026-12-01', '2026-12-01');
+
+      expect(deepIncludes(relayWhere.mock.calls[0][0], 'topic_id')).toBe(true);
+      expect(deepIncludes(relayWhere.mock.calls[0][0], 'is_deleted')).toBe(true);
+    });
+
+    it('scopes operations to the active workspace like the messages', async () => {
+      service = new UsageRecordService(mockDb, userId, 'workspace-1');
+      const { relayWhere } = setup([]);
+      await service.getAgentUsageStats('agent', '2026-12-01', '2026-12-01');
+
+      expect(deepIncludes(relayWhere.mock.calls[0][0], 'workspace-1')).toBe(true);
+    });
   });
 
   describe('findByMonth', () => {
@@ -161,6 +300,14 @@ describe('UsageRecordService', () => {
       const result = await service.findByMonth();
 
       expect(result).toHaveLength(0);
+    });
+
+    it('forwards agentId to findByDateRange', async () => {
+      const spy = vi.spyOn(service, 'findByDateRange').mockResolvedValue([]);
+
+      await service.findByMonth('2024-01', 'agent-42');
+
+      expect(spy).toHaveBeenCalledWith(expect.any(String), expect.any(String), 'agent-42');
     });
   });
 
@@ -308,6 +455,45 @@ describe('UsageRecordService', () => {
       }
     });
 
+    it('forwards agentId to findByDateRange', async () => {
+      const spy = vi.spyOn(service, 'findByDateRange').mockResolvedValue([]);
+
+      await service.findAndGroupByDay('2024-01', 'agent-99');
+
+      expect(spy).toHaveBeenCalledWith(expect.any(String), expect.any(String), 'agent-99');
+    });
+
+    it('scopes the query to a single agent when agentId is provided', async () => {
+      const { whereArgs } = setupCapturingMock([
+        {
+          id: 'msg-1',
+          userId,
+          role: 'assistant',
+          provider: 'openai',
+          model: 'gpt-4',
+          createdAt: dayjs().startOf('month').toDate(),
+          agentId: 'agt_123',
+          metadata: { cost: 0.05, totalInputTokens: 100, totalOutputTokens: 50 } as MessageMetadata,
+        },
+      ]);
+
+      const result = await service.findAndGroupByDay(undefined, 'agt_123');
+
+      // the composed WHERE clause must carry the agent id as a bound value
+      expect(deepIncludes(whereArgs[0], 'agt_123')).toBe(true);
+      // and the records still map through correctly
+      expect(result.some((log) => log.totalRequests > 0)).toBe(true);
+    });
+
+    it('does not add an agent filter when agentId is omitted', async () => {
+      const { whereArgs } = setupCapturingMock([]);
+
+      await service.findAndGroupByDay();
+
+      // no bound value should reference an agent id (none was passed)
+      expect(deepIncludes(whereArgs[0], 'agt_')).toBe(false);
+    });
+
     it('should handle specific month parameter', async () => {
       const mockMessages = [
         {
@@ -334,6 +520,56 @@ describe('UsageRecordService', () => {
       result.forEach((log) => {
         expect(log.day).toMatch(/^2024-01/);
       });
+    });
+  });
+
+  describe('copied transcripts', () => {
+    // Duplicated history (agent copy / workspace import) consumed its tokens in
+    // the SOURCE scope. Counting it again here would inflate the target's
+    // spend, request counts and per-model rows, so every report filters it out.
+    it('excludes copied rows from the usage record query', async () => {
+      const { whereArgs } = setupCapturingMock([]);
+
+      await service.findByDateRange('2024-01-01', '2024-01-31');
+
+      expect(deepIncludes(whereArgs[0], `'copied'`)).toBe(true);
+      // COALESCE form only. Null-testing a jsonb arrow expression in a WHERE
+      // clause crashes the production engine before it reads a row, and no
+      // test against real Postgres can catch it — so the shape is asserted
+      // here, both ways round.
+      expect(deepIncludes(whereArgs[0], `coalesce`)).toBe(true);
+      expect(deepIncludes(whereArgs[0], `is distinct from`)).toBe(false);
+    });
+
+    it('excludes copied rows from the agent usage stats query', async () => {
+      const { whereArgs } = setupCapturingMock([]);
+
+      await service.getAgentUsageStats('agt_123', '2024-01-01', '2024-01-31', 'day');
+
+      expect(deepIncludes(whereArgs[0], `'copied'`)).toBe(true);
+      // COALESCE form only. Null-testing a jsonb arrow expression in a WHERE
+      // clause crashes the production engine before it reads a row, and no
+      // test against real Postgres can catch it — so the shape is asserted
+      // here, both ways round.
+      expect(deepIncludes(whereArgs[0], `coalesce`)).toBe(true);
+      expect(deepIncludes(whereArgs[0], `is distinct from`)).toBe(false);
+    });
+  });
+
+  describe('trashed topic parents', () => {
+    it.each([
+      ['usage records', () => service.findByDateRange('2024-01-01', '2024-01-31')],
+      [
+        'agent stats',
+        () => service.getAgentUsageStats('agt_123', '2024-01-01', '2024-01-31', 'day'),
+      ],
+    ])('adds the live parent-topic fence to %s', async (_name, run) => {
+      const { whereArgs } = setupCapturingMock([]);
+
+      await run();
+
+      expect(deepIncludes(whereArgs[0], 'topic_id')).toBe(true);
+      expect(deepIncludes(whereArgs[0], 'is_deleted')).toBe(true);
     });
   });
 });

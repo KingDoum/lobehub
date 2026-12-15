@@ -1,9 +1,34 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({
-  betterAuth: vi.fn((options) => options),
-  EnvHttpProxyAgent: vi.fn((options) => ({ options })),
-  setGlobalDispatcher: vi.fn(),
+const mocks = vi.hoisted(() => {
+  const authHandler = vi.fn(async () => new Response(null));
+
+  return {
+    appEnv: { APP_URL: 'https://example.com' },
+    authHandler,
+    betterAuth: vi.fn((options) => ({ ...options, handler: authHandler })),
+    clearMismatchedOIDCSession: vi.fn(),
+    EnvHttpProxyAgent: vi.fn(function (options) {
+      return { options };
+    }),
+    passkey: vi.fn(() => ({ id: 'passkey' })),
+    serverDB: {},
+    setGlobalDispatcher: vi.fn(),
+  };
+});
+
+/** An app with sign-in pages of its own; the open-source default lists none. */
+vi.mock('@lobechat/business-const', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  BUSINESS_OIDC_APP_SIGN_INS: [
+    {
+      appName: 'Example',
+      clientIds: ['example-desktop'],
+      logoUrl: 'https://cdn.example.com/example.png',
+      signInPath: '/signin/example',
+      signUpPath: '/signup/example',
+    },
+  ],
 }));
 
 vi.mock('@better-auth/expo', () => ({
@@ -11,13 +36,13 @@ vi.mock('@better-auth/expo', () => ({
 }));
 
 vi.mock('@better-auth/passkey', () => ({
-  passkey: vi.fn(() => ({ id: 'passkey' })),
+  passkey: mocks.passkey,
 }));
 
 vi.mock('@lobechat/database', () => ({
   createNanoId: vi.fn(() => vi.fn(() => 'generated-id')),
   idGenerator: vi.fn(() => 'generated-user-id'),
-  serverDB: {},
+  serverDB: mocks.serverDB,
 }));
 
 vi.mock('@lobechat/database/schemas', () => ({}));
@@ -53,9 +78,7 @@ vi.mock('undici', () => ({
 }));
 
 vi.mock('@/envs/app', () => ({
-  appEnv: {
-    APP_URL: 'https://example.com',
-  },
+  appEnv: mocks.appEnv,
 }));
 
 vi.mock('@/envs/auth', () => ({
@@ -89,11 +112,16 @@ vi.mock('@/libs/better-auth/sso', () => ({
 
 vi.mock('@/libs/better-auth/utils/config', () => ({
   createSecondaryStorage: vi.fn(() => ({ id: 'secondary-storage' })),
+  getPasskeyOrigins: vi.fn(() => ['https://example.com']),
   getTrustedOrigins: vi.fn(() => ['https://example.com']),
 }));
 
 vi.mock('@/libs/better-auth/utils/server', () => ({
   parseSSOProviders: vi.fn(() => []),
+}));
+
+vi.mock('@/libs/oidc-provider/session-cleanup', () => ({
+  clearMismatchedOIDCSession: mocks.clearMismatchedOIDCSession,
 }));
 
 vi.mock('@/server/services/email', () => ({
@@ -104,12 +132,20 @@ vi.mock('@/server/services/user', () => ({
   UserService: vi.fn(),
 }));
 
+const createResponseWithCookie = (cookie: string) => {
+  const response = new Response(null);
+  response.headers.append('set-cookie', cookie);
+
+  return response;
+};
+
 describe('defineConfig', () => {
   const originalEnv = process.env;
 
   beforeEach(() => {
     vi.clearAllMocks();
     vi.resetModules();
+    mocks.appEnv.APP_URL = 'https://example.com';
     process.env = { ...originalEnv, NODE_ENV: 'test' };
     delete process.env.HTTP_PROXY;
     delete process.env.http_proxy;
@@ -120,7 +156,31 @@ describe('defineConfig', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     process.env = originalEnv;
+  });
+
+  it('enables stable database joins without dropping the custom ID generator', async () => {
+    const { defineConfig } = await import('./define-config');
+    defineConfig({ plugins: [] });
+    const options = mocks.betterAuth.mock.calls[0][0];
+    expect(options.advanced.database.joins).toBe(true);
+    expect(options.advanced.database.generateId({ model: 'users' })).toBe('generated-user-id');
+    expect(options.experimental).toBeUndefined();
+  });
+
+  it('should configure passkeys with the approved origins', async () => {
+    const { defineConfig } = await import('./define-config');
+
+    defineConfig({ plugins: [] });
+
+    expect(mocks.passkey).toHaveBeenCalledWith(
+      expect.objectContaining({
+        origin: ['https://example.com'],
+        rpID: 'example.com',
+        rpName: 'LobeHub',
+      }),
+    );
   });
 
   it('should revoke existing sessions after password reset by default', async () => {
@@ -135,6 +195,103 @@ describe('defineConfig', () => {
         }),
       }),
     );
+  });
+
+  it('should notify the owner when someone signs up with their email', async () => {
+    const { defineConfig } = await import('./define-config');
+
+    defineConfig({ plugins: [] });
+
+    // Without this hook, a duplicate sign-up showed "verification email sent" but mailed nothing.
+    const [options] = mocks.betterAuth.mock.lastCall!;
+    expect(options.emailAndPassword.onExistingUserSignUp).toEqual(expect.any(Function));
+  });
+
+  it('should send the verification email when an unverified user signs in', async () => {
+    const { defineConfig } = await import('./define-config');
+
+    defineConfig({ plugins: [] });
+
+    // The sign-in page sends EMAIL_NOT_VERIFIED users to /verify-email, which says the
+    // email was already sent; Better Auth only sends it on sign-in with this flag.
+    expect(mocks.betterAuth).toHaveBeenCalledWith(
+      expect.objectContaining({
+        emailVerification: expect.objectContaining({ sendOnSignIn: true }),
+      }),
+    );
+  });
+
+  it('should clear a mismatched OIDC session before creating a Better Auth session', async () => {
+    const { defineConfig } = await import('./define-config');
+    const context = { getCookie: vi.fn(), setCookie: vi.fn() };
+
+    defineConfig({ plugins: [] });
+    const [options] = mocks.betterAuth.mock.lastCall!;
+    await options.databaseHooks.session.create.before({ userId: 'user-b' }, context);
+
+    expect(mocks.clearMismatchedOIDCSession).toHaveBeenCalledWith(
+      mocks.serverDB,
+      'user-b',
+      context,
+    );
+  });
+
+  it('should continue creating the Better Auth session when OIDC cleanup fails', async () => {
+    const cleanupError = new Error('OIDC database unavailable');
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.clearMismatchedOIDCSession.mockRejectedValueOnce(cleanupError);
+    const { defineConfig } = await import('./define-config');
+
+    defineConfig({ plugins: [] });
+    const [options] = mocks.betterAuth.mock.lastCall!;
+
+    await expect(
+      options.databaseHooks.session.create.before({ userId: 'user-b' }, null),
+    ).resolves.toBeUndefined();
+    expect(consoleError).toHaveBeenCalledWith(
+      '[Better Auth] Failed to clear a stale OIDC session:',
+      cleanupError,
+    );
+  });
+
+  describe('sign-up verification email', () => {
+    const sendVerificationEmail = async (callbackURL: string) => {
+      const { EmailService } = await import('@/server/services/email');
+      vi.mocked(EmailService).mockImplementation(function () {
+        return { sendMail: vi.fn() } as any;
+      });
+      const { getVerificationEmailTemplate } = await import('@/libs/better-auth/email-templates');
+      const { defineConfig } = await import('./define-config');
+
+      defineConfig({ plugins: [] });
+      const [options] = mocks.betterAuth.mock.lastCall!;
+      await options.emailVerification.sendVerificationEmail(
+        {
+          url: `https://example.com/api/auth/verify-email?token=t&callbackURL=${encodeURIComponent(callbackURL)}`,
+          user: { email: 'a@example.com', name: 'A' },
+        },
+        new Request('https://example.com/api/auth/sign-up/email'),
+      );
+
+      return vi.mocked(getVerificationEmailTemplate).mock.lastCall![0];
+    };
+
+    it("brands a sign-up that continues an app's authorization as that app", async () => {
+      const params = await sendVerificationEmail(
+        'https://example.com/oidc/auth?client_id=example-desktop&state=s',
+      );
+
+      expect(params.app).toEqual({
+        logoUrl: 'https://cdn.example.com/example.png',
+        name: 'Example',
+      });
+    });
+
+    it('keeps the product brand for other sign-ups', async () => {
+      const params = await sendVerificationEmail('https://example.com/onboarding');
+
+      expect(params.app).toBeUndefined();
+    });
   });
 
   it('should respect NO_PROXY when configuring the development proxy dispatcher', async () => {
@@ -166,5 +323,88 @@ describe('defineConfig', () => {
     const { mergeLocalNoProxy } = await import('./define-config');
 
     expect(mergeLocalNoProxy('*')).toBe('*');
+  });
+
+  it('should keep auth cookies host-only when no cookie domain is given', async () => {
+    const { defineConfig } = await import('./define-config');
+
+    defineConfig({ plugins: [] });
+    const [options] = mocks.betterAuth.mock.lastCall!;
+
+    expect(options.advanced.crossSubDomainCookies).toBeUndefined();
+  });
+
+  it('should namespace every Better Auth cookie with the configured prefix', async () => {
+    const { defineConfig } = await import('./define-config');
+
+    defineConfig({ cookiePrefix: 'example-app', plugins: [] });
+    const [options] = mocks.betterAuth.mock.lastCall!;
+
+    expect(options.advanced.cookiePrefix).toBe('example-app');
+  });
+
+  it.each([['https://app.example.com'], ['https://example.com']])(
+    'should share auth cookies across subdomains when APP_URL %s is under the cookie domain',
+    async (appUrl) => {
+      mocks.appEnv.APP_URL = appUrl;
+      const { defineConfig } = await import('./define-config');
+
+      defineConfig({ cookieDomain: '.example.com', plugins: [] });
+      const [options] = mocks.betterAuth.mock.lastCall!;
+
+      expect(options.advanced.crossSubDomainCookies).toEqual({
+        domain: '.example.com',
+        enabled: true,
+      });
+    },
+  );
+
+  it.each([['https://preview-branch.vercel.app'], ['http://localhost:3010']])(
+    'should ignore a cookie domain that APP_URL %s does not belong to',
+    async (appUrl) => {
+      mocks.appEnv.APP_URL = appUrl;
+      const { defineConfig } = await import('./define-config');
+
+      defineConfig({ cookieDomain: '.example.com', plugins: [] });
+      const [options] = mocks.betterAuth.mock.lastCall!;
+
+      expect(options.advanced.crossSubDomainCookies).toBeUndefined();
+    },
+  );
+
+  it('should expire the legacy host-only twin of every domain-scoped cookie', async () => {
+    mocks.appEnv.APP_URL = 'https://app.example.com';
+    mocks.authHandler.mockResolvedValueOnce(
+      createResponseWithCookie(
+        '__Secure-better-auth.session_token=token; Path=/; Domain=.example.com; HttpOnly; Secure; SameSite=Lax',
+      ),
+    );
+    const { defineConfig } = await import('./define-config');
+
+    const auth = defineConfig({ cookieDomain: '.example.com', plugins: [] });
+    const response = await auth.handler(
+      new Request('https://app.example.com/api/auth/get-session'),
+    );
+
+    expect(response.headers.getSetCookie()).toEqual([
+      '__Secure-better-auth.session_token=token; Path=/; Domain=.example.com; HttpOnly; Secure; SameSite=Lax',
+      '__Secure-better-auth.session_token=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax; HttpOnly; Secure',
+    ]);
+  });
+
+  it('should leave cookies alone when no cookie domain is configured', async () => {
+    mocks.authHandler.mockResolvedValueOnce(
+      createResponseWithCookie('__Secure-better-auth.session_token=token; Path=/; Secure'),
+    );
+    const { defineConfig } = await import('./define-config');
+
+    const auth = defineConfig({ plugins: [] });
+    const response = await auth.handler(
+      new Request('https://app.example.com/api/auth/get-session'),
+    );
+
+    expect(response.headers.getSetCookie()).toEqual([
+      '__Secure-better-auth.session_token=token; Path=/; Secure',
+    ]);
   });
 });

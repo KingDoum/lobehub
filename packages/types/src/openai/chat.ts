@@ -1,6 +1,20 @@
 import type { LLMRoleType } from '../llm';
-import type { MessageToolCall } from '../message';
+import type { MessageToolCall, ModelReasoning } from '../message';
 import type { OpenAIFunctionCall } from './functionCall';
+
+/** A request-local projection of tool discoveries onto their original conversation positions. */
+export interface ToolActivationContext {
+  additions: {
+    afterToolCallId: string;
+    instructions: string;
+    names: string[];
+    definitionRevisions?: Record<string, string>;
+  }[];
+  /** Leading system prompt before mid-operation tool instructions were added. */
+  system?: { current: string; initial: string };
+}
+
+export type ResolveToolActivationContext = () => Promise<ToolActivationContext | undefined>;
 
 export type ChatResponseFormat =
   | { type: 'json_object' }
@@ -38,7 +52,12 @@ interface UserMessageContentPartVideo {
   video_url: { url: string };
 }
 interface UserMessageContentPartAudio {
-  audio_url: { url: string };
+  audio_url: {
+    codec?: string;
+    durationMs?: number;
+    mimeType?: string;
+    url: string;
+  };
   type: 'audio_url';
 }
 
@@ -47,6 +66,18 @@ export type UserMessageContentPart =
   | UserMessageContentPartImage
   | UserMessageContentPartVideo
   | UserMessageContentPartAudio;
+
+/** Optional prompt edits prepared from the final, paired conversation. The Responses
+ * runtime applies them only when the same request can declare all their tools inline. */
+export interface ToolActivationPlan {
+  results: {
+    callId: string;
+    content: string;
+    toolNames: string[];
+    definitionRevisions?: Record<string, string>;
+  }[];
+  system?: { original: string; replacement: string; start: number };
+}
 
 export interface OpenAIChatMessage {
   /**
@@ -59,11 +90,10 @@ export interface OpenAIChatMessage {
    * @deprecated
    */
   function_call?: OpenAIFunctionCall;
+  model?: string;
   name?: string;
-  reasoning?: {
-    content?: string;
-    duration?: number;
-  };
+  provider?: string;
+  reasoning?: ModelReasoning;
   reasoning_content?: string;
   /**
    * Role
@@ -72,6 +102,7 @@ export interface OpenAIChatMessage {
   role: LLMRoleType;
   tool_call_id?: string;
   tool_calls?: MessageToolCall[];
+  toolActivationPlan?: ToolActivationPlan;
 }
 
 /**
@@ -117,6 +148,14 @@ export interface ChatStreamPayload {
    * @default openai
    */
   provider?: string;
+  /**
+   * Responses API reasoning configuration.
+   */
+  reasoning?: {
+    effort?: string;
+    mode?: 'standard' | 'pro';
+    summary?: string;
+  };
   response_format?: ChatResponseFormat;
   responseMode?: 'stream' | 'json';
   /**
@@ -129,7 +168,7 @@ export interface ChatStreamPayload {
    * @default 1
    */
   temperature: number;
-  tool_choice?: string;
+  tool_choice?: 'auto' | 'none' | 'required' | { function: { name: string }; type: 'function' };
   tools?: ChatCompletionTool[];
   /**
    * @title Controls the single token with highest probability in generated text

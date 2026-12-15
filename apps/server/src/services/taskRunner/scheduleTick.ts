@@ -1,12 +1,14 @@
+import { isCronOccurrence } from '@lobechat/utils/cronEval';
 import { TRPCError } from '@trpc/server';
 import debug from 'debug';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 
 import { BriefModel } from '@/database/models/brief';
 import { TaskModel } from '@/database/models/task';
 import { TaskTopicModel } from '@/database/models/taskTopic';
 import { tasks } from '@/database/schemas';
 import { getServerDB } from '@/database/server';
+import { notTrashed } from '@/database/utils/softDelete';
 
 import { TaskRunnerService } from './index';
 
@@ -16,10 +18,10 @@ const TERMINAL_STATUSES = new Set(['canceled', 'completed', 'failed']);
 const isTerminal = (status: string) => TERMINAL_STATUSES.has(status);
 
 export type ScheduleTickOutcome =
-  | { ran: true; taskIdentifier: string }
-  | { ran: false; reason: ScheduleTickSkipReason };
+  { ran: true; taskIdentifier: string } | { ran: false; reason: ScheduleTickSkipReason };
 
 export type ScheduleTickSkipReason =
+  | 'archived'
   | 'human-waiting'
   | 'in-flight'
   | 'max-executions-reached'
@@ -27,18 +29,13 @@ export type ScheduleTickSkipReason =
   | 'no-pattern'
   | 'not-found'
   | 'paused'
+  | 'schedule-changed'
   | 'terminal';
 
-/**
- * Run a schedule tick — invoked by the QStash `/schedule-execute` HTTP handler
- * after the central `/schedule-dispatch` decided this task is due.
- *
- * DB is the authority: re-checks task state because the dispatch message may
- * arrive after the user paused, canceled, or changed the automation mode.
- */
 export async function runScheduleTick(
   taskId: string,
   userId: string,
+  options: { occurrence?: string } = {},
 ): Promise<ScheduleTickOutcome> {
   const db = await getServerDB();
 
@@ -49,11 +46,18 @@ export async function runScheduleTick(
   const [task] = await db
     .select()
     .from(tasks)
-    .where(and(eq(tasks.id, taskId), eq(tasks.createdByUserId, userId)))
+    .where(
+      and(eq(tasks.id, taskId), eq(tasks.createdByUserId, userId), notTrashed(tasks.isDeleted)),
+    )
     .limit(1);
   if (!task) {
     log('skip task=%s reason=not-found', taskId);
     return { ran: false, reason: 'not-found' };
+  }
+  // Archived tasks are hidden from every list; never run them out of sight.
+  if (task.archivedAt) {
+    log('skip task=%s reason=archived', taskId);
+    return { ran: false, reason: 'archived' };
   }
   const wsId = task.workspaceId ?? undefined;
   if (task.automationMode !== 'schedule') {
@@ -63,6 +67,15 @@ export async function runScheduleTick(
   if (!task.schedulePattern) {
     log('skip task=%s reason=no-pattern', taskId);
     return { ran: false, reason: 'no-pattern' };
+  }
+  // A delayed delivery was reserved before it fires; the user may have moved the
+  // schedule since, and the new time is dispatched on its own.
+  if (
+    options.occurrence &&
+    !isCronOccurrence(task.schedulePattern, task.scheduleTimezone, new Date(options.occurrence))
+  ) {
+    log('skip task=%s reason=schedule-changed (occurrence=%s)', taskId, options.occurrence);
+    return { ran: false, reason: 'schedule-changed' };
   }
   if (isTerminal(task.status)) {
     log('skip task=%s reason=terminal (status=%s)', taskId, task.status);
@@ -74,7 +87,7 @@ export async function runScheduleTick(
   }
 
   const briefModel = new BriefModel(db, userId, wsId);
-  if (await briefModel.hasUnresolvedUrgentByTask(taskId)) {
+  if (await briefModel.hasUnresolvedUrgentByTask(taskId, { excludeTypes: ['error'] })) {
     log('skip task=%s reason=human-waiting', taskId);
     return { ran: false, reason: 'human-waiting' };
   }
@@ -101,7 +114,12 @@ export async function runScheduleTick(
     if (startedAtIso) {
       const startedAt = new Date(startedAtIso);
       const topicModel = new TaskTopicModel(db, userId, wsId);
-      const runCount = await topicModel.countByTask(taskId, { since: startedAt });
+      // Only automation ticks count against the quota — ad-hoc manual runs must
+      // not consume scheduled executions.
+      const runCount = await topicModel.countByTask(taskId, {
+        since: startedAt,
+        triggers: ['schedule'],
+      });
       if (runCount >= maxExecutions) {
         log(
           'skip task=%s reason=max-executions-reached (%d/%d) — marking completed',
@@ -116,15 +134,40 @@ export async function runScheduleTick(
     }
   }
 
+  // ── Atomic lock: prevent concurrent schedule ticks ──
+  // Only transition to 'running' if the task is still in a dispatchable state.
+  // This is the gate that prevents 30 parallel QStash deliveries from all
+  // creating topics for the same task. Database-level atomic UPDATE ensures
+  // exactly one tick wins; the rest return 'in-flight'.
+  const [locked] = await db
+    .update(tasks)
+    .set({ status: 'running', startedAt: new Date(), error: null })
+    .where(and(eq(tasks.id, taskId), inArray(tasks.status, ['scheduled', 'backlog'])))
+    .returning({ id: tasks.id });
+
+  if (!locked) {
+    log('skip task=%s reason=in-flight (atomic lock)', taskId);
+    return { ran: false, reason: 'in-flight' };
+  }
+
   const runner = new TaskRunnerService(db, userId, wsId);
   try {
-    await runner.runTask({ taskId });
+    await runner.runTask({ taskId, trigger: 'schedule' });
   } catch (e) {
-    // Concurrent tick / manual run already running this task — graceful skip.
     if (e instanceof TRPCError && e.code === 'CONFLICT') {
       log('skip task=%s reason=in-flight', taskId);
+      // Don't reset status — another run (manual or previous tick) is already
+      // in progress and owns the running state.
       return { ran: false, reason: 'in-flight' };
     }
+    // Non-CONFLICT error: the atomic lock was acquired but runTask failed.
+    // Reset to 'scheduled' so the next tick can retry. Without this, the task
+    // would be stuck in 'running' forever.
+    log('task=%s runTask failed, resetting to scheduled: %O', taskId, e);
+    const taskModel = new TaskModel(db, userId, wsId);
+    await taskModel.updateStatus(taskId, 'scheduled', {
+      error: e instanceof Error ? e.message : 'Unknown error',
+    });
     throw e;
   }
   log('ran task=%s identifier=%s', taskId, task.identifier);

@@ -1,25 +1,27 @@
 import {
   ActionIcon,
   Block,
+  confirmModal,
+  cssVar,
   type DropdownItem,
   DropdownMenu,
   Flexbox,
   Icon,
   Text,
+  toast,
 } from '@lobehub/ui';
-import { confirmModal } from '@lobehub/ui/base-ui';
-import { cssVar } from 'antd-style';
 import { Check, ChevronDownIcon, ChevronUpIcon, MoreHorizontal, Trash } from 'lucide-react';
 import { memo, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { ICON_SIZE } from '@/const/iconSize';
 import BriefCardActions from '@/features/DailyBrief/BriefCardActions';
 import BriefCardArtifacts from '@/features/DailyBrief/BriefCardArtifacts';
 import BriefCardSummary from '@/features/DailyBrief/BriefCardSummary';
 import BriefIcon from '@/features/DailyBrief/BriefIcon';
 import { styles as briefStyles } from '@/features/DailyBrief/style';
 import type { BriefItem } from '@/features/DailyBrief/types';
-import Time from '@/routes/(main)/home/features/components/Time';
+import Time from '@/features/Home/components/Time';
 import { useBriefStore } from '@/store/brief';
 
 interface TaskBriefCardProps {
@@ -43,8 +45,23 @@ const TaskBriefCard = memo<TaskBriefCardProps>(
         okButtonProps: { danger: true },
         okText: t('brief.deleteConfirm.ok'),
         onOk: async () => {
-          await deleteBrief(brief.id);
-          await onAfterDelete?.();
+          try {
+            await deleteBrief(brief.id);
+          } catch (error) {
+            // Same class as every other brief mutation: the tRPC client only
+            // console.errors non-401 failures, so without this the modal just
+            // closes and the row stays put with no explanation.
+            toast.error((error as Error)?.message || t('brief.actionFailed'));
+            return;
+          }
+
+          // The refresh runs after the delete has already landed — a rejection
+          // here leaves the view stale, it does not mean the delete failed.
+          try {
+            await onAfterDelete?.();
+          } catch (error) {
+            console.error('[TaskBriefCard] post-delete refresh failed', error);
+          }
         },
         title: t('brief.deleteConfirm.title'),
       });
@@ -73,13 +90,13 @@ const TaskBriefCard = memo<TaskBriefCardProps>(
         variant={'outlined'}
       >
         <Flexbox horizontal align={'center'} gap={8} style={{ overflow: 'hidden' }}>
-          <BriefIcon muted={isResolved} size={24} type={brief.type} />
+          <BriefIcon muted={isResolved} size={ICON_SIZE.xxl} type={brief.type} />
           <Text ellipsis style={{ flex: 1 }} weight={500}>
             {brief.title}
           </Text>
           {isResolved && !expanded && (
-            <Flexbox horizontal align={'center'} gap={4}>
-              <Icon color={cssVar.colorTextQuaternary} icon={Check} size={14} />
+            <Flexbox horizontal align={'center'} gap={4} style={{ fontSize: 13 }}>
+              <Icon color={cssVar.colorTextQuaternary} icon={Check} />
               <Text className={briefStyles.resolvedTag}>{t('brief.resolved')}</Text>
             </Flexbox>
           )}
@@ -93,15 +110,23 @@ const TaskBriefCard = memo<TaskBriefCardProps>(
             />
           )}
           <DropdownMenu items={menuItems}>
-            <ActionIcon icon={MoreHorizontal} size={'small'} />
+            <ActionIcon
+              aria-label={t('more', { defaultValue: 'More', ns: 'common' })}
+              icon={MoreHorizontal}
+              size={'small'}
+            />
           </DropdownMenu>
         </Flexbox>
         {showFull && (
           <>
             <BriefCardSummary summary={brief.summary} />
-            <BriefCardArtifacts artifacts={brief.artifacts} />
+            <BriefCardArtifacts
+              agentId={brief.agentId ?? brief.agent?.id}
+              artifacts={brief.artifacts}
+            />
             <BriefCardActions
               actions={brief.actions}
+              agentId={brief.agentId ?? brief.agent?.id}
               briefId={brief.id}
               briefType={brief.type}
               resolvedAction={brief.resolvedAction}

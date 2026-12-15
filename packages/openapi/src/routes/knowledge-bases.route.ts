@@ -1,20 +1,31 @@
-import { zValidator } from '@hono/zod-validator';
 import { Hono } from 'hono';
 
 import { getAllScopePermissions } from '@/utils/rbac';
 
+import { routeDoc } from '../common/openapi';
+import { zValidator } from '../common/validator';
 import { KnowledgeBaseController } from '../controllers/knowledge-base.controller';
+import { RetrievalController } from '../controllers/retrieval.controller';
 import { requireAnyPermission } from '../middleware';
 import { requireAuth } from '../middleware/auth';
+import { DeletedResourceSchema } from '../types/common.type';
+import { FileListResponseSchema } from '../types/file.type';
 import {
   CreateKnowledgeBaseSchema,
+  KnowledgeBaseDetailResponseSchema,
   KnowledgeBaseFileBatchSchema,
   KnowledgeBaseFileListQuerySchema,
+  KnowledgeBaseFileOperationResultSchema,
   KnowledgeBaseIdParamSchema,
   KnowledgeBaseListQuerySchema,
+  KnowledgeBaseListResponseSchema,
   MoveKnowledgeBaseFilesSchema,
   UpdateKnowledgeBaseSchema,
 } from '../types/knowledge-base.type';
+import {
+  KnowledgeBaseSearchRequestSchema,
+  KnowledgeBaseSearchResultSchema,
+} from '../types/retrieval.type';
 
 const app = new Hono();
 
@@ -29,8 +40,16 @@ const app = new Hono();
  */
 app.get(
   '/',
+  routeDoc({
+    data: KnowledgeBaseListResponseSchema,
+    summary: 'List knowledge bases',
+    tags: ['knowledge-bases'],
+  }),
   requireAuth,
-  requireAnyPermission(getAllScopePermissions('KNOWLEDGE_BASE_READ'), 'You do not have permission to view knowledge base list'),
+  requireAnyPermission(
+    getAllScopePermissions('KNOWLEDGE_BASE_READ'),
+    'You do not have permission to view knowledge base list',
+  ),
   zValidator('query', KnowledgeBaseListQuerySchema),
   async (c) => {
     const controller = new KnowledgeBaseController();
@@ -52,8 +71,16 @@ app.get(
  */
 app.post(
   '/',
+  routeDoc({
+    data: KnowledgeBaseDetailResponseSchema,
+    summary: 'Create a knowledge base',
+    tags: ['knowledge-bases'],
+  }),
   requireAuth,
-  requireAnyPermission(getAllScopePermissions('KNOWLEDGE_BASE_CREATE'), 'You do not have permission to create a knowledge base'),
+  requireAnyPermission(
+    getAllScopePermissions('KNOWLEDGE_BASE_CREATE'),
+    'You do not have permission to create a knowledge base',
+  ),
   zValidator('json', CreateKnowledgeBaseSchema),
   async (c) => {
     const controller = new KnowledgeBaseController();
@@ -70,8 +97,17 @@ app.post(
  */
 app.get(
   '/:id',
+  routeDoc({
+    data: KnowledgeBaseDetailResponseSchema,
+    errors: [404],
+    summary: 'Get a knowledge base',
+    tags: ['knowledge-bases'],
+  }),
   requireAuth,
-  requireAnyPermission(getAllScopePermissions('KNOWLEDGE_BASE_READ'), 'You do not have permission to view knowledge base details'),
+  requireAnyPermission(
+    getAllScopePermissions('KNOWLEDGE_BASE_READ'),
+    'You do not have permission to view knowledge base details',
+  ),
   zValidator('param', KnowledgeBaseIdParamSchema),
   async (c) => {
     const controller = new KnowledgeBaseController();
@@ -96,8 +132,17 @@ app.get(
  */
 app.patch(
   '/:id',
+  routeDoc({
+    data: KnowledgeBaseDetailResponseSchema,
+    errors: [404],
+    summary: 'Update a knowledge base',
+    tags: ['knowledge-bases'],
+  }),
   requireAuth,
-  requireAnyPermission(getAllScopePermissions('KNOWLEDGE_BASE_UPDATE'), 'You do not have permission to update a knowledge base'),
+  requireAnyPermission(
+    getAllScopePermissions('KNOWLEDGE_BASE_UPDATE'),
+    'You do not have permission to update a knowledge base',
+  ),
   zValidator('param', KnowledgeBaseIdParamSchema),
   zValidator('json', UpdateKnowledgeBaseSchema),
   async (c) => {
@@ -115,8 +160,18 @@ app.patch(
  */
 app.delete(
   '/:id',
+  routeDoc({
+    data: DeletedResourceSchema,
+    description: 'Also deletes the files that belong to no other knowledge base.',
+    errors: [404],
+    summary: 'Delete a knowledge base',
+    tags: ['knowledge-bases'],
+  }),
   requireAuth,
-  requireAnyPermission(getAllScopePermissions('KNOWLEDGE_BASE_DELETE'), 'You do not have permission to delete a knowledge base'),
+  requireAnyPermission(
+    getAllScopePermissions('KNOWLEDGE_BASE_DELETE'),
+    'You do not have permission to delete a knowledge base',
+  ),
   zValidator('param', KnowledgeBaseIdParamSchema),
   async (c) => {
     const controller = new KnowledgeBaseController();
@@ -138,10 +193,16 @@ app.delete(
  * - keyword: string (optional) - Search keyword (matches file name)
  *
  * Notes:
- * - When neither page nor pageSize is provided, returns all data without pagination
+ * - When page/pageSize are omitted, defaults to page 1 with 20 items
  */
 app.get(
   '/:id/files',
+  routeDoc({
+    data: FileListResponseSchema,
+    errors: [404],
+    summary: 'List the files of a knowledge base',
+    tags: ['knowledge-bases'],
+  }),
   requireAuth,
   requireAnyPermission(
     getAllScopePermissions('KNOWLEDGE_BASE_READ'),
@@ -161,8 +222,18 @@ app.get(
  */
 app.post(
   '/:id/files/batch',
+  routeDoc({
+    operationId: 'knowledgeBases.addFiles',
+    data: KnowledgeBaseFileOperationResultSchema,
+    errors: [404],
+    summary: 'Add files to a knowledge base',
+    tags: ['knowledge-bases'],
+  }),
   requireAuth,
-  requireAnyPermission(getAllScopePermissions('KNOWLEDGE_BASE_UPDATE'), 'You do not have permission to update knowledge base files'),
+  requireAnyPermission(
+    getAllScopePermissions('KNOWLEDGE_BASE_UPDATE'),
+    'You do not have permission to update knowledge base files',
+  ),
   zValidator('param', KnowledgeBaseIdParamSchema),
   zValidator('json', KnowledgeBaseFileBatchSchema),
   async (c) => {
@@ -177,8 +248,20 @@ app.post(
  */
 app.delete(
   '/:id/files/batch',
+  routeDoc({
+    operationId: 'knowledgeBases.removeFiles',
+    data: KnowledgeBaseFileOperationResultSchema,
+    description:
+      'Detaches the files from the knowledge base without deleting them, and reports per file which ones were detached.',
+    errors: [404],
+    summary: 'Remove files from a knowledge base',
+    tags: ['knowledge-bases'],
+  }),
   requireAuth,
-  requireAnyPermission(getAllScopePermissions('KNOWLEDGE_BASE_UPDATE'), 'You do not have permission to update knowledge base files'),
+  requireAnyPermission(
+    getAllScopePermissions('KNOWLEDGE_BASE_UPDATE'),
+    'You do not have permission to update knowledge base files',
+  ),
   zValidator('param', KnowledgeBaseIdParamSchema),
   zValidator('json', KnowledgeBaseFileBatchSchema),
   async (c) => {
@@ -193,14 +276,52 @@ app.delete(
  */
 app.post(
   '/:id/files/move',
+  routeDoc({
+    operationId: 'knowledgeBases.moveFiles',
+    data: KnowledgeBaseFileOperationResultSchema,
+    errors: [404],
+    summary: 'Move files to another knowledge base',
+    tags: ['knowledge-bases'],
+  }),
   requireAuth,
-  requireAnyPermission(getAllScopePermissions('KNOWLEDGE_BASE_UPDATE'), 'You do not have permission to update knowledge base files'),
+  requireAnyPermission(
+    getAllScopePermissions('KNOWLEDGE_BASE_UPDATE'),
+    'You do not have permission to update knowledge base files',
+  ),
   zValidator('param', KnowledgeBaseIdParamSchema),
   zValidator('json', MoveKnowledgeBaseFilesSchema),
   async (c) => {
     const controller = new KnowledgeBaseController();
     return await controller.moveFilesBetweenKnowledgeBases(c);
   },
+);
+
+/**
+ * Semantic search inside a knowledge base
+ * POST /knowledge-bases/:id/search
+ *
+ * Vector search over the base's files plus full-text search over the documents
+ * written directly into it.
+ */
+app.post(
+  '/:id/search',
+  routeDoc({
+    data: KnowledgeBaseSearchResultSchema,
+    description:
+      'Embeds `query` and ranks the chunks of every file in the knowledge base by cosine similarity (`chunks`, grouped per file in `files`), and runs a full-text search over the documents stored in it (`documents`). Answers 404 when the knowledge base is not visible to the caller, 403 when it is restricted for the caller, 401 / 429 when the embedding provider rejects the deployment key or quota, and 502 when the provider fails otherwise and nothing matched.',
+    errors: [404, 429, 502],
+    operationId: 'knowledgeBases.search',
+    summary: 'Semantic search in a knowledge base',
+    tags: ['knowledge-bases'],
+  }),
+  requireAuth,
+  requireAnyPermission(
+    getAllScopePermissions('KNOWLEDGE_BASE_READ'),
+    'You do not have permission to search this knowledge base',
+  ),
+  zValidator('param', KnowledgeBaseIdParamSchema),
+  zValidator('json', KnowledgeBaseSearchRequestSchema),
+  async (c) => new RetrievalController().searchKnowledgeBase(c),
 );
 
 export default app;

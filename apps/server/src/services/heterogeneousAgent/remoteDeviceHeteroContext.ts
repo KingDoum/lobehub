@@ -1,4 +1,11 @@
+import {
+  formatUncommittedChangesContext,
+  type UncommittedChanges,
+} from '@/helpers/uncommittedChanges';
+
 import type { ConversationHistoryEntry } from './cloudHeteroContext';
+import type { UnansweredUserTurn } from './unansweredUserTurns';
+import { formatUnansweredUserTurns } from './unansweredUserTurns';
 
 /**
  * Builds the system context injected before every user prompt for hetero runs
@@ -7,12 +14,13 @@ import type { ConversationHistoryEntry } from './cloudHeteroContext';
  *
  * Unlike {@link buildCloudHeteroContext}, this deliberately strips all the
  * cloud-sandbox boilerplate (ephemeral `/workspace`, pre-cloned repo list,
- * "commit-or-lose-your-work" warnings, injected GITHUB_TOKEN). A device is the
- * user's own persistent machine with their real filesystem and credentials, so
- * none of that applies — injecting it would actively mislead the agent.
+ * "commit-or-lose-your-work" warnings, injected GITHUB_TOKEN). None of that
+ * applies to a device run, so injecting it would actively mislead the agent.
  *
  * What remains is only what's genuinely useful on a device:
- * - the agent-level static context (workspace conventions / rules), and
+ * - the agent-level static context (workspace conventions / rules),
+ * - the selected git worktree, which is not the process cwd,
+ * - someone's uncommitted work in the working directory, to be left alone, and
  * - prior conversation turns when a session is resumed without a native session
  *   file.
  *
@@ -20,6 +28,13 @@ import type { ConversationHistoryEntry } from './cloudHeteroContext';
  * can omit the extra content block entirely.
  */
 export function buildRemoteDeviceHeteroContext(params: {
+  /**
+   * The topic's selected worktree (`workingDirectoryConfig.git.activeWorktree`)
+   * and the source repo the CLI is spawned in. The spawn cwd stays on the source
+   * so the CLI's per-cwd session survives, which leaves this as the only way the
+   * agent learns where the conversation's work lives.
+   */
+  activeWorktree?: { path: string; sourceDirectory?: string };
   /** Static systemContext from HeterogeneousProviderConfig.systemContext (agent-level). */
   agentSystemContext?: string;
   /**
@@ -27,10 +42,24 @@ export function buildRemoteDeviceHeteroContext(params: {
    * context is unavailable (e.g. a fresh CLI process on the device).
    */
   conversationHistory?: ConversationHistoryEntry[];
-  /** Working directory the agent will run in, surfaced so it can orient itself. */
-  cwd?: string;
+  /** Repositories selected on the topic, not paths on the device. */
+  repos?: string[];
+  /** User messages a resumed session may have missed (see `collectUnansweredUserTurns`). */
+  unansweredUserTurns?: UnansweredUserTurn[];
+  /**
+   * The working directory is a git repository holding uncommitted changes the
+   * run did not make (`readUncommittedChanges`): the agent works in a worktree
+   * of its own instead of on top of them.
+   */
+  uncommittedChanges?: UncommittedChanges;
 }): string | undefined {
-  const { agentSystemContext, conversationHistory, cwd } = params;
+  const {
+    activeWorktree,
+    agentSystemContext,
+    conversationHistory,
+    unansweredUserTurns,
+    uncommittedChanges,
+  } = params;
 
   const parts: string[] = [];
 
@@ -39,17 +68,29 @@ export function buildRemoteDeviceHeteroContext(params: {
     parts.push(agentSystemContext.trim());
   }
 
-  // --- Device workspace note (minimal — it's the user's real machine) ---
-  if (cwd?.trim()) {
+  const repos = params.repos?.flatMap((repo) => {
+    const match = /^(?:https:\/\/github\.com\/)?([\w-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(repo);
+    return match ? [match[1]] : [];
+  });
+  if (repos?.length) {
     parts.push(
-      [
-        '## Workspace',
-        `You are running on the user's own machine. Your working directory is \`${cwd.trim()}\`.`,
-        'This is a persistent local filesystem — changes are not lost when the task ends, so',
-        'there is no need to commit or push purely to preserve your work.',
-      ].join('\n'),
+      `Selected GitHub repositories: ${repos.join(', ')}. These names are not local paths. For a requested checkout, use git in this device's working directory with access authorized on this device. Check the remote and HEAD before using an existing checkout.`,
     );
   }
+
+  // --- Selected worktree ---
+  // The server cannot see the device's filesystem, so the agent is the one to
+  // check that the worktree still exists (it may have removed it last turn).
+  if (activeWorktree && activeWorktree.path !== activeWorktree.sourceDirectory) {
+    const { path, sourceDirectory } = activeWorktree;
+    const fallback = sourceDirectory ? ` If it no longer exists, work in ${sourceDirectory}.` : '';
+    parts.push(
+      `<active_worktree>\nThis conversation's selected git worktree is ${path}. Your process starts in the source repository, so read, edit and run git commands in the worktree.${fallback}\n</active_worktree>`,
+    );
+  }
+
+  // --- Someone's uncommitted work in the working directory ---
+  if (uncommittedChanges) parts.push(formatUncommittedChangesContext(uncommittedChanges));
 
   // --- Previous conversation context (injected when session was reset) ---
   // Mirrors buildCloudHeteroContext truncation: user 1 KB, assistant 2 KB.
@@ -66,6 +107,9 @@ export function buildRemoteDeviceHeteroContext(params: {
     });
     parts.push(`<previous_conversation>\n${entries.join('\n')}\n</previous_conversation>`);
   }
+
+  const unanswered = formatUnansweredUserTurns(unansweredUserTurns);
+  if (unanswered) parts.push(unanswered);
 
   return parts.length > 0 ? parts.join('\n\n') : undefined;
 }

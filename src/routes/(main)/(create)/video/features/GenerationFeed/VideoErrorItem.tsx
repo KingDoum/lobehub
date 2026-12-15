@@ -1,11 +1,11 @@
 'use client';
 
-import { Block, Center, Icon, Text } from '@lobehub/ui';
-import { cssVar } from 'antd-style';
+import { Block, Center, cssVar, Icon, Text } from '@lobehub/ui';
 import { VideoOffIcon } from 'lucide-react';
 import { memo, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { ICON_SIZE } from '@/const/iconSize';
 import { ActionButtons } from '@/routes/(main)/(create)/image/features/GenerationFeed/GenerationItem/ActionButtons';
 import { styles } from '@/routes/(main)/(create)/image/features/GenerationFeed/GenerationItem/styles';
 import { AsyncTaskErrorType } from '@/types/asyncTask';
@@ -64,7 +64,7 @@ const VideoErrorItem = memo<VideoErrorItemProps>(
         onClick={onCopyError}
       >
         <Center gap={8}>
-          <Icon color={cssVar.colorTextDescription} icon={VideoOffIcon} size={24} />
+          <Icon color={cssVar.colorTextDescription} icon={VideoOffIcon} size={ICON_SIZE.xxl} />
           <Text strong type={'secondary'}>
             {isProviderContentModerationError
               ? tError('response.ProviderContentModeration')

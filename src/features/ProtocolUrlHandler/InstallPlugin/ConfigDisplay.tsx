@@ -1,8 +1,7 @@
 'use client';
 
 import { type McpInstallSchema } from '@lobechat/electron-client-ipc';
-import { Block, Flexbox, Text } from '@lobehub/ui';
-import { createStaticStyles } from 'antd-style';
+import { Block, createStaticStyles, Flexbox, Text } from '@lobehub/ui';
 import { LinkIcon, Settings2Icon } from 'lucide-react';
 import { memo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -125,7 +124,7 @@ const ConfigDisplay = memo<ConfigDisplayProps>(({ schema, onConfigUpdate }) => {
       {/* Installation info */}
       <Block className={styles.configSection} variant={'outlined'}>
         <div className={styles.configTitle}>
-          <LinkIcon size={14} />
+          <LinkIcon size="1em" />
           {t('protocolInstall.install.title')}
         </div>
 
@@ -172,7 +171,7 @@ const ConfigDisplay = memo<ConfigDisplayProps>(({ schema, onConfigUpdate }) => {
       {/* Config info - directly use KeyValueEditor */}
       <Block className={styles.configSection} variant={'outlined'}>
         <div className={styles.configTitle}>
-          <Settings2Icon size={14} />
+          <Settings2Icon size="1em" />
           {schema.config.type === 'stdio'
             ? t('protocolInstall.config.env')
             : t('protocolInstall.config.headers')}

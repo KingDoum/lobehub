@@ -1,14 +1,12 @@
 'use client';
 
-import { ModelIcon } from '@lobehub/icons';
-import { ActionIcon, Flexbox, Text } from '@lobehub/ui';
-import { Tabs } from '@lobehub/ui/base-ui';
-import { Divider, Switch } from 'antd';
+import { ActionIcon, Divider, Flexbox, Switch, Tabs, Text } from '@lobehub/ui';
 import { Images } from 'lucide-react';
 import { memo, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { loginRequired } from '@/components/Error/loginRequiredNotification';
+import { ModelIcon } from '@/components/LobeIcons';
 import Action from '@/features/ChatInput/ActionBar/components/Action';
 import ModelSwitchPanel from '@/features/ModelSwitchPanel';
 import PromptTransformAction from '@/features/PromptTransform/PromptTransformAction';
@@ -19,29 +17,43 @@ import { useQueryState } from '@/hooks/useQueryParam';
 import {
   ConfigAction,
   GenerationMediaModeSegment,
+  GenerationModelNotice,
+  GenerationPromptBlockedNotice,
   GenerationPromptInput,
+  GenerationVisibilitySelector,
   InlineImageReference,
+  useGenerationModelAction,
+  useImageGenerationModelNotice,
 } from '@/routes/(main)/(create)/features/GenerationInput';
 import {
   CfgSliderInput,
   DimensionControlGroup,
+  FrameCountSliderInput,
+  FrameDurationSliderInput,
   ImageNum,
+  OutputFormatSelect,
   QualitySelect,
   ResolutionSelect,
   SeedNumberInput,
   SizeSelect,
   StepsSliderInput,
+  ThinkingLevelSelect,
 } from '@/routes/(main)/(create)/image/features/ConfigPanel';
 import ImageModelItem from '@/routes/(main)/(create)/image/features/ConfigPanel/components/ModelSelect/ImageModelItem';
 import { aiProviderSelectors, useAiInfraStore } from '@/store/aiInfra';
 import { useImageStore } from '@/store/image';
-import { createImageSelectors, imageGenerationConfigSelectors } from '@/store/image/selectors';
+import {
+  createImageSelectors,
+  generationTopicSelectors,
+  imageGenerationConfigSelectors,
+} from '@/store/image/selectors';
 import {
   useDimensionControl,
   useGenerationConfigParam,
 } from '@/store/image/slices/generationConfig/hooks';
 import { useUserStore } from '@/store/user';
 import { authSelectors } from '@/store/user/slices/auth/selectors';
+import { useDensityTokens } from '@/styles/density';
 
 import PromptTitle from './Title';
 import { useImageReferenceUpload } from './useImageReferenceUpload';
@@ -87,7 +99,7 @@ const PromptExtendItem = memo(() => {
     const options = enumValues.map((item) => ({
       disabled: !canCreate,
       key: item,
-      label: item,
+      label: t(`config.promptExtend.options.${item}`, { defaultValue: item }),
     }));
 
     return (
@@ -144,22 +156,47 @@ const PromptInput = ({ showTitle = false }: PromptInputProps) => {
   } = useImageReferenceUpload();
   const isCreating = useImageStore(createImageSelectors.isCreating);
   const createImage = useImageStore((s) => s.createImage);
+  const blockedPrompt = useImageStore(createImageSelectors.blockedPrompt);
+  const dismissBlockedPrompt = useImageStore((s) => s.dismissBlockedPrompt);
+  // Editing the prompt dismisses the notice: it only describes the submitted text.
+  const isPromptBlocked = blockedPrompt !== undefined && blockedPrompt === value;
   const setModelAndProviderOnSelect = useImageStore((s) => s.setModelAndProviderOnSelect);
+  const activeGenerationTopicId = useImageStore(generationTopicSelectors.activeGenerationTopicId);
+  const activeGenerationTopic = useImageStore((s) =>
+    activeGenerationTopicId
+      ? generationTopicSelectors.getGenerationTopicById(activeGenerationTopicId)(s)
+      : undefined,
+  );
+  const newGenerationTopicVisibility = useImageStore(
+    generationTopicSelectors.newGenerationTopicVisibility,
+  );
+  const setNewGenerationTopicVisibility = useImageStore((s) => s.setNewGenerationTopicVisibility);
   const currentModel = useImageStore(imageGenerationConfigSelectors.model);
   const currentProvider = useImageStore(imageGenerationConfigSelectors.provider);
   const isInit = useImageStore((s) => s.isInit);
   const isSupportQuality = useImageStore(isSupportedParamSelector('quality'));
   const isSupportResolution = useImageStore(isSupportedParamSelector('resolution'));
   const isSupportSize = useImageStore(isSupportedParamSelector('size'));
+  const isSupportThinkingLevel = useImageStore(isSupportedParamSelector('thinkingLevel'));
   const isSupportSeed = useImageStore(isSupportedParamSelector('seed'));
   const isSupportSteps = useImageStore(isSupportedParamSelector('steps'));
   const isSupportCfg = useImageStore(isSupportedParamSelector('cfg'));
   const isSupportPromptExtend = useImageStore(isSupportedParamSelector('promptExtend'));
   const isSupportWatermark = useImageStore(isSupportedParamSelector('watermark'));
   const isSupportWebSearch = useImageStore(isSupportedParamSelector('webSearch'));
+  const isSupportOutputFormat = useImageStore(isSupportedParamSelector('outputFormat'));
+  const isSupportFrameCount = useImageStore(isSupportedParamSelector('frameCount'));
+  const isSupportFrameDurationMs = useImageStore(isSupportedParamSelector('frameDurationMs'));
+  const isAnimatedOutput = useImageStore(imageGenerationConfigSelectors.isAnimatedOutput);
   const isLogin = useUserStore(authSelectors.isLogin);
   const enabledImageModelList = useAiInfraStore(aiProviderSelectors.enabledImageModelList);
+  const isModelConfigReady = useAiInfraStore((s) =>
+    aiProviderSelectors.isInitAiProviderRuntimeState(s),
+  );
+  const { notice: modelNotice, isModelUnavailable } = useImageGenerationModelNotice();
   const { showDimensionControl } = useDimensionControl();
+  const { modelAction, modelIconSize } = useGenerationModelAction();
+  const { space4xl } = useDensityTokens();
 
   useFetchAiImageConfig();
 
@@ -172,7 +209,7 @@ const PromptInput = ({ showTitle = false }: PromptInputProps) => {
     if (!canCreate) return;
 
     if (!isLogin) {
-      loginRequired.redirect({ timeout: 2000 });
+      loginRequired.redirect();
       return;
     }
 
@@ -198,10 +235,31 @@ const PromptInput = ({ showTitle = false }: PromptInputProps) => {
 
   useEffect(() => {
     if (promptParam && !hasProcessedPrompt.current && isLogin && canCreate) {
+      // Bail WITHOUT consuming the param while the model deep-link is still settling
+      // or the provider runtime config isn't ready — otherwise a valid deep link
+      // permanently skips auto-generate (see lobehub/lobehub#17400):
+      // 1. `?model=` still present: the model effect hasn't applied it yet, so
+      //    `isModelUnavailable` in this closure is stale (from the pre-model render).
+      //    Consuming now would set `hasProcessedPrompt` / clear the param before the
+      //    model resolves. Instead we wait; once the model effect clears `modelParam`
+      //    this effect re-runs with a fresh `isModelUnavailable` for the applied model.
+      // 2. Config not ready: the resolver returns undefined (so `isModelUnavailable`
+      //    is `false`) while the aiProvider runtime state is still loading, which would
+      //    auto-fire against a possibly-disabled provider. Wait until it settles.
+      // 3. Generation config not initialized: before `initializeImageConfig` finishes,
+      //    the selection is still the hard-coded default, so availability would be
+      //    evaluated against a model the init step is about to replace.
+      if (modelParam || !isModelConfigReady || !isInit) return;
+
       const decodedPrompt = decodeURIComponent(promptParam);
       setValue(decodedPrompt);
       hasProcessedPrompt.current = true;
       setPromptParam(null);
+
+      // Config is ready and the selected model is genuinely unavailable — this path
+      // bypasses the generate button, so without the guard it would fire a request
+      // against a disabled provider (see lobehub/lobehub#17400).
+      if (isModelUnavailable) return;
 
       const timeoutId = window.setTimeout(async () => {
         await createImage();
@@ -211,22 +269,48 @@ const PromptInput = ({ showTitle = false }: PromptInputProps) => {
         window.clearTimeout(timeoutId);
       };
     }
-  }, [promptParam, isLogin, canCreate, setValue, setPromptParam, createImage]);
+  }, [
+    promptParam,
+    modelParam,
+    isLogin,
+    canCreate,
+    isModelConfigReady,
+    isInit,
+    isModelUnavailable,
+    setValue,
+    setPromptParam,
+    createImage,
+  ]);
 
+  // `canDropImage` is false while GIF output is selected (see `useImageReferenceUpload`).
   const showInlineRef = canDropImage;
   const hasRefImages = imagePreviewUrls.length > 0;
+  const displayVisibility = activeGenerationTopic
+    ? activeGenerationTopic.visibility === 'private'
+      ? 'private'
+      : 'public'
+    : newGenerationTopicVisibility;
+  const visibilityLockedReason = activeGenerationTopicId
+    ? t('topic.visibility.existingLocked')
+    : undefined;
 
   return (
-    <Flexbox gap={32} width={'100%'}>
+    <Flexbox gap={space4xl} width={'100%'}>
       {showTitle && <PromptTitle />}
+      <GenerationModelNotice notice={modelNotice} ns={'image'} />
       <GenerationPromptInput
-        disableGenerate={!isInit}
+        disableGenerate={!isInit || isModelUnavailable}
         disabled={!canCreate}
         generateLabel={t('generation.actions.generate')}
         generatingLabel={t('generation.status.generating')}
         isCreating={isCreating}
         isDarkMode={isDarkMode}
         value={value}
+        header={
+          isPromptBlocked ? (
+            <GenerationPromptBlockedNotice onClose={dismissBlockedPrompt} />
+          ) : undefined
+        }
         inlineContent={
           showInlineRef ? (
             <InlineImageReference
@@ -263,11 +347,8 @@ const PromptInput = ({ showTitle = false }: PromptInputProps) => {
               }}
             >
               <ActionIcon
-                icon={<ModelIcon model={currentModel ?? ''} size={22} />}
-                size={{
-                  blockSize: 36,
-                  size: 20,
-                }}
+                icon={<ModelIcon model={currentModel ?? ''} size={modelIconSize} />}
+                size={modelAction}
               />
             </ModelSwitchPanel>
             <ConfigAction
@@ -278,6 +359,27 @@ const PromptInput = ({ showTitle = false }: PromptInputProps) => {
                     <Flexbox gap={6}>
                       <Text fontSize={12}>{t('config.quality.label')}</Text>
                       <QualitySelect />
+                    </Flexbox>
+                  )}
+                  {isSupportOutputFormat && (
+                    <Flexbox gap={6}>
+                      <Text fontSize={12}>{t('config.outputFormat.label')}</Text>
+                      <OutputFormatSelect
+                        // In-flight uploads count too: they land as references after finishing.
+                        disableAnimated={hasRefImages || uploadingPreviews.length > 0}
+                      />
+                    </Flexbox>
+                  )}
+                  {isAnimatedOutput && isSupportFrameCount && (
+                    <Flexbox gap={6}>
+                      <Text fontSize={12}>{t('config.frameCount.label')}</Text>
+                      <FrameCountSliderInput />
+                    </Flexbox>
+                  )}
+                  {isAnimatedOutput && isSupportFrameDurationMs && (
+                    <Flexbox gap={6}>
+                      <Text fontSize={12}>{t('config.frameDurationMs.label')}</Text>
+                      <FrameDurationSliderInput />
                     </Flexbox>
                   )}
                   {isSupportResolution && (
@@ -297,6 +399,12 @@ const PromptInput = ({ showTitle = false }: PromptInputProps) => {
                     <Flexbox gap={6}>
                       <Text fontSize={12}>{t('config.steps.label')}</Text>
                       <StepsSliderInput />
+                    </Flexbox>
+                  )}
+                  {isSupportThinkingLevel && (
+                    <Flexbox gap={6}>
+                      <Text fontSize={12}>{t('config.thinkingLevel.label')}</Text>
+                      <ThinkingLevelSelect />
                     </Flexbox>
                   )}
                   {isSupportCfg && (
@@ -340,15 +448,22 @@ const PromptInput = ({ showTitle = false }: PromptInputProps) => {
           hasRefImages ? t('config.prompt.placeholderWithRef') : t('config.prompt.placeholder')
         }
         rightActions={
-          <PromptTransformAction
-            mode={'image'}
-            prompt={value}
-            onPromptChange={(next) => {
-              if (!canCreate) return;
+          <>
+            <PromptTransformAction
+              mode={'image'}
+              prompt={value}
+              onPromptChange={(next) => {
+                if (!canCreate) return;
 
-              setValue(next as any);
-            }}
-          />
+                setValue(next as any);
+              }}
+            />
+            <GenerationVisibilitySelector
+              disabledReason={visibilityLockedReason}
+              visibility={displayVisibility}
+              onChange={setNewGenerationTopicVisibility}
+            />
+          </>
         }
         onGenerate={handleGenerate}
         onValueChange={setValue}

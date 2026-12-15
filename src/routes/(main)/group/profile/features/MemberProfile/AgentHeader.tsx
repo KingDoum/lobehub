@@ -1,15 +1,18 @@
 'use client';
 
-import { DEFAULT_AVATAR, EDITOR_DEBOUNCE_TIME } from '@lobechat/const';
-import { Block, Flexbox, Icon, Input, Skeleton, Tooltip } from '@lobehub/ui';
-import { useDebounceFn } from 'ahooks';
-import { message } from 'antd';
+import { EDITOR_DEBOUNCE_TIME } from '@lobechat/const';
+import { Block, Flexbox, Icon, Input, Skeleton, toast, Tooltip } from '@lobehub/ui';
+import { debounce } from 'es-toolkit/compat';
 import isEqual from 'fast-deep-equal';
 import { PaletteIcon } from 'lucide-react';
-import { memo, Suspense, useCallback, useEffect, useState } from 'react';
+import { memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import AgentAvatar from '@/components/AgentAvatar';
+import { createAgentCharacterTab } from '@/components/AgentAvatar/pickerTab';
+import { usableBackground } from '@/components/Avatar/fallback';
 import EmojiPicker from '@/components/EmojiPicker';
+import { ICON_SIZE } from '@/const/iconSize';
 import BackgroundSwatches from '@/features/AgentSetting/AgentMeta/BackgroundSwatches';
 import { usePermission } from '@/hooks/usePermission';
 import SupervisorAvatar from '@/routes/(main)/group/features/GroupAvatar';
@@ -41,7 +44,7 @@ const AgentHeader = memo<AgentHeaderProps>(({ readOnly, disabled: disabledProp }
 
   // Get agent meta by agentId
   const agentMeta = useAgentStore(agentSelectors.getAgentMetaById(agentId), isEqual);
-  const optimisticUpdateAgentMeta = useAgentStore((s) => s.optimisticUpdateAgentMeta);
+  const updateAgentMetaById = useAgentStore((s) => s.updateAgentMetaById);
 
   // File upload
   const uploadWithProgress = useFileStore((s) => s.uploadWithProgress);
@@ -53,23 +56,33 @@ const AgentHeader = memo<AgentHeaderProps>(({ readOnly, disabled: disabledProp }
   // Sync local state when meta changes from external source
   useEffect(() => {
     setLocalTitle(agentMeta.title || '');
-  }, [agentMeta.title]);
+  }, [agentId, agentMeta.title]);
 
   // Debounced save for title - save to agent store
-  const { run: debouncedSaveTitle } = useDebounceFn(
-    (value: string) => {
-      if (disabled) return;
+  const debouncedSaveTitle = useMemo(
+    () =>
+      debounce((targetAgentId: string, value: string) => {
+        updateAgentMetaById(targetAgentId, { title: value });
+      }, EDITOR_DEBOUNCE_TIME),
+    [updateAgentMetaById],
+  );
 
-      optimisticUpdateAgentMeta(agentId, { title: value });
+  // Flush before the selected member changes or this profile unmounts. Keeping
+  // flush and cancel in the same cleanup avoids ahooks' cancel-before-flush
+  // unmount ordering and preserves the title for the member that was edited.
+  useEffect(
+    () => () => {
+      debouncedSaveTitle.flush();
+      debouncedSaveTitle.cancel();
     },
-    { wait: EDITOR_DEBOUNCE_TIME },
+    [agentId, debouncedSaveTitle],
   );
 
   // Handle avatar change (immediate save) - save to agent store (supervisor agent)
   const handleAvatarChange = (emoji: string) => {
     if (disabled) return;
 
-    optimisticUpdateAgentMeta(agentId, { avatar: emoji });
+    updateAgentMetaById(agentId, { avatar: emoji });
   };
 
   // Handle avatar upload
@@ -78,7 +91,7 @@ const AgentHeader = memo<AgentHeaderProps>(({ readOnly, disabled: disabledProp }
       if (disabled) return;
 
       if (file.size > MAX_AVATAR_SIZE) {
-        message.error(t('settingAgent.avatar.sizeExceeded', { ns: 'setting' }));
+        toast.error(t('settingAgent.avatar.sizeExceeded', { ns: 'setting' }));
         return;
       }
 
@@ -86,28 +99,28 @@ const AgentHeader = memo<AgentHeaderProps>(({ readOnly, disabled: disabledProp }
       try {
         const result = await uploadWithProgress({ file });
         if (result?.url) {
-          optimisticUpdateAgentMeta(agentId, { avatar: result.url });
+          updateAgentMetaById(agentId, { avatar: result.url });
         }
       } finally {
         setUploading(false);
       }
     },
-    [disabled, uploadWithProgress, optimisticUpdateAgentMeta, agentId, t],
+    [agentId, disabled, t, updateAgentMetaById, uploadWithProgress],
   );
 
   // Handle avatar delete
   const handleAvatarDelete = useCallback(() => {
     if (disabled) return;
 
-    optimisticUpdateAgentMeta(agentId, { avatar: null });
-  }, [disabled, optimisticUpdateAgentMeta, agentId]);
+    updateAgentMetaById(agentId, { avatar: null });
+  }, [agentId, disabled, updateAgentMetaById]);
 
   // Handle background color change (immediate save) - save to agent store (supervisor agent)
   const handleBackgroundColorChange = (color?: string) => {
     if (disabled) return;
 
     if (color !== undefined) {
-      optimisticUpdateAgentMeta(agentId, { backgroundColor: color });
+      updateAgentMetaById(agentId, { backgroundColor: color });
     }
   };
 
@@ -140,6 +153,8 @@ const AgentHeader = memo<AgentHeaderProps>(({ readOnly, disabled: disabledProp }
     );
   }
 
+  const avatarBackground = usableBackground(agentMeta.backgroundColor);
+
   return (
     <Flexbox
       gap={16}
@@ -155,33 +170,30 @@ const AgentHeader = memo<AgentHeaderProps>(({ readOnly, disabled: disabledProp }
       <EmojiPicker
         allowDelete={!disabled && !!agentMeta.avatar}
         allowUpload={!disabled}
+        background={avatarBackground}
         loading={uploading}
         locale={locale}
         open={disabled ? false : undefined}
         shape={'square'}
         size={72}
         value={agentMeta.avatar}
-        background={
-          agentMeta.backgroundColor && agentMeta.backgroundColor !== 'rgba(0,0,0,0)'
-            ? agentMeta.backgroundColor
-            : undefined
-        }
-        customRender={
-          agentMeta.avatar && agentMeta.avatar !== DEFAULT_AVATAR
-            ? undefined
-            : () => {
-                return (
-                  <Block clickable height={72} width={72}>
-                    <SupervisorAvatar size={72} />
-                  </Block>
-                );
-              }
-        }
+        customRender={() => (
+          <Block clickable height={72} width={72}>
+            <AgentAvatar
+              agentId={agentId}
+              avatar={agentMeta.avatar}
+              background={avatarBackground}
+              name={agentMeta.title}
+              size={72}
+            />
+          </Block>
+        )}
         customTabs={[
+          createAgentCharacterTab(agentId),
           {
             label: (
               <Tooltip title={t('settingAgent.backgroundColor.title', { ns: 'setting' })}>
-                <Icon icon={PaletteIcon} size={{ size: 20, strokeWidth: 2.5 }} />
+                <Icon icon={PaletteIcon} size={{ size: ICON_SIZE.xl, strokeWidth: 2.5 }} />
               </Tooltip>
             ),
             render: () => (
@@ -189,8 +201,8 @@ const AgentHeader = memo<AgentHeaderProps>(({ readOnly, disabled: disabledProp }
                 <Suspense
                   fallback={
                     <Flexbox gap={8}>
-                      <Skeleton.Button block style={{ height: 38 }} />
-                      <Skeleton.Button block style={{ height: 38 }} />
+                      <Skeleton height={38} />
+                      <Skeleton height={38} />
                     </Flexbox>
                   }
                 >
@@ -223,14 +235,15 @@ const AgentHeader = memo<AgentHeaderProps>(({ readOnly, disabled: disabledProp }
         style={{
           fontSize: 36,
           fontWeight: 600,
+          height: 'auto',
           padding: 0,
           width: '100%',
         }}
         onChange={(e) => {
           setLocalTitle(e.target.value);
-          if (disabled) return;
+          if (!agentId || disabled) return;
 
-          debouncedSaveTitle(e.target.value);
+          debouncedSaveTitle(agentId, e.target.value);
         }}
       />
     </Flexbox>

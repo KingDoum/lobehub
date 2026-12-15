@@ -1,13 +1,25 @@
-import { and, count, desc, eq, ilike, inArray, isNull, or } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, inArray, isNull, not, or, sql } from 'drizzle-orm';
 
+import { serverDBEnv } from '@/config/db';
 import { AgentModel } from '@/database/models/agent';
-import type { NewAgent } from '@/database/schemas';
+import { AgentStorageReleaseRepository } from '@/database/repositories/agentStorageRelease';
+import type { FileItem, KnowledgeBaseItem, NewAgent } from '@/database/schemas';
 import { agents, agentsToSessions } from '@/database/schemas';
 import type { LobeChatDatabase } from '@/database/type';
+import { getNewAgentPlugins } from '@/database/utils/agentConfig';
 import { idGenerator, randomSlug } from '@/database/utils/idGenerator';
+import { FileService } from '@/server/services/file';
+import { isWorkspacePrimaryOwner } from '@/server/services/workspacePermission';
 
 import { BaseService } from '../common/base.service';
+import { resolveClearedAgencyConfig } from '../helpers/agent-policy-keys';
+import { mergeJsonPatch } from '../helpers/json-patch';
 import { processPaginationConditions } from '../helpers/pagination';
+import {
+  projectPublicAgent,
+  projectPublicFile,
+  projectPublicKnowledgeBase,
+} from '../helpers/public-fields';
 import type { ServiceResult } from '../types';
 import type {
   AgentDeleteRequest,
@@ -26,6 +38,34 @@ export class AgentService extends BaseService {
     super(db, userId, workspaceId);
   }
 
+  async duplicateAgent(id: string, title?: string) {
+    const permission = await this.resolveOperationPermission('AGENT_FORK', { targetAgentId: id });
+    if (!permission.isPermitted)
+      throw this.createAuthorizationError('No permission to duplicate agent');
+    const result = await new AgentModel(this.db, this.userId, this.workspaceId).duplicate(
+      id,
+      title,
+    );
+    if (!result) throw this.createNotFoundError('Agent not found');
+
+    // AgentModel.duplicate copies an explicit field list without metadata, and the
+    // rest of metadata is private, so only the public personal flag is carried over.
+    const source = await this.db.query.agents.findFirst({ where: eq(agents.id, id) });
+    if (source?.metadata?.personal === true) {
+      const copy = await this.db.query.agents.findFirst({ where: eq(agents.id, result.agentId) });
+      await this.db
+        .update(agents)
+        .set({ metadata: { ...copy?.metadata, personal: true } })
+        .where(eq(agents.id, result.agentId));
+    }
+
+    // The copy was just written in the caller's scope, so it is readable; a
+    // miss here would mean the copy vanished, which is still "not found".
+    const duplicated = await this.getAgentById(result.agentId);
+    if (!duplicated) throw this.createNotFoundError('Duplicated agent not found');
+    return duplicated;
+  }
+
   /**
    * Get the user's Agent list
    * @param page Page number, starting from 1
@@ -35,7 +75,7 @@ export class AgentService extends BaseService {
   async queryAgents(request: GetAgentsRequest): ServiceResult<AgentListResponse> {
     this.log('info', 'get agent list', { request });
 
-    const { keyword } = request;
+    const { keyword, personal } = request;
 
     try {
       // Base filter: current user + exclude virtual agents (inbox, supervisor, etc.)
@@ -44,9 +84,12 @@ export class AgentService extends BaseService {
         or(eq(agents.virtual, false), isNull(agents.virtual)),
       );
 
-      const whereConditions = keyword
-        ? and(baseConditions, ilike(agents.title, `%${keyword}%`))
-        : baseConditions;
+      const personalCondition = sql`coalesce(${agents.metadata} -> 'personal' = 'true'::jsonb, false)`;
+      const whereConditions = and(
+        baseConditions,
+        keyword ? ilike(agents.title, `%${keyword}%`) : undefined,
+        personal === undefined ? undefined : personal ? personalCondition : not(personalCondition),
+      );
 
       const query = this.db.query.agents.findMany({
         ...processPaginationConditions(request),
@@ -61,7 +104,7 @@ export class AgentService extends BaseService {
       this.log('info', `found ${agentsList.length} agents`);
 
       return {
-        agents: agentsList,
+        agents: agentsList.map(projectPublicAgent),
         total: totalResult[0]?.count ?? 0,
       };
     } catch (error) {
@@ -82,13 +125,16 @@ export class AgentService extends BaseService {
         // Prepare creation data
         const newAgentData: NewAgent = {
           accessedAt: new Date(),
+          agencyConfig: request.agencyConfig || null,
           avatar: request.avatar || null,
           chatConfig: request.chatConfig || null,
           createdAt: new Date(),
           description: request.description || null,
           id: idGenerator('agents'),
+          metadata: request.personal ? { personal: true } : null,
           model: request.model || null,
           params: request.params ?? {},
+          plugins: getNewAgentPlugins(request),
           provider: request.provider || null,
           slug: randomSlug(4), // Auto-generated slug
           systemRole: request.systemRole || null,
@@ -104,7 +150,7 @@ export class AgentService extends BaseService {
           slug: createdAgent.slug,
         });
 
-        return createdAgent;
+        return projectPublicAgent(createdAgent);
       });
     } catch (error) {
       this.handleServiceError(error, 'create agent');
@@ -149,29 +195,59 @@ export class AgentService extends BaseService {
         // Only update fields actually provided in the request to avoid overwriting existing values with undefined
         const updateData: Record<string, unknown> = { updatedAt: new Date() };
 
+        if (request.agencyConfig !== undefined) {
+          // Merged, not replaced. The request schema exposes only the graph
+          // slice of `agencyConfig`, while the column also carries the member
+          // permission policies, device bindings and execution settings
+          // written elsewhere — so replacing the object would silently delete
+          // every one of them, including the topic-share policy that keeps a
+          // restricted agent's conversations from being published.
+          //
+          // An explicit `null` still clears the column, as it always did. What
+          // survives that clear depends on authority: this endpoint authorizes
+          // on `AGENT_UPDATE`, which workspace Admins hold for *everyone's*
+          // agents, while the policy keys are the agent creator's and the
+          // workspace primary owner's alone — the same gate `updateAgentConfig`
+          // applies. Without this an Admin could reset a `restricted` policy by
+          // clearing a column whose policy keys the schema cannot even express.
+          const canWritePolicies =
+            existingAgent.userId === this.userId ||
+            (!!existingAgent.workspaceId &&
+              (await isWorkspacePrimaryOwner({
+                db: tx,
+                userId: this.userId,
+                workspaceId: existingAgent.workspaceId,
+              })));
+
+          updateData.agencyConfig =
+            request.agencyConfig === null
+              ? resolveClearedAgencyConfig(existingAgent.agencyConfig, canWritePolicies)
+              : mergeJsonPatch(existingAgent.agencyConfig, request.agencyConfig);
+        }
         if (request.avatar !== undefined) updateData.avatar = request.avatar ?? null;
-        if (request.chatConfig !== undefined) updateData.chatConfig = request.chatConfig ?? null;
+        if (request.chatConfig !== undefined) {
+          // Same reason as `agencyConfig` above: the schema exposes 13 of
+          // `LobeAgentChatConfig`'s fields, so replacing the object would drop
+          // the two dozen a caller has no way to send back.
+          updateData.chatConfig =
+            request.chatConfig === null
+              ? null
+              : mergeJsonPatch(existingAgent.chatConfig, request.chatConfig);
+        }
         if (request.description !== undefined) updateData.description = request.description ?? null;
+        if (request.plugins !== undefined) updateData.plugins = request.plugins;
         if (request.model !== undefined) updateData.model = request.model ?? null;
         if (request.provider !== undefined) updateData.provider = request.provider ?? null;
         if (request.systemRole !== undefined) updateData.systemRole = request.systemRole ?? null;
         if (request.title !== undefined) updateData.title = request.title;
 
+        if (request.personal !== undefined) {
+          updateData.metadata = { ...existingAgent.metadata, personal: request.personal };
+        }
+
         // Merge params instead of fully overwriting
         if (request.params !== undefined) {
-          const existingParams = (existingAgent.params as Record<string, unknown>) ?? {};
-          const incomingParams = request.params ?? {};
-          const mergedParams = { ...existingParams };
-
-          for (const [key, value] of Object.entries(incomingParams)) {
-            if (value === undefined) {
-              delete mergedParams[key];
-            } else {
-              mergedParams[key] = value;
-            }
-          }
-
-          updateData.params = mergedParams;
+          updateData.params = mergeJsonPatch(existingAgent.params, request.params);
         }
 
         // Update database
@@ -185,7 +261,7 @@ export class AgentService extends BaseService {
           id: updatedAgent.id,
           slug: updatedAgent.slug,
         });
-        return updatedAgent;
+        return projectPublicAgent(updatedAgent);
       });
     } catch (error) {
       this.handleServiceError(error, 'update agent');
@@ -223,6 +299,7 @@ export class AgentService extends BaseService {
         throw this.createBusinessError(`Agent ID ${request.agentId} not found`);
       }
 
+      let releasedFiles: FileItem[];
       if (request.migrateSessionTo) {
         // Validate that the migration target Agent exists and belongs to the current user
         const migrateTarget = await this.db.query.agents.findFirst({
@@ -243,14 +320,32 @@ export class AgentService extends BaseService {
           to: request.migrateSessionTo,
         });
 
-        // After migration, delete the agent itself directly; sessions have been transferred so cascade delete is not needed
-        await this.db
-          .delete(agents)
-          .where(and(eq(agents.id, request.agentId), this.buildWorkspaceWhere(agents)));
+        // After migration, delete the agent itself directly; sessions have been transferred so
+        // cascade delete is not needed, but the storage only the agent held is still released.
+        ({ releasedFiles } = await this.db.transaction(async (trx) => {
+          const tx = trx as unknown as LobeChatDatabase;
+          return new AgentStorageReleaseRepository(tx, this.userId, this.workspaceId).deleteAgents(
+            [request.agentId],
+            () =>
+              tx
+                .delete(agents)
+                .where(and(eq(agents.id, request.agentId), this.buildWorkspaceWhere(agents))),
+            { removeGlobalFile: serverDBEnv.REMOVE_GLOBAL_FILE },
+          );
+        }));
       } else {
-        // No migration: reuse AgentModel.delete, which cascades deletion of associated sessions, messages, topics, etc.
+        // No migration: reuse AgentModel.delete, which cascades deletion of associated sessions,
+        // messages, topics, etc. and releases the storage only the agent held.
         const agentModel = new AgentModel(this.db, this.userId, this.workspaceId);
-        await agentModel.delete(request.agentId);
+        ({ releasedFiles } = await agentModel.delete(request.agentId, {
+          removeGlobalFile: serverDBEnv.REMOVE_GLOBAL_FILE,
+        }));
+      }
+
+      if (releasedFiles.length > 0) {
+        await new FileService(this.db, this.userId, this.workspaceId).deleteFiles(
+          releasedFiles.map((file) => file.url),
+        );
       }
 
       this.log('info', 'agent deleted successfully', { agentId: request.agentId });
@@ -292,7 +387,21 @@ export class AgentService extends BaseService {
         return null;
       }
 
-      return agent as AgentDetailResponse;
+      return {
+        ...projectPublicAgent(agent),
+        files: agent.files
+          .filter((file) => file.id)
+          .map((file) => ({
+            ...projectPublicFile(file as FileItem),
+            enabled: file.enabled,
+          })),
+        knowledgeBases: agent.knowledgeBases
+          .filter((knowledgeBase) => knowledgeBase.id)
+          .map((knowledgeBase) => ({
+            ...projectPublicKnowledgeBase(knowledgeBase as KnowledgeBaseItem),
+            enabled: knowledgeBase.enabled,
+          })),
+      };
     } catch (error) {
       this.handleServiceError(error, 'get agent details');
     }

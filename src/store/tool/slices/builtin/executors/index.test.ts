@@ -1,12 +1,19 @@
+import {
+  DashboardApiName,
+  DashboardIdentifier,
+  LegacyDashboardIdentifier,
+} from '@lobechat/builtin-tool-dashboard';
 import { LobeAgentApiName, LobeAgentIdentifier } from '@lobechat/builtin-tool-lobe-agent';
 import {
-  WebOnboardingApiName,
-  WebOnboardingIdentifier,
-} from '@lobechat/builtin-tool-web-onboarding';
+  LegacySkillsIdentifier,
+  SkillsApiName,
+  SkillsIdentifier,
+} from '@lobechat/builtin-tool-skills';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   getApiNamesForIdentifier,
+  getRegisteredIdentifiers,
   hasExecutor,
   invokeExecutor,
   registerBuiltinToolExecutors,
@@ -36,24 +43,55 @@ vi.hoisted(() => {
 
 describe('builtin executor registry', () => {
   it('does not register executors as an import side effect', () => {
-    expect(hasExecutor(WebOnboardingIdentifier, WebOnboardingApiName.saveUserQuestion)).toBe(false);
+    expect(getRegisteredIdentifiers()).toEqual([]);
   });
 
-  it('registers web onboarding executor APIs explicitly', async () => {
+  it('runs dashboard calls under the current and the pre-rename identifier', async () => {
     await registerBuiltinToolExecutors();
 
-    expect(hasExecutor(WebOnboardingIdentifier, WebOnboardingApiName.saveUserQuestion)).toBe(true);
-    expect(hasExecutor(WebOnboardingIdentifier, WebOnboardingApiName.finishOnboarding)).toBe(true);
-    expect(getApiNamesForIdentifier(WebOnboardingIdentifier)).toEqual(
-      Object.values(WebOnboardingApiName),
+    for (const identifier of [DashboardIdentifier, LegacyDashboardIdentifier]) {
+      await expect(hasExecutor(identifier, DashboardApiName.createDashboard)).resolves.toBe(true);
+      await expect(hasExecutor(identifier, DashboardApiName.updateDashboard)).resolves.toBe(true);
+    }
+    // First test to load every builtin executor; the cold import alone can pass 5s on CI.
+  }, 30_000);
+
+  it('runs skills calls, authoring included, under the current and the pre-rename identifier', async () => {
+    await registerBuiltinToolExecutors();
+
+    for (const identifier of [SkillsIdentifier, LegacySkillsIdentifier]) {
+      for (const apiName of [
+        SkillsApiName.activateSkill,
+        SkillsApiName.runCommand,
+        SkillsApiName.createSkill,
+        SkillsApiName.updateSkill,
+      ])
+        await expect(hasExecutor(identifier, apiName)).resolves.toBe(true);
+    }
+  }, 30_000);
+
+  it('registers multimodal understanding executor APIs', async () => {
+    await registerBuiltinToolExecutors();
+
+    await expect(hasExecutor(LobeAgentIdentifier, LobeAgentApiName.analyzeMedia)).resolves.toBe(
+      true,
     );
   }, 30_000);
 
-  it('registers visual understanding executor APIs', async () => {
-    await registerBuiltinToolExecutors();
+  it.each([
+    ['antigravity', 'run_command'],
+    ['grok-build', 'execute'],
+  ])(
+    'registers the hook-only %s executor without exposing invokable APIs',
+    async (identifier, apiName) => {
+      await registerBuiltinToolExecutors();
 
-    expect(hasExecutor(LobeAgentIdentifier, LobeAgentApiName.analyzeVisualMedia)).toBe(true);
-  }, 30_000);
+      expect(getRegisteredIdentifiers()).toContain(identifier);
+      await expect(hasExecutor(identifier, apiName)).resolves.toBe(false);
+      expect(getApiNamesForIdentifier(identifier)).toEqual([]);
+    },
+    30_000,
+  );
 
   it('rejects nested sub-agent execution', async () => {
     const subAgentRun = vi.fn();

@@ -1,15 +1,13 @@
 'use client';
 
-import { ActionIcon, Button, Icon, Tooltip } from '@lobehub/ui';
-import { confirmModal } from '@lobehub/ui/base-ui';
-import { App } from 'antd';
+import { ActionIcon, Button, confirmModal, Icon, toast, Tooltip } from '@lobehub/ui';
 import { Trash2Icon } from 'lucide-react';
 import { memo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router';
 
-import { DESKTOP_HEADER_ICON_SIZE, DESKTOP_HEADER_ICON_SMALL_SIZE } from '@/const/layoutTokens';
 import { useUserMemoryStore } from '@/store/userMemory';
+import { useHeaderActionSize } from '@/styles/density';
 
 export const MEMORY_DETAIL_QUERY_KEYS = [
   'activityId',
@@ -24,12 +22,13 @@ interface Props {
 }
 
 const PurgeButton = memo<Props>(({ iconOnly }) => {
-  const { message } = App.useApp();
   const { t } = useTranslation(['common', 'memory']);
   const translate = t as (key: string, options?: Record<string, unknown>) => string;
   const purgeAllMemories = useUserMemoryStore((s) => s.purgeAllMemories);
   const [loading, setLoading] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
+  const headerActionSize = useHeaderActionSize();
+  const headerActionSmallSize = useHeaderActionSize(true);
 
   const handleClick = () => {
     confirmModal({
@@ -48,9 +47,9 @@ const PurgeButton = memo<Props>(({ iconOnly }) => {
           }
 
           setSearchParams(nextSearchParams, { replace: true });
-          message.success(translate('purge.success', { ns: 'memory' }));
+          toast.success(translate('purge.success', { ns: 'memory' }));
         } catch {
-          message.error(translate('purge.error', { ns: 'memory' }));
+          toast.error(translate('purge.error', { ns: 'memory' }));
           throw new Error('Failed to purge memories');
         } finally {
           setLoading(false);
@@ -67,7 +66,7 @@ const PurgeButton = memo<Props>(({ iconOnly }) => {
           danger
           icon={Trash2Icon}
           loading={loading}
-          size={DESKTOP_HEADER_ICON_SMALL_SIZE}
+          size={headerActionSmallSize}
           tooltipProps={{ placement: 'bottom' }}
           onClick={handleClick}
         />
@@ -77,12 +76,11 @@ const PurgeButton = memo<Props>(({ iconOnly }) => {
 
   return (
     <Button
-      danger
-      icon={<Icon icon={Trash2Icon} size={DESKTOP_HEADER_ICON_SIZE} />}
+      icon={<Icon icon={Trash2Icon} size={headerActionSize} />}
       loading={loading}
       size={'small'}
       style={{ maxWidth: 300 }}
-      type={'primary'}
+      variant={'destructive'}
       onClick={handleClick}
     >
       {translate('purge.action', { ns: 'memory' })}

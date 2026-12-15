@@ -11,6 +11,7 @@ interface GuideActionsProps {
   openDocsLabel?: string;
   openSystemToolsLabel?: string;
   retryLabel?: string;
+  retryPrimary?: boolean;
   showDocs?: boolean;
 }
 
@@ -21,6 +22,7 @@ const GuideActions = ({
   openDocsLabel,
   openSystemToolsLabel,
   retryLabel,
+  retryPrimary = false,
   showDocs = false,
 }: GuideActionsProps) => {
   const showDocsButton = showDocs && Boolean(docsUrl && openDocsLabel);
@@ -32,20 +34,25 @@ const GuideActions = ({
   return (
     <Flexbox horizontal gap={8} justify="flex-end" style={{ flexWrap: 'wrap' }}>
       {showRetryButton && (
-        <Button icon={<RotateCcw size={14} />} size="small" onClick={onRetry}>
+        <Button
+          icon={<RotateCcw size="1em" />}
+          size="small"
+          variant={retryPrimary ? 'primary' : 'outline'}
+          onClick={onRetry}
+        >
           {retryLabel}
         </Button>
       )}
       {showSystemToolsButton && (
-        <Button icon={<Settings2 size={14} />} size="small" onClick={onOpenSystemTools}>
+        <Button icon={<Settings2 size="1em" />} size="small" onClick={onOpenSystemTools}>
           {openSystemToolsLabel}
         </Button>
       )}
       {showDocsButton && docsUrl && openDocsLabel && (
         <Button
-          icon={<ExternalLink size={14} />}
+          icon={<ExternalLink size="1em" />}
           size="small"
-          type="primary"
+          variant={retryPrimary ? 'outline' : 'primary'}
           onClick={() => {
             const openLink = isDesktop
               ? electronSystemService.openExternalLink(docsUrl)

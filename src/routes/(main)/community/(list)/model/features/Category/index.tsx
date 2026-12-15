@@ -10,14 +10,16 @@ import WorkspaceLink from '@/features/Workspace/WorkspaceLink';
 import { useQuery } from '@/hooks/useQuery';
 import { SCROLL_PARENT_ID } from '@/routes/(main)/community/features/const';
 import { useDiscoverStore } from '@/store/discover';
+import { modelSelectors } from '@/store/discover/selectors';
 
 import CategoryMenu from '../../../../components/CategoryMenu';
 import { useCategory } from './useCategory';
 
 const Category = memo(() => {
-  const useModelCategories = useDiscoverStore((s) => s.useModelCategories);
+  const useModelCategories = useDiscoverStore((s) => s.useFetchModelCategories);
   const { category = 'all', q } = useQuery() as { category?: string; q?: string };
-  const { data: items = [] } = useModelCategories({ q });
+  const { queryKey } = useModelCategories({ q });
+  const items = useDiscoverStore(modelSelectors.modelCategories(queryKey));
   const navigate = useWorkspaceAwareNavigate();
   const cates = useCategory();
 
@@ -25,7 +27,7 @@ const Category = memo(() => {
     qs.stringifyUrl(
       {
         query: { category: key === 'all' ? null : key, q },
-        url: '/community/model',
+        url: '/marketplace/model',
       },
       { skipNull: true },
     );
@@ -70,7 +72,7 @@ const Category = memo(() => {
                   </Tag>
                 ),
           ...item,
-          icon: <Icon icon={item.icon} size={18} />,
+          icon: <Icon icon={item.icon} />,
           label: <WorkspaceLink to={genUrl(item.key)}>{item.label}</WorkspaceLink>,
         };
       })}

@@ -17,6 +17,17 @@ const logger = createLogger('fileSearch:windows');
  * Priority: fd > powershell > fast-glob
  */
 type WindowsFallbackTool = 'fast-glob' | 'fd' | 'powershell';
+type FastGlobStatsEntry = { path: string; stats: Stats };
+
+/**
+ * Quote a value for embedding in a PowerShell single-quoted literal.
+ *
+ * The impl builds one `-Command` string, so `searchDir` and `keywords` are parsed as
+ * PowerShell source, not passed as argv. A `'` in either one closes the literal early
+ * and the leftover text is parsed as code — a directory like `C:\Users\o'brien`
+ * fails with "The string is missing the terminator".
+ */
+const toPowerShellLiteral = (value: string): string => value.replaceAll("'", "''");
 
 /**
  * Windows file search implementation
@@ -159,8 +170,18 @@ export class WindowsSearchServiceImpl extends BaseFileSearch {
     try {
       const filter = options.keywords ? `*${options.keywords}*` : '*';
 
+      // `-LiteralPath` (not `-Path`): `-Path` resolves the value as a wildcard expression,
+      // so a directory named `[v2] builds` matches nothing and the search silently answers
+      // "0 files". Both interpolated values are quoted as PowerShell literals because a
+      // `'` in either one would end the string early and turn the rest into source.
+      // The encoding line is what makes non-ASCII paths usable at all: Windows PowerShell
+      // writes stdout in the system ANSI code page (CP936 on a zh-CN box), and the pipe is
+      // decoded as UTF-8, so `季度报告.txt` arrives as `���ȱ���.txt`. `stat()` then throws
+      // on every path and `processFilePaths` swallows it, which is how a directory full of
+      // Chinese-named files answered "no files".
       const psCommand = `
-        Get-ChildItem -Path '${searchDir}' -Filter '${filter}' -Recurse -File -Depth 10 -ErrorAction SilentlyContinue |
+        [Console]::OutputEncoding = [System.Text.Encoding]::UTF8;
+        Get-ChildItem -LiteralPath '${toPowerShellLiteral(searchDir)}' -Filter '${toPowerShellLiteral(filter)}' -Recurse -File -Depth 10 -ErrorAction SilentlyContinue |
         Where-Object {
           $_.FullName -notlike '*\\node_modules\\*' -and
           $_.FullName -notlike '*\\.git\\*' -and
@@ -253,6 +274,12 @@ export class WindowsSearchServiceImpl extends BaseFileSearch {
   }
 
   async glob(params: GlobFilesParams): Promise<GlobFilesResult> {
+    const missingScope = await this.missingScopeResult(params);
+    if (missingScope) {
+      logger.warn(`[glob: ${params.pattern}] ${missingScope.error}`);
+      return missingScope;
+    }
+
     if (await this.checkToolAvailable('fd')) {
       logger.info('Using glob tool: fd');
       return this.globWithFd(params);
@@ -323,12 +350,13 @@ export class WindowsSearchServiceImpl extends BaseFileSearch {
 
   private async globWithFastGlob(params: GlobFilesParams): Promise<GlobFilesResult> {
     const searchPath = params.scope || params.cwd || os.homedir() || process.cwd();
+    const limit = this.normalizePositiveLimit(params.limit);
     const logPrefix = `[glob:fast-glob: ${params.pattern}]`;
 
     logger.debug(`${logPrefix} Starting fast-glob`, { searchPath });
 
     try {
-      const files = await fg(params.pattern, {
+      const options = {
         absolute: true,
         cwd: searchPath,
         // Windows hidden files use attributes, not dot prefix
@@ -336,9 +364,13 @@ export class WindowsSearchServiceImpl extends BaseFileSearch {
         ignore: ['**/node_modules/**', '**/.git/**'],
         onlyFiles: false,
         stats: true,
-      });
+      };
 
-      const sortedFiles = (files as unknown as Array<{ path: string; stats: Stats }>)
+      const files = limit
+        ? await this.collectLimitedFastGlobEntries(params.pattern, options, limit)
+        : ((await fg(params.pattern, options)) as unknown as FastGlobStatsEntry[]);
+
+      const sortedFiles = files
         .sort((a, b) => b.stats.mtime.getTime() - a.stats.mtime.getTime())
         .map((f) => f.path);
 
@@ -360,6 +392,22 @@ export class WindowsSearchServiceImpl extends BaseFileSearch {
         total_files: 0,
       };
     }
+  }
+
+  private async collectLimitedFastGlobEntries(
+    pattern: string,
+    options: Parameters<typeof fg.stream>[1],
+    limit: number,
+  ): Promise<FastGlobStatsEntry[]> {
+    const entries: FastGlobStatsEntry[] = [];
+    const stream = fg.stream(pattern, options);
+
+    for await (const entry of stream as AsyncIterable<FastGlobStatsEntry>) {
+      entries.push(entry);
+      if (entries.length >= limit) break;
+    }
+
+    return entries;
   }
 
   private async getFilesWithStats(

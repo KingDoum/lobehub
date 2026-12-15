@@ -1,11 +1,11 @@
-import { CopyButton, Flexbox } from '@lobehub/ui';
-import { Button } from 'antd';
-import { createStaticStyles, cssVar } from 'antd-style';
+import { ActionIcon, CopyButton, createStaticStyles, cssVar, Flexbox } from '@lobehub/ui';
 import { X } from 'lucide-react';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-const styles = createStaticStyles(({ css, cssVar }) => ({
+import { densityVars } from '@/styles/densityVars';
+
+const styles = createStaticStyles(({ css }) => ({
   container: css`
     flex-shrink: 0;
     width: 360px;
@@ -14,20 +14,20 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
   content: css`
     overflow-y: auto;
     flex: 1;
-    padding: 16px;
+    padding: ${densityVars.cardPadding};
   `,
   fieldLabel: css`
     margin: 0;
-    font-size: 12px;
-    font-weight: 500;
+    font-size: ${cssVar.fontSizeSM};
+    font-weight: 600;
     color: ${cssVar.colorTextTertiary};
   `,
   fieldValue: css`
-    padding-block: 10px;
-    padding-inline: 12px;
-    border-radius: 8px;
+    padding-block: 8px;
+    padding-inline: ${densityVars.contentGap};
+    border-radius: ${cssVar.borderRadius};
 
-    font-size: 13px;
+    font-size: ${cssVar.fontSize};
     line-height: 1.6;
     color: ${cssVar.colorText};
     word-break: break-word;
@@ -40,13 +40,13 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
     align-items: center;
     justify-content: space-between;
 
-    padding-block: 12px;
-    padding-inline: 16px;
+    padding-block: ${densityVars.contentGap};
+    padding-inline: ${densityVars.cardPadding};
     border-block-end: 1px solid ${cssVar.colorBorderSecondary};
   `,
   title: css`
     margin: 0;
-    font-size: 14px;
+    font-size: ${cssVar.fontSize};
     font-weight: 500;
     color: ${cssVar.colorText};
   `,
@@ -64,13 +64,7 @@ const TestCasePreviewPanel = memo<TestCasePreviewPanelProps>(({ testCase, onClos
     <Flexbox className={styles.container} height="100%">
       <div className={styles.header}>
         <p className={styles.title}>{t('testCase.preview.title')}</p>
-        <Button
-          icon={<X size={14} />}
-          size="small"
-          style={{ color: cssVar.colorTextTertiary, height: 28, padding: 0, width: 28 }}
-          type="text"
-          onClick={onClose}
-        />
+        <ActionIcon icon={X} size="small" onClick={onClose} />
       </div>
       <div className={styles.content}>
         <Flexbox gap={16}>

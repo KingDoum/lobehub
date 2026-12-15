@@ -12,13 +12,15 @@ export interface GenerationTopicStoreSlice {
   loadingGenerationTopicIds: string[];
   openNewGenerationTopic: () => void;
   removeGenerationTopic: (id: string) => Promise<void>;
+  setGenerationTopicVisibility: (id: string, visibility: 'private' | 'public') => Promise<void>;
+  setNewGenerationTopicVisibility: (visibility: 'private' | 'public') => void;
   switchGenerationTopic: (topicId: string) => void;
   useFetchGenerationTopics: (enabled: boolean) => SWRResponse<ImageGenerationTopic[]>;
 }
 
 export interface GenerationTopicContextValue {
   /** i18n namespace */
-  namespace: 'image' | 'video';
+  namespace: 'image' | 'music' | 'video';
   useStore: UseBoundStore<StoreApi<GenerationTopicStoreSlice>>;
 }
 

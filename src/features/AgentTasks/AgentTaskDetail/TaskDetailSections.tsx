@@ -1,17 +1,20 @@
 import { Flexbox } from '@lobehub/ui';
 import { memo } from 'react';
 
+import { densityVars } from '@/styles/densityVars';
+
+import TaskAcceptance from './TaskAcceptance';
 import TaskActivities from './TaskActivities';
 import TaskArtifacts from './TaskArtifacts';
-import TaskDetailAssignee from './TaskDetailAssignee';
-import TaskDetailRunPauseAction from './TaskDetailRunPauseAction';
+import { taskDetailLayoutStyles as styles } from './taskDetailLayoutStyles';
 import TaskDetailTitleInput from './TaskDetailTitleInput';
+import { TaskFusePauseNotice } from './TaskFusePauseNotice';
+import TaskGoalBar from './TaskGoalBar';
 import TaskInstruction from './TaskInstruction';
-import TaskModelConfig from './TaskModelConfig';
 import TaskParentBar from './TaskParentBar';
 import TaskProperties from './TaskProperties';
+import TaskStatusStrip from './TaskStatusStrip';
 import TaskSubtasks from './TaskSubtasks';
-import TaskVerifyConfig from './TaskVerifyConfig';
 
 /**
  * The scrollable body sections of a task detail, shared by the full-page
@@ -21,29 +24,29 @@ import TaskVerifyConfig from './TaskVerifyConfig';
  */
 const TaskDetailSections = memo(() => {
   return (
-    <>
-      <Flexbox gap={4} style={{ paddingBlock: '24px 36px' }}>
-        <TaskDetailTitleInput />
-        <Flexbox horizontal align={'flex-start'} gap={16} justify={'space-between'}>
-          <Flexbox align={'flex-start'} flex={1} gap={16}>
+    <div className={styles.root}>
+      <div className={styles.grid}>
+        <Flexbox className={styles.main} gap={12}>
+          <div className={styles.meta}>
+            <TaskGoalBar />
             <TaskParentBar />
-            <Flexbox horizontal align={'center'} gap={8}>
-              <TaskDetailAssignee />
-              <TaskModelConfig />
-            </Flexbox>
-            <TaskDetailRunPauseAction />
-          </Flexbox>
-          <TaskProperties />
+          </div>
+          <TaskDetailTitleInput />
+          <TaskStatusStrip />
+          <TaskFusePauseNotice />
         </Flexbox>
-      </Flexbox>
-      <Flexbox gap={24} style={{ paddingBottom: 120 }}>
-        <TaskInstruction />
-        <TaskVerifyConfig />
-        <TaskSubtasks />
-        <TaskArtifacts />
-        <TaskActivities />
-      </Flexbox>
-    </>
+        <div className={styles.side}>
+          <TaskProperties />
+        </div>
+        <Flexbox className={styles.body} gap={densityVars.space4xl}>
+          <TaskInstruction />
+          <TaskAcceptance />
+          <TaskSubtasks />
+          <TaskArtifacts />
+          <TaskActivities />
+        </Flexbox>
+      </div>
+    </div>
   );
 });
 

@@ -1,8 +1,6 @@
 'use client';
 
-import { Flexbox } from '@lobehub/ui';
-import { Badge, Card, Skeleton } from 'antd';
-import { createStaticStyles, cssVar } from 'antd-style';
+import { createStaticStyles, cssVar, Flexbox } from '@lobehub/ui';
 import {
   Activity,
   Award,
@@ -20,7 +18,13 @@ import { memo, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams } from 'react-router';
 
-import { runSelectors, useEvalStore } from '@/store/eval';
+import AsyncError from '@/components/AsyncError';
+import { RouteLoading } from '@/components/Skeleton/RouteSegment';
+import BenchmarkLeaderboard from '@/features/LobeBench/BenchmarkLeaderboard';
+import { useIsLobeBenchBenchmark } from '@/features/LobeBench/useIsLobeBenchBenchmark';
+import { datasetSelectors, runSelectors, useEvalStore } from '@/store/eval';
+import { useDensity } from '@/styles/density';
+import { densityVars } from '@/styles/densityVars';
 
 import BenchmarkHeader from './features/BenchmarkHeader';
 import DatasetsTab from './features/DatasetsTab';
@@ -48,13 +52,25 @@ const getSystemIcon = (id: string) => {
 const styles = createStaticStyles(({ css }) => ({
   container: css`
     overflow-y: auto;
-    padding-block: 24px;
-    padding-inline: 32px;
+    padding-block: ${densityVars.space3xl};
+    padding-inline: ${densityVars.space4xl};
   `,
   sectionTitle: css`
     margin: 0;
-    font-size: 16px;
+    font-size: ${cssVar.fontSizeLG};
     font-weight: 600;
+    color: ${cssVar.colorText};
+  `,
+  tag: css`
+    padding-block: 2px;
+    padding-inline: 8px;
+    border: 1px solid ${cssVar.colorBorder};
+    border-radius: ${cssVar.borderRadiusXS};
+
+    font-size: ${cssVar.fontSizeSM};
+    color: ${cssVar.colorTextTertiary};
+
+    background: transparent;
   `,
 }));
 
@@ -71,13 +87,15 @@ const BenchmarkDetail = memo(() => {
     benchmarkId ? s.benchmarkDetailMap[benchmarkId] : undefined,
   );
   const useFetchDatasets = useEvalStore((s) => s.useFetchDatasets);
-  const datasets = useEvalStore((s) => s.datasetList);
-  const isLoadingDatasets = useEvalStore((s) => s.isLoadingDatasets);
+  const datasets = useEvalStore(datasetSelectors.datasetList(benchmarkId));
+  const isLoadingDatasets = useEvalStore(datasetSelectors.isLoadingDatasetList(benchmarkId));
   const refreshDatasets = useEvalStore((s) => s.refreshDatasets);
   const useFetchRuns = useEvalStore((s) => s.useFetchRuns);
-  const runList = useEvalStore(runSelectors.runList);
+  const runList = useEvalStore(runSelectors.runList(benchmarkId));
+  const lobeBench = useIsLobeBenchBenchmark(benchmarkId);
+  const { tokens } = useDensity();
 
-  useFetchBenchmarkDetail(benchmarkId);
+  const { error, isLoading, mutate } = useFetchBenchmarkDetail(benchmarkId);
   useFetchDatasets(benchmarkId);
 
   const handleRefreshDatasets = useCallback(async () => {
@@ -99,57 +117,13 @@ const BenchmarkDetail = memo(() => {
 
   const totalCases = datasets.reduce((sum, ds) => sum + (ds.testCaseCount || 0), 0);
 
-  if (!benchmark)
-    return (
-      <Flexbox className={styles.container} gap={24} height="100%" width="100%">
-        {/* Header skeleton */}
-        <Flexbox gap={16}>
-          <Flexbox horizontal align="start" gap={12}>
-            <Skeleton.Avatar active shape="square" size={40} style={{ borderRadius: 10 }} />
-            <Flexbox flex={1} gap={8}>
-              <Skeleton.Input active style={{ height: 24, width: 200 }} />
-              <Skeleton.Input active size="small" style={{ height: 14, width: 320 }} />
-            </Flexbox>
-          </Flexbox>
-        </Flexbox>
-
-        {/* Stats cards skeleton */}
-        <Flexbox horizontal gap={12}>
-          {[1, 2, 3, 4].map((i) => (
-            <Card
-              key={i}
-              styles={{ body: { padding: 16 } }}
-              style={{
-                border: `1px solid ${cssVar.colorBorder}`,
-                borderRadius: 8,
-                flex: 1,
-                minWidth: 0,
-              }}
-            >
-              <Flexbox gap={12}>
-                <Flexbox horizontal align="center" gap={8}>
-                  <Skeleton.Avatar active shape="square" size={36} style={{ borderRadius: 8 }} />
-                  <Skeleton.Input active size="small" style={{ height: 13, width: 80 }} />
-                </Flexbox>
-                <Flexbox gap={4}>
-                  <Skeleton.Input active style={{ height: 24, width: 60 }} />
-                  <Skeleton.Input active size="small" style={{ height: 12, width: 100 }} />
-                </Flexbox>
-              </Flexbox>
-            </Card>
-          ))}
-        </Flexbox>
-
-        {/* Section skeletons */}
-        <Skeleton.Input active style={{ height: 16, width: 80 }} />
-        <Skeleton.Input active style={{ height: 64, width: '100%' }} />
-        <Skeleton.Input active style={{ height: 16, width: 80 }} />
-        <Skeleton.Input active style={{ height: 64, width: '100%' }} />
-      </Flexbox>
-    );
+  if (!benchmark) {
+    if (isLoading || !error) return <RouteLoading />;
+    return <AsyncError error={error} variant={'page'} onRetry={() => void mutate()} />;
+  }
 
   return (
-    <Flexbox className={styles.container} gap={24} height="100%" width="100%">
+    <Flexbox className={styles.container} gap={tokens.space3xl} height="100%" width="100%">
       {/* Header + Stats */}
       <BenchmarkHeader
         benchmark={benchmark}
@@ -157,25 +131,21 @@ const BenchmarkDetail = memo(() => {
         datasets={datasets}
         runCount={runList.length}
         systemIcon={systemIcon}
+        topLabel={lobeBench ? t('benchmark.detail.stats.topModels') : undefined}
         totalCases={totalCases}
         onBenchmarkUpdate={handleBenchmarkUpdate}
       />
 
+      {/* A Lobe Bench benchmark ranks its contenders here too, as on its Lobe Bench page. */}
+      {lobeBench && <BenchmarkLeaderboard benchmarkId={benchmarkId!} />}
+
       {/* Tags */}
       {(benchmark as any).tags && (benchmark as any).tags.length > 0 && (
-        <Flexbox horizontal gap={6} style={{ flexWrap: 'wrap' }}>
+        <Flexbox horizontal gap={8} style={{ flexWrap: 'wrap' }}>
           {(benchmark as any).tags.map((tag: string) => (
-            <Badge
-              key={tag}
-              style={{
-                backgroundColor: 'transparent',
-                borderColor: 'var(--ant-color-border)',
-                color: 'var(--ant-color-text-tertiary)',
-                fontSize: 12,
-              }}
-            >
+            <span className={styles.tag} key={tag}>
               {tag}
-            </Badge>
+            </span>
           ))}
         </Flexbox>
       )}

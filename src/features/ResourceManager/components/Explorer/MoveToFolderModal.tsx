@@ -1,34 +1,43 @@
 import { CUSTOM_FOLDER_FILE_TYPE } from '@lobechat/const';
-import { Button, Flexbox, Icon, Modal } from '@lobehub/ui';
-import { App } from 'antd';
+import {
+  Button,
+  createModal,
+  Flexbox,
+  Icon,
+  ModalFooter,
+  toast,
+  useModalContext,
+} from '@lobehub/ui';
+import { t as translate } from 'i18next';
 import { FolderIcon } from 'lucide-react';
 import { memo, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { type FolderTreeItem } from '@/features/ResourceManager/components/FolderTree';
+import InlineErrorText from '@/components/InlineErrorText';
+import { type InlineErrorState, toInlineError } from '@/components/InlineErrorText/errorDetail';
 import FolderTree from '@/features/ResourceManager/components/FolderTree';
+import { type FolderTreeItem } from '@/features/ResourceManager/components/FolderTree';
 import { fileService } from '@/services/file';
 import { useFileStore } from '@/store/file';
 import { useTreeStore } from '@/store/tree';
 
-interface MoveToFolderModalProps {
+interface MoveToFolderModalContentProps {
   fileId: string;
   knowledgeBaseId?: string;
-  onClose: () => void;
-  open: boolean;
 }
 
-const MoveToFolderModal = memo<MoveToFolderModalProps>(
-  ({ open, onClose, fileId, knowledgeBaseId }) => {
+const MoveToFolderModalContent = memo<MoveToFolderModalContentProps>(
+  ({ fileId, knowledgeBaseId }) => {
     const { t } = useTranslation('components');
-    const { message } = App.useApp();
+    const { close } = useModalContext();
 
     const [folders, setFolders] = useState<FolderTreeItem[]>([]);
     const [loading, setLoading] = useState(false);
     const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
-    const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
-    const [loadedFolders, setLoadedFolders] = useState<Set<string>>(new Set());
+    const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set());
+    const [loadedFolders, setLoadedFolders] = useState<Set<string>>(() => new Set());
     const [isCreatingFolder, setIsCreatingFolder] = useState(false);
+    const [createFolderError, setCreateFolderError] = useState<InlineErrorState | null>(null);
 
     const createFolder = useFileStore((s) => s.createFolder);
     const moveItem = useTreeStore((s) => s.moveItem);
@@ -43,6 +52,7 @@ const MoveToFolderModal = memo<MoveToFolderModalProps>(
       setLoading(true);
       try {
         const response = await fileService.getKnowledgeItems({
+          includeContentPreview: false,
           knowledgeBaseId,
           parentId: null,
           showFilesInKnowledgeBase: false,
@@ -68,10 +78,8 @@ const MoveToFolderModal = memo<MoveToFolderModalProps>(
     }, [knowledgeBaseId, sortItems]);
 
     useEffect(() => {
-      if (open) {
-        fetchRootFolders();
-      }
-    }, [open, fetchRootFolders]);
+      void fetchRootFolders();
+    }, [fetchRootFolders]);
 
     const handleLoadFolder = useCallback(
       async (folderId: string) => {
@@ -79,6 +87,7 @@ const MoveToFolderModal = memo<MoveToFolderModalProps>(
 
         try {
           const response = await fileService.getKnowledgeItems({
+            includeContentPreview: false,
             knowledgeBaseId,
             parentId: folderId,
             showFilesInKnowledgeBase: false,
@@ -125,6 +134,7 @@ const MoveToFolderModal = memo<MoveToFolderModalProps>(
       async (folderId: string) => {
         try {
           const response = await fileService.getKnowledgeItems({
+            includeContentPreview: false,
             knowledgeBaseId,
             parentId: folderId,
             showFilesInKnowledgeBase: false,
@@ -184,6 +194,7 @@ const MoveToFolderModal = memo<MoveToFolderModalProps>(
     const handleCreateNewFolder = useCallback(async () => {
       try {
         setIsCreatingFolder(true);
+        setCreateFolderError(null);
 
         // Create folder with default "Untitled" name
         const newFolderId = await createFolder(
@@ -206,7 +217,9 @@ const MoveToFolderModal = memo<MoveToFolderModalProps>(
         setSelectedFolderId(newFolderId);
       } catch (error) {
         console.error('Failed to create folder:', error);
-        message.error(t('FileManager.actions.renameError'));
+        setCreateFolderError(
+          toInlineError(t('FileManager.actions.createFolderFailedRetry'), error),
+        );
       } finally {
         setIsCreatingFolder(false);
       }
@@ -217,7 +230,6 @@ const MoveToFolderModal = memo<MoveToFolderModalProps>(
       reloadFolderChildren,
       fetchRootFolders,
       t,
-      message,
     ]);
 
     const handleMove = () => {
@@ -232,10 +244,10 @@ const MoveToFolderModal = memo<MoveToFolderModalProps>(
       }
 
       void moveItem(fileId, fromParent, selectedFolderId).catch(() => {
-        message.error(t('FileManager.actions.moveError'));
+        toast.error(t('FileManager.actions.moveError'));
       });
-      message.success(t('FileManager.actions.moveSuccess'));
-      onClose();
+      toast.success(t('FileManager.actions.moveSuccess'));
+      close();
     };
 
     const handleMoveToRoot = () => {
@@ -249,66 +261,73 @@ const MoveToFolderModal = memo<MoveToFolderModalProps>(
       }
 
       void moveItem(fileId, fromParent, '').catch(() => {
-        message.error(t('FileManager.actions.moveError'));
+        toast.error(t('FileManager.actions.moveError'));
       });
-      message.success(t('FileManager.actions.moveSuccess'));
-      onClose();
+      toast.success(t('FileManager.actions.moveSuccess'));
+      close();
     };
 
     return (
-      <Modal
-        open={open}
-        title={t('FileManager.actions.moveToFolder')}
-        footer={
-          <Flexbox horizontal gap={8} justify={'flex-end'}>
-            <Button onClick={onClose}>{t('cancel', { ns: 'common' })}</Button>
-            <Button type="default" onClick={handleMoveToRoot}>
-              {t('FileManager.actions.moveToRoot')}
-            </Button>
-            <Button disabled={!selectedFolderId} type="primary" onClick={handleMove}>
-              {t('FileManager.actions.moveHere')}
+      <>
+        <Flexbox style={{ padding: 16 }}>
+          <Flexbox horizontal justify="flex-end" style={{ marginBottom: 12 }}>
+            <Button
+              icon={<Icon icon={FolderIcon} />}
+              loading={isCreatingFolder}
+              size="small"
+              onClick={handleCreateNewFolder}
+            >
+              {t('header.actions.newFolder', { ns: 'file' })}
             </Button>
           </Flexbox>
-        }
-        onCancel={onClose}
-      >
-        <Flexbox horizontal justify="flex-end" style={{ marginBottom: 12 }}>
-          <Button
-            icon={<Icon icon={FolderIcon} />}
-            loading={isCreatingFolder}
-            size="small"
-            type="default"
-            onClick={handleCreateNewFolder}
-          >
-            {t('header.actions.newFolder', { ns: 'file' })}
-          </Button>
-        </Flexbox>
-        <Flexbox style={{ maxHeight: 400, minHeight: 200, overflowY: 'auto' }}>
-          {loading ? (
-            <div>{t('loading', { ns: 'common' })}</div>
-          ) : folders.length === 0 ? (
-            <Flexbox align="center" justify="center" style={{ minHeight: 200 }}>
-              <div style={{ color: 'var(--lobe-color-text-secondary)' }}>
-                {t('FileManager.noFolders')}
-              </div>
-            </Flexbox>
-          ) : (
-            <FolderTree
-              expandedFolders={expandedFolders}
-              items={folders}
-              loadedFolders={loadedFolders}
-              selectedKey={selectedFolderId}
-              onFolderClick={handleFolderClick}
-              onLoadFolder={handleLoadFolder}
-              onToggleFolder={handleToggleFolder}
-            />
+          <Flexbox style={{ maxHeight: 400, minHeight: 200, overflowY: 'auto' }}>
+            {loading ? (
+              <div>{t('loading', { ns: 'common' })}</div>
+            ) : folders.length === 0 ? (
+              <Flexbox align="center" justify="center" style={{ minHeight: 200 }}>
+                <div style={{ color: 'var(--lobe-color-text-secondary)' }}>
+                  {t('FileManager.noFolders')}
+                </div>
+              </Flexbox>
+            ) : (
+              <FolderTree
+                expandedFolders={expandedFolders}
+                items={folders}
+                loadedFolders={loadedFolders}
+                selectedKey={selectedFolderId}
+                onFolderClick={handleFolderClick}
+                onLoadFolder={handleLoadFolder}
+                onToggleFolder={handleToggleFolder}
+              />
+            )}
+          </Flexbox>
+          {createFolderError && (
+            <div style={{ marginTop: 12 }}>
+              <InlineErrorText detail={createFolderError.detail}>
+                {createFolderError.summary}
+              </InlineErrorText>
+            </div>
           )}
         </Flexbox>
-      </Modal>
+        <ModalFooter>
+          <Button onClick={close}>{t('cancel', { ns: 'common' })}</Button>
+          <Button onClick={handleMoveToRoot}>{t('FileManager.actions.moveToRoot')}</Button>
+          <Button disabled={!selectedFolderId} variant="primary" onClick={handleMove}>
+            {t('FileManager.actions.moveHere')}
+          </Button>
+        </ModalFooter>
+      </>
     );
   },
 );
 
-MoveToFolderModal.displayName = 'MoveToFolderModal';
+MoveToFolderModalContent.displayName = 'MoveToFolderModalContent';
 
-export default MoveToFolderModal;
+export const openMoveToFolderModal = (props: MoveToFolderModalContentProps) =>
+  createModal({
+    content: <MoveToFolderModalContent {...props} />,
+    footer: null,
+    maskClosable: true,
+    styles: { content: { padding: 0 } },
+    title: translate('FileManager.actions.moveToFolder', { ns: 'components' }),
+  });

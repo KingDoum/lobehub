@@ -1,3 +1,4 @@
+import { mcpTransportCallId } from '@lobechat/mcp-elicitation/transport';
 import type { ChatToolPayload } from '@lobechat/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -73,6 +74,7 @@ describe('dispatchClientTool', () => {
     const streamManager = makeStreamManager(undefined);
 
     const result = await dispatchClientTool(makePayload(), {
+      assistantMessageId: 'msg-assistant',
       operationId: 'op-1',
       streamManager,
     });
@@ -87,8 +89,18 @@ describe('dispatchClientTool', () => {
     const streamManager = makeStreamManager(vi.fn());
 
     const result = await dispatchClientTool(makePayload(), {
+      agentId: 'agent-1',
+      assistantMessageId: 'msg-assistant',
+      documentId: 'doc-1',
+      groupId: 'group-1',
       operationId: 'op-1',
+      rootOperationId: 'op-root',
+      scope: 'thread',
+      sourceMessageId: 'msg-user',
       streamManager,
+      taskId: 'task-1',
+      threadId: 'thread-1',
+      topicId: 'topic-1',
     });
 
     expect(result.success).toBe(false);
@@ -109,8 +121,18 @@ describe('dispatchClientTool', () => {
     ]);
 
     const result = await dispatchClientTool(makePayload(), {
+      agentId: 'agent-1',
+      assistantMessageId: 'msg-assistant',
+      documentId: 'doc-1',
+      groupId: 'group-1',
       operationId: 'op-1',
+      rootOperationId: 'op-root',
+      scope: 'thread',
+      sourceMessageId: 'msg-user',
       streamManager,
+      taskId: 'task-1',
+      threadId: 'thread-1',
+      topicId: 'topic-1',
     });
 
     expect(sendToolExecute).toHaveBeenCalledTimes(1);
@@ -118,8 +140,18 @@ describe('dispatchClientTool', () => {
     expect(sendCall[0]).toBe('op-1');
     expect(sendCall[1]).toMatchObject({
       apiName: 'readFile',
+      agentId: 'agent-1',
+      assistantMessageId: 'msg-assistant',
+      documentId: 'doc-1',
+      groupId: 'group-1',
       identifier: 'local-system',
+      rootOperationId: 'op-root',
+      scope: 'thread',
+      sourceMessageId: 'msg-user',
+      taskId: 'task-1',
+      threadId: 'thread-1',
       toolCallId: 'call-1',
+      topicId: 'topic-1',
     });
 
     expect(result.success).toBe(true);
@@ -149,6 +181,95 @@ describe('dispatchClientTool', () => {
     });
 
     expect(result.state).toEqual(state);
+  });
+
+  it('forwards workRegistration from the BLPOP payload onto the execution result', async () => {
+    const sendToolExecute = vi.fn().mockResolvedValue(undefined);
+    const streamManager = makeStreamManager(sendToolExecute);
+
+    const workRegistration = {
+      action: 'create',
+      targets: [{ taskId: 'task-9' }],
+      type: 'task',
+    };
+    mockBlpop.mockResolvedValue([
+      'tool_result:call-1',
+      JSON.stringify({
+        content: 'created',
+        success: true,
+        toolCallId: 'call-1',
+        workRegistration,
+      }),
+    ]);
+
+    const result = await dispatchClientTool(makePayload(), {
+      operationId: 'op-1',
+      streamManager,
+    });
+
+    expect(result.workRegistration).toEqual(workRegistration);
+  });
+
+  it('reports the device clock alongside the server-observed span', async () => {
+    const sendToolExecute = vi.fn().mockResolvedValue(undefined);
+    const streamManager = makeStreamManager(sendToolExecute);
+
+    mockBlpop.mockResolvedValue([
+      'tool_result:call-1',
+      JSON.stringify({
+        content: 'done',
+        executionTimeMs: 42,
+        success: true,
+        toolCallId: 'call-1',
+      }),
+    ]);
+
+    const result = await dispatchClientTool(makePayload(), {
+      operationId: 'op-1',
+      streamManager,
+    });
+
+    // `executionTime` is the round trip this process measured; the device's own
+    // number rides beside it. Without both, a slow tool and slow transport are
+    // indistinguishable — which is the whole reason the device reports one.
+    expect(result.deviceExecutionTime).toBe(42);
+    expect(result.executionTime).toBeGreaterThanOrEqual(0);
+  });
+
+  it('leaves the device clock undefined when the payload omits it', async () => {
+    const sendToolExecute = vi.fn().mockResolvedValue(undefined);
+    const streamManager = makeStreamManager(sendToolExecute);
+
+    // An older device, or a gateway that drops the field.
+    mockBlpop.mockResolvedValue([
+      'tool_result:call-1',
+      JSON.stringify({ content: 'done', success: true, toolCallId: 'call-1' }),
+    ]);
+
+    const result = await dispatchClientTool(makePayload(), {
+      operationId: 'op-1',
+      streamManager,
+    });
+
+    expect(result.deviceExecutionTime).toBeUndefined();
+    expect(result.executionTime).toBeGreaterThanOrEqual(0);
+  });
+
+  it('leaves workRegistration undefined when the BLPOP payload omits it', async () => {
+    const sendToolExecute = vi.fn().mockResolvedValue(undefined);
+    const streamManager = makeStreamManager(sendToolExecute);
+
+    mockBlpop.mockResolvedValue([
+      'tool_result:call-1',
+      JSON.stringify({ content: 'ok', success: true, toolCallId: 'call-1' }),
+    ]);
+
+    const result = await dispatchClientTool(makePayload(), {
+      operationId: 'op-1',
+      streamManager,
+    });
+
+    expect(result.workRegistration).toBeUndefined();
   });
 
   it('returns a timeout result and still disconnects when BLPOP times out', async () => {
@@ -236,5 +357,35 @@ describe('dispatchClientTool', () => {
     });
 
     expect(sendToolExecute.mock.calls[0][1]).toMatchObject({ executionTimeoutMs: 120_000 });
+  });
+  it('isolates equal provider tool IDs in different MCP operations', async () => {
+    mockBlpop.mockImplementation(async (...keys: unknown[]) => [
+      keys[0],
+      JSON.stringify({ toolCallId: keys[0], content: keys[0], success: true }),
+    ]);
+    const sendToolExecute = vi.fn().mockResolvedValue(undefined);
+    const results = await Promise.all(
+      ['op-alice', 'op-bob'].map((operationId) =>
+        dispatchClientTool(makePayload({ type: 'mcp', id: 'reused' }), {
+          operationId,
+          userId: 'user',
+          assistantMessageId: 'assistant',
+          streamManager: makeStreamManager(sendToolExecute),
+        }),
+      ),
+    );
+    const ids = sendToolExecute.mock.calls.map((call) => call[1].toolCallId);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids).toEqual(
+      ['op-alice', 'op-bob'].map((operationId) =>
+        mcpTransportCallId({
+          operationId,
+          toolCallId: 'reused',
+          userId: 'user',
+          assistantMessageId: 'assistant',
+        }),
+      ),
+    );
+    expect(results.map((result) => result.content)).toEqual(ids.map((id) => 'tool_result:' + id));
   });
 });

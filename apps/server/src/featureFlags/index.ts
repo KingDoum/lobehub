@@ -5,7 +5,7 @@ import type { IFeatureFlags } from '@/config/featureFlags';
 import {
   DEFAULT_FEATURE_FLAGS,
   FeatureFlagsSchema,
-  getServerFeatureFlagsValue,
+  getExplicitServerFeatureFlags,
   mapFeatureFlagsEnvToState,
 } from '@/config/featureFlags';
 import type {
@@ -31,6 +31,7 @@ const FEATURE_FLAGS_DOMAIN: RuntimeConfigDomain<IFeatureFlags> = {
 };
 
 const FEATURE_FLAG_OVERRIDE_DOMAIN: RuntimeConfigDomain<Record<string, boolean>> = {
+  cacheNullSnapshots: false,
   cacheTtlMs: 30_000,
   getStorageKey: (selector?: RuntimeConfigSelector) => {
     if (!selector || selector.scope !== 'user')
@@ -48,8 +49,10 @@ let featureFlagsOverrideProvider: RuntimeConfigProvider<Record<string, boolean>>
 const getFeatureFlagsProvider = () => {
   featureFlagsProvider ??= new CompositeRuntimeConfigProvider(
     new RedisRuntimeConfigProvider(FEATURE_FLAGS_DOMAIN),
+    // Expose only explicitly-configured env flags; schema defaults are merged in
+    // getMergedFeatureFlags, so the snapshot stays distinguishable from defaults.
     new EnvRuntimeConfigProvider(FEATURE_FLAGS_DOMAIN, {
-      getSnapshotData: () => getServerFeatureFlagsValue(),
+      getSnapshotData: () => getExplicitServerFeatureFlags(),
     }),
   );
 

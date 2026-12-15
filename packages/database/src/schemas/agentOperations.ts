@@ -1,5 +1,11 @@
-import type { VerifyCheckItem } from '@lobechat/types';
-import { boolean, index, integer, jsonb, pgTable, text } from 'drizzle-orm/pg-core';
+import { verifyRunStatuses } from '@lobechat/const/verify';
+import type {
+  AgentOperationCompletionReason,
+  AgentOperationStatus,
+  VerifyCheckItem,
+} from '@lobechat/types';
+import { sql } from 'drizzle-orm';
+import { bigint, boolean, index, integer, jsonb, pgTable, text } from 'drizzle-orm/pg-core';
 
 import { amountNumeric, timestamps, timestamptz } from './_helpers';
 import { agents } from './agent';
@@ -7,43 +13,6 @@ import { chatGroups } from './chatGroup';
 import { tasks } from './task';
 import { threads, topics } from './topic';
 import { workspaces } from './workspace';
-
-const operationStatuses = [
-  'idle',
-  'running',
-  'waiting_for_human',
-  'waiting_for_async_tool',
-  'done',
-  'error',
-  'interrupted',
-] as const;
-
-const completionReasons = [
-  'done',
-  'error',
-  'interrupted',
-  'max_steps',
-  'cost_limit',
-  'waiting_for_human',
-  'waiting_for_async_tool',
-] as const;
-
-/**
- * Denormalized rollup of the operation's verify (delivery checker) state.
- * Lets the operation list page render badges / filter without joining the
- * verify_* tables. It is a rollup of plan.status + result aggregation and MUST
- * be updated through the service layer (on plan confirm / each result / repair)
- * to avoid drift.
- */
-const verifyStatuses = [
-  'unverified',
-  'planned',
-  'verifying',
-  'passed',
-  'failed',
-  'repairing',
-  'delivered',
-] as const;
 
 export interface AgentOperationInterruption {
   canResume: boolean;
@@ -61,6 +30,10 @@ export interface AgentOperationError {
 export interface AgentOperationAppContext {
   defaultTaskAssigneeAgentId?: string;
   documentId?: string | null;
+  /** The agent a builder run edits (scope `agent_builder`); the run itself is owned by the builder. */
+  editingAgentId?: string;
+  /** The group a Group Agent Builder run edits; recovered by intervention continuations. */
+  editingGroupId?: string;
   groupId?: string | null;
   scope?: string | null;
   sessionId?: string;
@@ -90,8 +63,8 @@ export const agentOperations = pgTable(
     parentOperationId: text('parent_operation_id'),
 
     // ---- Lifecycle ----
-    status: text('status', { enum: operationStatuses }).notNull(),
-    completionReason: text('completion_reason', { enum: completionReasons }),
+    status: text('status').$type<AgentOperationStatus>().notNull(),
+    completionReason: text('completion_reason').$type<AgentOperationCompletionReason>(),
 
     // ---- Verify (delivery checker) — DEPRECATED, moved to verify_runs ----
     // The plan snapshot + rollup status now live on `verify_runs` (the session
@@ -99,8 +72,11 @@ export const agentOperations = pgTable(
     // are retained only to avoid an ALTER on this analytics table; they are no
     // longer read or written by the verify pipeline and are dropped in a later
     // cleanup migration.
+    // Denormalized rollup of the verify (delivery checker) state. Shares the
+    // single `verifyRunStatuses` set from `@lobechat/const/verify` so it can't drift
+    // from `verify_runs.status`.
     /** @deprecated read from verify_runs.status */
-    verifyStatus: text('verify_status', { enum: verifyStatuses }),
+    verifyStatus: text('verify_status', { enum: verifyRunStatuses }),
     /** @deprecated read from verify_runs.plan */
     verifyPlan: jsonb('verify_plan').$type<VerifyCheckItem[]>(),
     /** @deprecated read from verify_runs.plan_confirmed_at */
@@ -122,9 +98,9 @@ export const agentOperations = pgTable(
     totalCost: amountNumeric('total_cost'),
     currency: text('currency').default('USD').notNull(),
 
-    totalInputTokens: integer('total_input_tokens'),
-    totalOutputTokens: integer('total_output_tokens'),
-    totalTokens: integer('total_tokens'),
+    totalInputTokens: bigint('total_input_tokens', { mode: 'number' }),
+    totalOutputTokens: bigint('total_output_tokens', { mode: 'number' }),
+    totalTokens: bigint('total_tokens', { mode: 'number' }),
 
     llmCalls: integer('llm_calls'),
     toolCalls: integer('tool_calls'),
@@ -170,7 +146,24 @@ export const agentOperations = pgTable(
     index('agent_operations_chat_group_id_idx').on(t.chatGroupId),
     index('agent_operations_parent_operation_id_idx').on(t.parentOperationId),
     index('agent_operations_status_idx').on(t.status),
+    /**
+     * Live-run scans of `StaleOperationReaper`. Keyed on `created_at` rather
+     * than `updated_at` on purpose: every write bumps `updated_at`, so an
+     * index on it would cost the table its HOT updates.
+     */
+    index('agent_operations_running_created_at_idx')
+      .on(t.createdAt)
+      .where(sql`${t.status} = 'running'`),
+    /**
+     * Parked-run scans of `ParkedInterventionExpiry`, keyed on `created_at`
+     * for the same HOT-update reason. Without it every sweep reads each
+     * `waiting_for_human` row through `agent_operations_status_idx`.
+     */
+    index('agent_operations_waiting_for_human_created_at_idx')
+      .on(t.createdAt)
+      .where(sql`${t.status} = 'waiting_for_human'`),
     index('agent_operations_user_id_created_at_idx').on(t.userId, t.createdAt),
+    index('agent_operations_workspace_id_created_at_idx').on(t.workspaceId, t.createdAt),
     index('agent_operations_metadata_idx').using('gin', t.metadata),
   ],
 );

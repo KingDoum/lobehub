@@ -2,22 +2,24 @@
 
 import { OFFICIAL_URL } from '@lobechat/const';
 import {
-  Avatar,
-  Block,
   Button,
   Center,
+  cssVar,
   Flexbox,
   Icon,
   Input,
+  Table,
+  type TableColumn,
+  Tabs,
   Tag,
   Text,
   TextArea,
+  toast,
   Tooltip,
+  Upload,
 } from '@lobehub/ui';
-import { Tabs } from '@lobehub/ui/base-ui';
-import type { TableColumnsType, UploadProps } from 'antd';
-import { App, Input as AntInput, Table, Upload } from 'antd';
-import { createStaticStyles, cssVar } from 'antd-style';
+import { cssVar as sxVar } from '@lobehub/ui/stylex/cssVar.stylex';
+import * as stylex from '@stylexjs/stylex';
 import {
   ArrowLeft,
   CircleHelp,
@@ -50,6 +52,9 @@ import {
   updateCommunityWorkspaceProfile,
 } from '@/business/client/services/communityWorkspaceProfile';
 import EmojiPicker from '@/components/EmojiPicker';
+import SettingCard from '@/components/SettingCard';
+import UserAvatar from '@/components/UserAvatar';
+import { ICON_SIZE } from '@/const/iconSize';
 import { useWorkspaceAwareNavigate } from '@/features/Workspace/useWorkspaceAwareNavigate';
 import { usePermission } from '@/hooks/usePermission';
 import { useFileStore } from '@/store/file';
@@ -62,52 +67,21 @@ const DISPLAY_NAME_MAX = 50;
 const ORGANIZATION_URL_PREFIX = `${OFFICIAL_URL.replace(/^https?:\/\//, '')}/community/org/`;
 const NAMESPACE_PATTERN = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
-const styles = createStaticStyles(({ css, cssVar }) => ({
-  footer: css`
-    padding-block: 12px;
-    padding-inline: 20px;
-    border-block-start: 1px solid ${cssVar.colorFillTertiary};
-    background: ${cssVar.colorFillQuaternary};
-  `,
-  hint: css`
-    font-size: 13px;
-    color: ${cssVar.colorTextSecondary};
-  `,
-}));
+const styles = stylex.create({
+  memberNameLink: { color: { 'default': 'inherit', ':hover': sxVar.colorPrimary } },
+});
 
-interface SettingCardProps {
-  action?: ReactNode;
-  children?: ReactNode;
-  description?: ReactNode;
-  hint?: ReactNode;
-  title: ReactNode;
-}
-
-const SettingCard = memo<SettingCardProps>(({ title, description, children, hint, action }) => (
-  <Block variant="outlined">
-    <Flexbox gap={12} padding={20}>
-      <Flexbox gap={4}>
-        <Text strong as="h3" style={{ fontSize: 16, margin: 0 }}>
-          {title}
-        </Text>
-        {description && (
-          <Text style={{ fontSize: 13 }} type="secondary">
-            {description}
-          </Text>
-        )}
-      </Flexbox>
-      {children}
-    </Flexbox>
-    {(hint || action) && (
-      <Flexbox horizontal align="center" className={styles.footer} gap={12} justify="space-between">
-        <span className={styles.hint}>{hint ?? ''}</span>
-        {action}
-      </Flexbox>
-    )}
-  </Block>
-));
-
-SettingCard.displayName = 'CommunityWorkspaceSettingCard';
+/**
+ * The default Market namespace equals the raw cloud userId (e.g.
+ * `user_2gmZCHLaTfh1X48VhuK9OKlNeF1`) — Market's trusted-client user creation
+ * writes `authUserId` straight into `accounts.namespace`, so it always
+ * contains uppercase letters. A user-chosen handle must match Market's org
+ * namespace regex `/^[\da-z][\d_a-z-]*$/`, i.e. lowercase only. Presence of
+ * an uppercase letter is therefore a reliable "this is the auto-assigned
+ * placeholder handle, don't surface it" signal.
+ */
+const isDefaultMarketNamespace = (namespace: string | null): boolean =>
+  !!namespace && /[A-Z]/.test(namespace);
 
 const PageContainer = memo<PropsWithChildren>(({ children }) => (
   <Flexbox height="100%" style={{ overflowX: 'hidden', overflowY: 'auto' }} width="100%">
@@ -125,45 +99,86 @@ PageContainer.displayName = 'CommunityWorkspaceSettingsPageContainer';
 
 const MembersCard = memo<{ canManage: boolean }>(({ canManage }) => {
   const { t } = useTranslation('discover');
-  const { message } = App.useApp();
+
   const { canSync, isLoading, members, refresh } = useCommunityWorkspaceMembers();
   const [syncing, setSyncing] = useState(false);
+  /** Sync failure, shown in the card footer beside the Sync button rather than a corner toast. */
+  const [syncError, setSyncError] = useState('');
 
   const canTriggerSync = canManage && canSync;
 
   const handleSync = useCallback(async () => {
     setSyncing(true);
+    setSyncError('');
     try {
       await syncCommunityWorkspaceMembers();
       await refresh();
-      message.success(t('user.workspaceProfile.settings.members.syncSuccess'));
+      toast.success(t('user.workspaceProfile.settings.members.syncSuccess'));
     } catch (error) {
-      message.error(
-        (error as Error).message || t('user.workspaceProfile.settings.members.syncFailed'),
-      );
+      console.error('[CommunityWorkspaceSettings] Member sync failed:', error);
+      setSyncError(t('user.workspaceProfile.settings.members.syncFailedRetry'));
     } finally {
       setSyncing(false);
     }
-  }, [message, refresh, t]);
+  }, [refresh, t]);
 
-  const columns = useMemo<TableColumnsType<CommunityWorkspaceMember>>(
+  const columns = useMemo<TableColumn<CommunityWorkspaceMember>[]>(
     () => [
       {
         dataIndex: 'displayName',
         render: (_, member) => {
           const name =
             member.displayName || member.userName || member.namespace || `#${member.accountId}`;
+          // Prefer `userName` — it's Market's URL-safe public handle
+          // (`/marketplace/user/:slug`) and lines up with what shows on the
+          // user's own profile page. Fall back to `namespace` only when
+          // there's no userName AND the namespace is a user-chosen handle;
+          // the auto-assigned `user_<mixedCaseId>` placeholder is filtered
+          // out (see isDefaultMarketNamespace).
+          const publicHandle =
+            member.userName ||
+            (member.namespace && !isDefaultMarketNamespace(member.namespace)
+              ? member.namespace
+              : null);
+          // The `/marketplace/user/:slug` page accepts either handle as a slug,
+          // so we keep the row clickable even when we hide the literal handle
+          // — the display name still links out to the user's profile.
+          const profileSlug = publicHandle || member.namespace;
+          const profileUrl = profileSlug ? `/marketplace/user/${profileSlug}` : undefined;
+
+          const nameNode = (
+            <Text strong style={{ fontSize: 14 }}>
+              {name}
+            </Text>
+          );
+
           return (
             <Flexbox horizontal align="center" gap={12}>
-              <Avatar avatar={member.avatarUrl || undefined} size={36} title={name} />
+              <UserAvatar avatar={member.avatarUrl} name={name} size={36} />
               <Flexbox gap={2}>
-                <Text strong style={{ fontSize: 14 }}>
-                  {name}
-                </Text>
-                {member.namespace && (
-                  <Text style={{ fontSize: 12 }} type="secondary">
-                    @{member.namespace}
-                  </Text>
+                {profileUrl ? (
+                  <a
+                    {...stylex.props(styles.memberNameLink)}
+                    href={profileUrl}
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  >
+                    {nameNode}
+                  </a>
+                ) : (
+                  nameNode
+                )}
+                {publicHandle && profileUrl && (
+                  <a
+                    {...stylex.props(styles.memberNameLink)}
+                    href={profileUrl}
+                    rel="noopener noreferrer"
+                    target="_blank"
+                  >
+                    <Text style={{ fontSize: 12 }} type="secondary">
+                      @{publicHandle}
+                    </Text>
+                  </a>
                 )}
               </Flexbox>
             </Flexbox>
@@ -172,8 +187,9 @@ const MembersCard = memo<{ canManage: boolean }>(({ canManage }) => {
         title: t('user.workspaceProfile.settings.members.column.member'),
       },
       {
-        align: 'right',
+        align: 'left',
         dataIndex: 'role',
+        onCell: () => ({ style: { verticalAlign: 'middle' } }),
         render: (role: CommunityWorkspaceMember['role']) => (
           <Tag>
             {role === 'admin'
@@ -191,12 +207,20 @@ const MembersCard = memo<{ canManage: boolean }>(({ canManage }) => {
   return (
     <SettingCard
       description={t('user.workspaceProfile.settings.members.description')}
-      hint={t('user.workspaceProfile.settings.members.syncHint')}
       title={t('user.workspaceProfile.settings.members.title')}
       action={
         <Button disabled={!canTriggerSync} icon={RefreshCw} loading={syncing} onClick={handleSync}>
           {t('user.workspaceProfile.settings.members.sync')}
         </Button>
+      }
+      hint={
+        syncError ? (
+          <Text role="alert" style={{ fontSize: 13 }} type="danger">
+            {syncError}
+          </Text>
+        ) : (
+          t('user.workspaceProfile.settings.members.syncHint')
+        )
       }
     >
       <Table
@@ -237,7 +261,7 @@ const isValidUrl = (value: string) => {
 
 const CommunityWorkspaceSettings = memo(() => {
   const { t } = useTranslation('discover');
-  const { message } = App.useApp();
+
   const navigate = useWorkspaceAwareNavigate();
   const { allowed: canManageSettings, reason: permissionReason } = usePermission('manage_settings');
   const uploadWithProgress = useFileStore((s) => s.uploadWithProgress);
@@ -267,8 +291,16 @@ const CommunityWorkspaceSettings = memo(() => {
   const [savingField, setSavingField] = useState<string | null>(null);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [bannerUploading, setBannerUploading] = useState(false);
+  /** Upload refusals render under their picker; the page stays open, so a corner toast would sit away from it. */
+  const [avatarError, setAvatarError] = useState('');
+  const [bannerError, setBannerError] = useState('');
   const [namespaceError, setNamespaceError] = useState<string | undefined>();
   const [websiteError, setWebsiteError] = useState<string | undefined>();
+  /**
+   * Save failure of one card, shown in that card's footer beside its Save button. Server
+   * messages are untranslated, so the copy is fixed and the raw error only goes to the console.
+   */
+  const [saveError, setSaveError] = useState<{ field: string; message: string } | null>(null);
   const [activeTab, setActiveTab] = useState<'members' | 'profile'>('profile');
 
   const handleBack = useCallback(() => {
@@ -277,12 +309,12 @@ const CommunityWorkspaceSettings = memo(() => {
       return;
     }
 
-    navigate('/community/workspace');
+    navigate('/marketplace/workspace');
   }, [navigate]);
 
   const renderHeader = () => (
     <Flexbox horizontal align="center" gap={8}>
-      <Button icon={ArrowLeft} type="text" onClick={handleBack}>
+      <Button icon={ArrowLeft} variant="ghost" onClick={handleBack}>
         {t('user.workspaceProfile.settings.back')}
       </Button>
     </Flexbox>
@@ -311,23 +343,23 @@ const CommunityWorkspaceSettings = memo(() => {
     async (field: string, input: Parameters<typeof updateCommunityWorkspaceProfile>[0]) => {
       if (!canEdit) return;
       setSavingField(field);
+      setSaveError(null);
       try {
         await updateCommunityWorkspaceProfile(input);
         await refresh();
-        message.success(t('user.workspaceProfile.settings.updateSuccess'));
+        toast.success(t('user.workspaceProfile.settings.updateSuccess'));
       } catch (error) {
         if (field === 'namespace' && isCommunityWorkspaceNamespaceTakenError(error)) {
           setNamespaceError(t('user.workspaceProfile.settings.namespaceTaken'));
         } else {
-          message.error(
-            (error as Error).message || t('user.workspaceProfile.settings.updateFailed'),
-          );
+          console.error('[CommunityWorkspaceSettings] Profile update failed:', error);
+          setSaveError({ field, message: t('user.workspaceProfile.settings.updateFailedRetry') });
         }
       } finally {
         setSavingField(null);
       }
     },
-    [canEdit, message, refresh, t],
+    [canEdit, refresh, t],
   );
 
   const buildSaveButton = (field: string, disabled: boolean, onClick: () => void) => {
@@ -335,7 +367,7 @@ const CommunityWorkspaceSettings = memo(() => {
       <Button
         disabled={!canEdit || disabled || isLoading}
         loading={savingField === field}
-        type="primary"
+        variant="primary"
         onClick={onClick}
       >
         {t('user.workspaceProfile.save')}
@@ -351,6 +383,16 @@ const CommunityWorkspaceSettings = memo(() => {
     );
   };
 
+  /** Footer hint of a card, replaced by that card's save failure while one is shown. */
+  const hintFor = (field: string, hint: ReactNode) =>
+    saveError?.field === field ? (
+      <Text role="alert" style={{ fontSize: 13 }} type="danger">
+        {saveError.message}
+      </Text>
+    ) : (
+      hint
+    );
+
   const namespaceValidation = useMemo(() => {
     const value = namespace.trim();
     if (!value) return t('user.workspaceProfile.errors.namespace.required');
@@ -362,8 +404,9 @@ const CommunityWorkspaceSettings = memo(() => {
 
   const handleAvatarUpload = useCallback(
     async (file: File) => {
+      setAvatarError('');
       if (file.size > MAX_FILE_SIZE) {
-        message.error(t('user.workspaceProfile.errors.fileTooLarge'));
+        setAvatarError(t('user.workspaceProfile.errors.fileTooLarge'));
         return;
       }
 
@@ -371,7 +414,7 @@ const CommunityWorkspaceSettings = memo(() => {
       try {
         const result = await uploadWithProgress({ file });
         if (!result?.url) {
-          message.error(t('user.workspaceProfile.errors.uploadFailed'));
+          setAvatarError(t('user.workspaceProfile.errors.uploadFailedRetry'));
           return;
         }
         setAvatarUrl(
@@ -379,21 +422,19 @@ const CommunityWorkspaceSettings = memo(() => {
         );
       } catch (error) {
         console.error('[CommunityWorkspaceSettings] Avatar upload failed:', error);
-        message.error(t('user.workspaceProfile.errors.uploadFailed'));
+        setAvatarError(t('user.workspaceProfile.errors.uploadFailedRetry'));
       } finally {
         setAvatarUploading(false);
       }
     },
-    [message, t, uploadWithProgress],
+    [t, uploadWithProgress],
   );
 
-  const handleBannerUpload: UploadProps['customRequest'] = useCallback(
-    async (options: Parameters<NonNullable<UploadProps['customRequest']>>[0]) => {
-      const file = options.file as File;
-
+  const handleBannerUpload = useCallback(
+    async (file: File) => {
+      setBannerError('');
       if (file.size > MAX_FILE_SIZE) {
-        message.error(t('user.workspaceProfile.errors.fileTooLarge'));
-        options.onError?.(new Error('File too large'));
+        setBannerError(t('user.workspaceProfile.errors.fileTooLarge'));
         return;
       }
 
@@ -401,24 +442,21 @@ const CommunityWorkspaceSettings = memo(() => {
       try {
         const result = await uploadWithProgress({ file });
         if (!result?.url) {
-          message.error(t('user.workspaceProfile.errors.uploadFailed'));
-          options.onError?.(new Error('Upload failed'));
+          setBannerError(t('user.workspaceProfile.errors.uploadFailedRetry'));
           return;
         }
         const url = result.url.startsWith('/')
           ? `${window.location.origin}${result.url}`
           : result.url;
         setBannerUrl(url);
-        options.onSuccess?.(result);
       } catch (error) {
         console.error('[CommunityWorkspaceSettings] Banner upload failed:', error);
-        message.error(t('user.workspaceProfile.errors.uploadFailed'));
-        options.onError?.(error as Error);
+        setBannerError(t('user.workspaceProfile.errors.uploadFailedRetry'));
       } finally {
         setBannerUploading(false);
       }
     },
-    [message, t, uploadWithProgress],
+    [t, uploadWithProgress],
   );
 
   if (!profile) {
@@ -440,12 +478,12 @@ const CommunityWorkspaceSettings = memo(() => {
         activeKey={activeTab}
         items={[
           {
-            icon: <Icon icon={Settings} size={16} />,
+            icon: <Icon icon={Settings} />,
             key: 'profile',
             label: t('user.workspaceProfile.settings.tabs.profile'),
           },
           {
-            icon: <Icon icon={Users} size={16} />,
+            icon: <Icon icon={Users} />,
             key: 'members',
             label: t('user.workspaceProfile.settings.tabs.members'),
           },
@@ -459,19 +497,22 @@ const CommunityWorkspaceSettings = memo(() => {
         <>
           <SettingCard
             description={t('user.workspaceProfile.settings.displayName.description')}
-            hint={t('user.workspaceProfile.fields.displayName.maxLength')}
+            hint={hintFor('displayName', t('user.workspaceProfile.fields.displayName.maxLength'))}
             title={t('user.workspaceProfile.fields.displayName')}
             action={buildSaveButton('displayName', !displayNameDirty || !displayName.trim(), () =>
               updateProfile('displayName', { displayName: displayName.trim() }),
             )}
           >
             <Input
-              showCount
               disabled={!canEdit}
               maxLength={DISPLAY_NAME_MAX}
               style={{ maxWidth: 420 }}
+              suffix={`${displayName.length} / ${DISPLAY_NAME_MAX}`}
               value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
+              onChange={(e) => {
+                setDisplayName(e.target.value);
+                if (saveError?.field === 'displayName') setSaveError(null);
+              }}
             />
           </SettingCard>
 
@@ -481,31 +522,34 @@ const CommunityWorkspaceSettings = memo(() => {
             action={buildSaveButton('namespace', !namespaceDirty || !!namespaceValidation, () =>
               updateProfile('namespace', { namespace: namespace.trim() }),
             )}
-            hint={
+            hint={hintFor(
+              'namespace',
               namespaceValidation ||
-              t('user.workspaceProfile.settings.namespace.hint', {
-                max: NAMESPACE_MAX,
-              })
-            }
+                t('user.workspaceProfile.settings.namespace.hint', {
+                  max: NAMESPACE_MAX,
+                }),
+            )}
           >
-            <AntInput
-              showCount
-              addonBefore={ORGANIZATION_URL_PREFIX}
+            <Input
+              aria-invalid={!!namespaceValidation}
+              data-invalid={namespaceValidation ? '' : undefined}
               disabled={!canEdit}
               maxLength={NAMESPACE_MAX}
-              status={namespaceValidation ? 'error' : undefined}
+              prefix={ORGANIZATION_URL_PREFIX}
               style={{ maxWidth: 560 }}
+              suffix={`${namespace.length} / ${NAMESPACE_MAX}`}
               value={namespace}
               onChange={(e) => {
                 setNamespace(e.target.value);
                 setNamespaceError(undefined);
+                if (saveError?.field === 'namespace') setSaveError(null);
               }}
             />
           </SettingCard>
 
           <SettingCard
             description={t('user.workspaceProfile.settings.description.description')}
-            hint={t('user.workspaceProfile.fields.description.maxLength')}
+            hint={hintFor('description', t('user.workspaceProfile.fields.description.maxLength'))}
             title={t('user.workspaceProfile.fields.description')}
             action={buildSaveButton('description', !descriptionDirty, () =>
               updateProfile('description', { description: trimOptional(description) }),
@@ -518,21 +562,28 @@ const CommunityWorkspaceSettings = memo(() => {
               rows={3}
               style={{ maxWidth: 560 }}
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
+              onChange={(e) => {
+                setDescription(e.target.value);
+                if (saveError?.field === 'description') setSaveError(null);
+              }}
             />
           </SettingCard>
 
           <SettingCard
             description={t('user.workspaceProfile.settings.website.description')}
-            hint={websiteError || t('user.workspaceProfile.settings.website.hint')}
             title={t('user.workspaceProfile.fields.websiteUrl')}
             action={buildSaveButton('websiteUrl', !websiteDirty || !!websiteError, () =>
               updateProfile('websiteUrl', { websiteUrl: trimOptional(websiteUrl) }),
             )}
+            hint={hintFor(
+              'websiteUrl',
+              websiteError || t('user.workspaceProfile.settings.website.hint'),
+            )}
           >
             <Input
+              aria-invalid={!!websiteError}
+              data-invalid={websiteError ? '' : undefined}
               disabled={!canEdit}
-              status={websiteError ? 'error' : undefined}
               style={{ maxWidth: 560 }}
               value={websiteUrl}
               prefix={
@@ -541,6 +592,7 @@ const CommunityWorkspaceSettings = memo(() => {
               onChange={(e) => {
                 const next = e.target.value;
                 setWebsiteUrl(next);
+                if (saveError?.field === 'websiteUrl') setSaveError(null);
                 setWebsiteError(
                   isValidUrl(next) ? undefined : t('user.workspaceProfile.errors.url'),
                 );
@@ -550,34 +602,41 @@ const CommunityWorkspaceSettings = memo(() => {
 
           <SettingCard
             description={t('user.workspaceProfile.settings.avatar.description')}
-            hint={t('user.workspaceProfile.settings.avatar.hint')}
+            hint={hintFor('avatarUrl', t('user.workspaceProfile.settings.avatar.hint'))}
             title={t('user.workspaceProfile.fields.avatar')}
             action={buildSaveButton('avatarUrl', !avatarDirty || avatarUploading, () =>
               updateProfile('avatarUrl', { avatarUrl }),
             )}
           >
-            <EmojiPicker
-              allowDelete={canEdit && !!avatarUrl}
-              allowUpload={canEdit ? { enableEmoji: true } : false}
-              loading={avatarUploading}
-              shape="square"
-              size={80}
-              value={avatarUrl || undefined}
-              onDelete={canEdit ? () => setAvatarUrl(null) : undefined}
-              onUpload={canEdit ? handleAvatarUpload : undefined}
-              onChange={
-                canEdit
-                  ? (next) => {
-                      if (!next.startsWith('data:')) setAvatarUrl(next || null);
-                    }
-                  : undefined
-              }
-            />
+            <Flexbox gap={8}>
+              <EmojiPicker
+                allowDelete={canEdit && !!avatarUrl}
+                allowUpload={canEdit ? { enableEmoji: true } : false}
+                loading={avatarUploading}
+                shape="square"
+                size={80}
+                value={avatarUrl || undefined}
+                onDelete={canEdit ? () => setAvatarUrl(null) : undefined}
+                onUpload={canEdit ? handleAvatarUpload : undefined}
+                onChange={
+                  canEdit
+                    ? (next) => {
+                        if (!next.startsWith('data:')) setAvatarUrl(next || null);
+                      }
+                    : undefined
+                }
+              />
+              {avatarError && (
+                <Text fontSize={12} role="alert" type="danger">
+                  {avatarError}
+                </Text>
+              )}
+            </Flexbox>
           </SettingCard>
 
           <SettingCard
             description={t('user.workspaceProfile.settings.banner.description')}
-            hint={t('user.workspaceProfile.fields.bannerUrl.tooltip')}
+            hint={hintFor('bannerUrl', t('user.workspaceProfile.fields.bannerUrl.tooltip'))}
             action={buildSaveButton('bannerUrl', !bannerDirty || bannerUploading, () =>
               updateProfile('bannerUrl', { bannerUrl }),
             )}
@@ -585,7 +644,7 @@ const CommunityWorkspaceSettings = memo(() => {
               <Flexbox horizontal align="center" gap={4}>
                 {t('user.workspaceProfile.fields.bannerUrl')}
                 <Tooltip title={t('user.workspaceProfile.fields.bannerUrl.tooltip')}>
-                  <CircleHelp size={14} style={{ cursor: 'help', opacity: 0.5 }} />
+                  <CircleHelp size="1em" style={{ cursor: 'help', opacity: 0.5 }} />
                 </Tooltip>
               </Flexbox>
             }
@@ -593,11 +652,10 @@ const CommunityWorkspaceSettings = memo(() => {
             <Flexbox gap={8} width="100%">
               <Upload
                 accept="image/*"
-                customRequest={handleBannerUpload}
                 disabled={!canEdit}
                 maxCount={1}
-                showUploadList={false}
                 style={{ display: 'block', width: '100%' }}
+                onFiles={([file]) => handleBannerUpload(file)}
               >
                 <div
                   style={{
@@ -631,7 +689,7 @@ const CommunityWorkspaceSettings = memo(() => {
                   >
                     <Flexbox align="center" gap={8}>
                       <ImagePlus
-                        size={24}
+                        size={ICON_SIZE.xxl}
                         style={{ color: bannerUrl ? '#fff' : cssVar.colorTextSecondary }}
                       />
                       <Text
@@ -648,13 +706,18 @@ const CommunityWorkspaceSettings = memo(() => {
                   </Center>
                 </div>
               </Upload>
+              {bannerError && (
+                <Text fontSize={12} role="alert" type="danger">
+                  {bannerError}
+                </Text>
+              )}
               {canEdit && bannerUrl && (
                 <Flexbox horizontal align="center" gap={8} justify="flex-start">
                   <Button
                     danger
-                    icon={<Trash2 size={12} />}
+                    icon={<Trash2 size="1em" />}
                     size="small"
-                    type="text"
+                    variant="ghost"
                     onClick={() => setBannerUrl(null)}
                   >
                     {t('user.workspaceProfile.fields.bannerUrl.remove')}

@@ -1,17 +1,31 @@
 import type { TaskAutomationMode } from '@lobechat/types';
-import { ActionIcon, Avatar, Button, Flexbox, Icon, InputNumber, Popover, Text } from '@lobehub/ui';
-import { Select, Tabs } from '@lobehub/ui/base-ui';
-import { Switch } from 'antd';
-import { createStaticStyles, cssVar } from 'antd-style';
+import {
+  ActionIcon,
+  Avatar,
+  Button,
+  createStaticStyles,
+  cssVar,
+  Flexbox,
+  Icon,
+  InputNumber,
+  Popover,
+  Select,
+  Switch,
+  Tabs,
+  Text,
+  toast,
+} from '@lobehub/ui';
 import dayjs from 'dayjs';
 import { CalendarClockIcon, CalendarDays, Clock, RefreshCw, TimerIcon, Zap } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { ICON_SIZE } from '@/const/iconSize';
 import { usePermission } from '@/hooks/usePermission';
 import { useTaskStore } from '@/store/task';
 import { taskDetailSelectors } from '@/store/task/selectors';
+import { densityVars } from '@/styles/densityVars';
 
 import {
   formatIntervalLabel,
@@ -37,8 +51,8 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
     background: ${cssVar.colorBgContainer};
   `,
   preview: css`
-    padding-block: 12px;
-    padding-inline: 14px;
+    padding-block: ${densityVars.contentGap};
+    padding-inline: ${densityVars.cardPadding};
     border-radius: 12px;
     background: ${cssVar.colorFillQuaternary};
   `,
@@ -186,6 +200,8 @@ const TaskScheduleConfig = memo(function TaskScheduleConfig({
 }: TaskScheduleConfigProps) {
   const { t, i18n } = useTranslation('chat');
   const { allowed: canEditTask, reason } = usePermission('create_content');
+  // An archived task stays idle; scheduling needs it restored first.
+  const isArchived = !!useTaskStore(taskDetailSelectors.activeTaskArchivedAt);
   const activeTaskId = useTaskStore(taskDetailSelectors.activeTaskId);
   const activeTaskInterval = useTaskStore(taskDetailSelectors.activeTaskPeriodicInterval);
   const automationMode = useTaskStore(taskDetailSelectors.activeTaskAutomationMode);
@@ -201,11 +217,9 @@ const TaskScheduleConfig = memo(function TaskScheduleConfig({
 
   const enabled = !!automationMode;
   const [isStartingSchedule, setIsStartingSchedule] = useState(false);
-  // Heartbeat tasks are re-armed only by maybeRearmHeartbeat after a topic
-  // completes; there is no dispatcher that picks up `scheduled` heartbeat tasks,
-  // so flipping one to `scheduled` from here would leave it dormant.
   const canStartSchedule =
-    automationMode === 'schedule' &&
+    ((automationMode === 'schedule' && !!schedulePattern) ||
+      (automationMode === 'heartbeat' && finalCurrentInterval > 0)) &&
     !!finalTaskId &&
     status !== 'scheduled' &&
     status !== 'running';
@@ -229,17 +243,13 @@ const TaskScheduleConfig = memo(function TaskScheduleConfig({
     return null;
   }, [automationMode, finalCurrentInterval, schedulePattern, scheduleTimezone, t, i18n.language]);
 
-  const [nowTick, setNowTick] = useState(0);
-  useEffect(() => {
-    if (!enabled) return;
-    const id = setInterval(() => setNowTick((n) => n + 1), 60_000);
-    return () => clearInterval(id);
-  }, [enabled]);
-
   const nextRun = useMemo(() => {
     if (!enabled) return null;
     if (automationMode === 'heartbeat') {
-      return nextHeartbeatFiring(detail?.heartbeat?.lastAt, finalCurrentInterval);
+      return nextHeartbeatFiring(
+        detail?.heartbeat?.scheduledAt ?? detail?.heartbeat?.lastAt,
+        finalCurrentInterval,
+      );
     }
     if (automationMode === 'schedule' && schedulePattern) {
       return nextScheduleFiring(schedulePattern, scheduleTimezone);
@@ -248,11 +258,11 @@ const TaskScheduleConfig = memo(function TaskScheduleConfig({
   }, [
     automationMode,
     detail?.heartbeat?.lastAt,
+    detail?.heartbeat?.scheduledAt,
     enabled,
     finalCurrentInterval,
     schedulePattern,
     scheduleTimezone,
-    nowTick,
   ]);
 
   const nextRunText = useMemo(() => {
@@ -291,11 +301,19 @@ const TaskScheduleConfig = memo(function TaskScheduleConfig({
     }
   }, [canEditTask, finalTaskId, updateTaskStatus]);
 
+  const handleTriggerClick = useCallback(
+    (e: { stopPropagation: () => void }) => {
+      e.stopPropagation();
+      if (canEditTask && isArchived) toast.info(t('taskList.contextMenu.scheduleArchivedBlocked'));
+    },
+    [canEditTask, isArchived, t],
+  );
+
   const content = (
     <Flexbox gap={16} style={{ padding: 4, width: 440 }} onClick={(e) => e.stopPropagation()}>
       <Flexbox horizontal align="center" gap={12}>
         <Avatar
-          avatar={<Icon color={cssVar.colorSuccess} icon={Zap} size={20} />}
+          avatar={<Icon color={cssVar.colorSuccess} icon={Zap} size={ICON_SIZE.xl} />}
           background={cssVar.colorSuccessBg}
           shape="square"
           size={40}
@@ -316,7 +334,7 @@ const TaskScheduleConfig = memo(function TaskScheduleConfig({
 
       {enabled && nextRunText && (
         <Flexbox horizontal align="center" className={styles.preview} gap={10}>
-          <Icon color={cssVar.colorTextDescription} icon={Clock} size={16} />
+          <Icon color={cssVar.colorTextDescription} icon={Clock} />
           <Text style={{ color: cssVar.colorTextSecondary }}>{t('taskSchedule.nextRun')}</Text>
           <Text style={{ flex: 1, textAlign: 'right' }} weight={500}>
             {nextRunText}
@@ -334,7 +352,7 @@ const TaskScheduleConfig = memo(function TaskScheduleConfig({
                 key: 'schedule',
                 label: (
                   <Flexbox horizontal align="center" gap={6} justify="center">
-                    <Icon icon={CalendarDays} size={14} />
+                    <Icon icon={CalendarDays} />
                     <span>{t('taskSchedule.schedulerTab')}</span>
                   </Flexbox>
                 ),
@@ -344,7 +362,7 @@ const TaskScheduleConfig = memo(function TaskScheduleConfig({
                 key: 'heartbeat',
                 label: (
                   <Flexbox horizontal align="center" gap={6} justify="center">
-                    <Icon icon={RefreshCw} size={14} />
+                    <Icon icon={RefreshCw} />
                     <span>{t('taskSchedule.intervalTab')}</span>
                   </Flexbox>
                 ),
@@ -372,7 +390,7 @@ const TaskScheduleConfig = memo(function TaskScheduleConfig({
               disabled={!canEditTask}
               icon={CalendarClockIcon}
               loading={isStartingSchedule}
-              type="primary"
+              variant="primary"
               onClick={handleStartScheduling}
             >
               {t('taskSchedule.startScheduling')}
@@ -387,12 +405,16 @@ const TaskScheduleConfig = memo(function TaskScheduleConfig({
     <Popover
       className={styles.popover}
       content={content}
-      disabled={!canEditTask}
+      disabled={!canEditTask || isArchived}
       placement="bottomRight"
       trigger="click"
     >
       {children ? (
-        <div title={canEditTask ? undefined : reason} onClick={(e) => e.stopPropagation()}>
+        <div
+          role={'presentation'}
+          title={canEditTask ? undefined : reason}
+          onClick={handleTriggerClick}
+        >
           {children}
         </div>
       ) : (
@@ -401,7 +423,7 @@ const TaskScheduleConfig = memo(function TaskScheduleConfig({
           icon={TimerIcon}
           size="small"
           title={t('taskSchedule.title')}
-          onClick={(e) => e.stopPropagation()}
+          onClick={handleTriggerClick}
         />
       )}
     </Popover>

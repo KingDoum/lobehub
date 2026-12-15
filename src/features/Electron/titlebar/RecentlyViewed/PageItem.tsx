@@ -1,17 +1,17 @@
 'use client';
 
-import { ActionIcon, Flexbox, Icon } from '@lobehub/ui';
-import { cx } from 'antd-style';
+import { ActionIcon, cx, Flexbox } from '@lobehub/ui';
 import { Pin, PinOff } from 'lucide-react';
 import React, { memo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useLocation } from 'react-router';
 
 import { useWorkspaceAwareNavigate } from '@/features/Workspace/useWorkspaceAwareNavigate';
+import { useActiveLocation } from '@/hooks/useActiveLocation';
 import { useElectronStore } from '@/store/electron';
 
 import { type ResolvedTab } from '../TabBar/hooks/useResolvedTabs';
 import { isSameTabTarget } from '../TabBar/scope';
+import TabMetaIcon from '../TabBar/TabMetaIcon';
 import { useStyles } from './styles';
 
 interface PageItemProps {
@@ -23,7 +23,7 @@ interface PageItemProps {
 const PageItem = memo<PageItemProps>(({ item, isPinned, onClose }) => {
   const { t } = useTranslation('electron');
   const navigate = useWorkspaceAwareNavigate();
-  const location = useLocation();
+  const location = useActiveLocation();
   const styles = useStyles;
 
   const pinPage = useElectronStore((s) => s.pinPage);
@@ -55,7 +55,7 @@ const PageItem = memo<PageItemProps>(({ item, isPinned, onClose }) => {
       gap={8}
       onClick={handleClick}
     >
-      {meta.icon && <Icon className={styles.icon} icon={meta.icon} size="small" />}
+      <TabMetaIcon iconClassName={styles.icon} meta={meta} />
       <span className={styles.itemTitle}>{meta.title}</span>
       <ActionIcon
         className={cx('actionIcon', styles.actionIcon)}

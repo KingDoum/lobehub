@@ -1,37 +1,42 @@
 import { GROUP_CHAT_TOPIC_URL } from '@lobechat/const';
 import type { ChatTopicStatus } from '@lobechat/types';
-import { Flexbox, Icon, Skeleton, Tag, Text, Tooltip } from '@lobehub/ui';
-import { createStaticStyles, cssVar } from 'antd-style';
 import {
-  CheckCircle2,
-  Hand,
-  HashIcon,
-  Loader2Icon,
-  MessageSquareDashed,
-  TriangleAlert,
-} from 'lucide-react';
-import { AnimatePresence, m } from 'motion/react';
+  createStaticStyles,
+  cssVar,
+  Flexbox,
+  Icon,
+  Skeleton,
+  Tag,
+  Text,
+  Tooltip,
+  useTheme,
+} from '@lobehub/ui';
+import { HashIcon, MessageSquareDashed } from 'lucide-react';
+import { AnimatePresence } from 'motion/react';
+import * as m from 'motion/react-m';
 import { memo, Suspense, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useActiveWorkspaceSlug } from '@/business/client/hooks/useActiveWorkspaceSlug';
 import DotsLoading from '@/components/DotsLoading';
-import { isDesktop } from '@/const/version';
+import { TOPIC_STATUS_VISUALS } from '@/components/ExecutionStatus';
+import RingLoadingIcon from '@/components/RingLoading';
+import { ICON_SIZE } from '@/const/iconSize';
+import { TopicMigrationIndicator } from '@/features/AgentTransferMigration';
 import { useHasDraft } from '@/features/ChatInput/draftStorage';
 import NavItem from '@/features/NavPanel/components/NavItem';
-import { useFocusTopicPopup } from '@/features/TopicPopupGuard/useTopicPopupsRegistry';
+import TopicCreatorAvatar, { useTopicCreator } from '@/features/TopicCreatorAvatar';
 import { buildWorkspaceAwarePath } from '@/features/Workspace/workspaceAwarePath';
 import { useAgentGroupStore } from '@/store/agentGroup';
 import { useChatStore } from '@/store/chat';
 import { operationSelectors } from '@/store/chat/selectors';
 import { messageMapKey } from '@/store/chat/utils/messageMapKey';
-import { useElectronStore } from '@/store/electron';
-import { useGlobalStore } from '@/store/global';
 
 import ThreadList from '../../TopicListContent/ThreadList';
 import Actions from './Actions';
 import Editing from './Editing';
 import { useTopicItemDropdownMenu } from './useDropdownMenu';
+import { useTopicClick } from './useTopicClick';
 
 const styles = createStaticStyles(({ css }) => ({
   neonDotWrapper: css`
@@ -69,18 +74,6 @@ const styles = createStaticStyles(({ css }) => ({
   `,
 }));
 
-// Module-scoped so a click on any topic cancels a pending click on another.
-// Per-item refs can't do that, which lets rapid clicks across items all
-// fire — each racing to write activeTopicId (see ).
-let pendingSingleClickTimer: ReturnType<typeof setTimeout> | null = null;
-
-const cancelPendingSingleClick = () => {
-  if (pendingSingleClickTimer) {
-    clearTimeout(pendingSingleClickTimer);
-    pendingSingleClickTimer = null;
-  }
-};
-
 interface TopicItemProps {
   active?: boolean;
   fav?: boolean;
@@ -88,15 +81,29 @@ interface TopicItemProps {
   status?: ChatTopicStatus | null;
   threadId?: string;
   title: string;
+  /** Creator of the topic; drives the workspace creator avatar. */
+  userId?: string;
 }
 
-const TopicItem = memo<TopicItemProps>(({ id, title, fav, active, threadId, status }) => {
+const TopicItem = memo<TopicItemProps>(({ id, title, fav, active, threadId, status, userId }) => {
   const { t } = useTranslation('topic');
-  const toggleMobileTopic = useGlobalStore((s) => s.toggleMobileTopic);
-  const [activeGroupId, switchTopic] = useAgentGroupStore((s) => [s.activeGroupId, s.switchTopic]);
-  const addTab = useElectronStore((s) => s.addTab);
+  const { isDarkMode } = useTheme();
+  // Same live-running ring as the agent sidebar topic rows (see List/Item there).
+  const loadingRingColor = isDarkMode
+    ? cssVar.colorWarningBorder
+    : `color-mix(in srgb, ${cssVar.colorWarning} 45%, transparent)`;
+  const activeGroupId = useAgentGroupStore((s) => s.activeGroupId);
   const activeWorkspaceSlug = useActiveWorkspaceSlug();
-  const focusTopicPopup = useFocusTopicPopup({ groupId: activeGroupId });
+  // A workspace-private group is a purely personal conversation space even
+  // inside a workspace — its topics all belong to the viewer, so the creator
+  // avatar carries no information there. Only workspace-shared (`public`)
+  // groups get the avatar treatment.
+  const isSharedGroup = useAgentGroupStore((s) =>
+    s.activeGroupId ? s.groupMap[s.activeGroupId]?.visibility === 'public' : false,
+  );
+  // Creator of the topic — resolves only inside an active workspace; drives
+  // the identity-first icon layout below.
+  const author = useTopicCreator(isSharedGroup ? userId : undefined);
 
   // Construct href for cmd+click support
   const href = useMemo(() => {
@@ -106,7 +113,7 @@ const TopicItem = memo<TopicItemProps>(({ id, title, fav, active, threadId, stat
 
   const [editing, isLoading] = useChatStore((s) => [
     id ? s.topicRenamingId === id : false,
-    id ? s.topicLoadingIds.includes(id) : false,
+    id ? operationSelectors.isTopicVisiblyRunning(id)(s) : false,
   ]);
 
   const isUnreadCompleted = useChatStore(
@@ -120,51 +127,12 @@ const TopicItem = memo<TopicItemProps>(({ id, title, fav, active, threadId, stat
     [id],
   );
 
-  const handleClick = useCallback(() => {
-    if (editing) return;
-    if (isDesktop) {
-      cancelPendingSingleClick();
-      pendingSingleClickTimer = setTimeout(() => {
-        pendingSingleClickTimer = null;
-        void (async () => {
-          await focusTopicPopup(id);
-          switchTopic(id);
-          toggleMobileTopic(false);
-        })();
-      }, 250);
-    } else {
-      void (async () => {
-        await focusTopicPopup(id);
-        switchTopic(id);
-        toggleMobileTopic(false);
-      })();
-    }
-  }, [editing, focusTopicPopup, id, switchTopic, toggleMobileTopic]);
-
-  const handleDoubleClick = useCallback(async () => {
-    if (!id || !activeGroupId || !isDesktop) return;
-    cancelPendingSingleClick();
-    if (await focusTopicPopup(id)) {
-      switchTopic(id);
-      toggleMobileTopic(false);
-      return;
-    }
-    addTab(buildWorkspaceAwarePath(GROUP_CHAT_TOPIC_URL(activeGroupId, id), activeWorkspaceSlug));
-    switchTopic(id);
-    toggleMobileTopic(false);
-  }, [
-    id,
-    activeGroupId,
-    activeWorkspaceSlug,
-    addTab,
-    focusTopicPopup,
-    switchTopic,
-    toggleMobileTopic,
-  ]);
+  const handleClick = useTopicClick({ editing, id });
 
   const dropdownMenu = useTopicItemDropdownMenu({
     id,
     status,
+    title,
     toggleEditing,
   });
 
@@ -241,7 +209,11 @@ const TopicItem = memo<TopicItemProps>(({ id, title, fav, active, threadId, stat
         titleColor={cssVar.colorText}
         icon={
           isLoading ? (
-            <Icon spin color={cssVar.colorWarning} icon={Loader2Icon} size={'small'} />
+            <RingLoadingIcon
+              ringColor={loadingRingColor}
+              size={ICON_SIZE.sm}
+              style={{ color: cssVar.colorWarning }}
+            />
           ) : (
             <Icon color={cssVar.colorTextDescription} icon={MessageSquareDashed} size={'small'} />
           )
@@ -260,64 +232,82 @@ const TopicItem = memo<TopicItemProps>(({ id, title, fav, active, threadId, stat
             </Tag>
           </Flexbox>
         }
-        onClick={handleClick}
+        onClick={() => void handleClick()}
       />
     );
   }
 
+  // Execution / attention state. In workspace mode this moves to the row's
+  // trailing side so the leading slot can carry the creator identity.
+  const statusIconNode = (() => {
+    if (isWaitingForHuman) {
+      const visual = TOPIC_STATUS_VISUALS.waitingForHuman;
+      return <Icon icon={visual.icon} size={'small'} style={{ color: visual.color }} />;
+    }
+    if (isLoading || isRunning) {
+      return (
+        <RingLoadingIcon
+          ringColor={loadingRingColor}
+          size={ICON_SIZE.sm}
+          style={{ color: cssVar.colorWarning }}
+        />
+      );
+    }
+    if (isFailed) {
+      const visual = TOPIC_STATUS_VISUALS.failed;
+      return (
+        <Tooltip title={t('failedStatusTip')}>
+          <Icon icon={visual.icon} size={'small'} style={{ color: visual.color }} />
+        </Tooltip>
+      );
+    }
+    if (isCompleted) {
+      const visual = TOPIC_STATUS_VISUALS.completed;
+      return <Icon icon={visual.icon} size={'small'} style={{ color: visual.color }} />;
+    }
+    return null;
+  })();
+
   return (
     <Flexbox style={{ position: 'relative' }}>
       <NavItem
+        titleMarquee
         actions={<Actions dropdownMenu={dropdownMenu} />}
         active={active && !threadId}
         contextMenuItems={dropdownMenu}
         disabled={editing}
+        // A conversation whose history is still being migrated/copied stays
+        // listed (hiding it would read as data loss) and shows a spinner;
+        // opening it jumps it to the front of the backfill queue.
+        extra={<TopicMigrationIndicator groupId={activeGroupId} topicId={id} />}
         href={!editing ? href : undefined}
         title={title === '...' ? <DotsLoading gap={3} size={4} /> : title}
         titleColor={cssVar.colorText}
-        icon={(() => {
-          if (isWaitingForHuman) {
-            return <Icon icon={Hand} size={'small'} style={{ color: cssVar.colorInfo }} />;
-          }
-          if (isLoading || isRunning) {
-            return (
-              <Icon spin icon={Loader2Icon} size={'small'} style={{ color: cssVar.colorWarning }} />
-            );
-          }
-          if (isFailed) {
-            return (
-              <Tooltip title={t('failedStatusTip')}>
-                <Icon icon={TriangleAlert} size={'small'} style={{ color: cssVar.colorError }} />
-              </Tooltip>
-            );
-          }
-          if (isCompleted) {
-            return (
-              <Icon
-                icon={CheckCircle2}
-                size={'small'}
-                style={{ color: cssVar.colorTextDescription }}
-              />
-            );
-          }
-          return (
-            <Icon icon={HashIcon} size={'small'} style={{ color: cssVar.colorTextDescription }} />
-          );
-        })()}
+        icon={
+          // Workspace mode: the creator's round avatar is the primary visual;
+          // the row's own status icon shrinks into a bottom-right corner
+          // badge. Personal mode keeps the original status-first layout.
+          author ? (
+            <TopicCreatorAvatar corner={statusIconNode} userId={userId} />
+          ) : (
+            (statusIconNode ?? (
+              <Icon icon={HashIcon} size={'small'} style={{ color: cssVar.colorTextDescription }} />
+            ))
+          )
+        }
         slots={{
           iconPostfix: unreadNode,
           titlePrefix: draftPrefix,
         }}
-        onClick={handleClick}
-        onDoubleClick={() => void handleDoubleClick()}
+        onClick={() => void handleClick()}
       />
       <Editing id={id} title={title} toggleEditing={toggleEditing} />
       {active && (
         <Suspense
           fallback={
             <Flexbox gap={8} paddingBlock={8} paddingInline={24} width={'100%'}>
-              <Skeleton.Button active size={'small'} style={{ height: 18, width: '100%' }} />
-              <Skeleton.Button active size={'small'} style={{ height: 18, width: '100%' }} />
+              <Skeleton height={18} width={'100%'} />
+              <Skeleton height={18} width={'100%'} />
             </Flexbox>
           }
         >

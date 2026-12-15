@@ -1,7 +1,6 @@
 'use client';
 
-import { Button } from '@lobehub/ui';
-import { ModalFooter, useModalContext } from '@lobehub/ui/base-ui';
+import { Button, ModalFooter, useModalContext } from '@lobehub/ui';
 import { type FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -18,7 +17,7 @@ const DatasetCreateFooter: FC<FooterProps> = ({ formId, loading }) => {
       <Button disabled={loading} onClick={close}>
         {t('common.cancel')}
       </Button>
-      <Button form={formId} htmlType="submit" loading={loading} type="primary">
+      <Button form={formId} htmlType="submit" loading={loading} variant="primary">
         {t('common.create')}
       </Button>
     </ModalFooter>

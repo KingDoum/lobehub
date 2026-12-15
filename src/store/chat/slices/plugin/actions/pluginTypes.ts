@@ -3,13 +3,17 @@ import {
   type RuntimeStepContext,
   type SubAgentCallbacks,
 } from '@lobechat/types';
+import { toRecord } from '@lobechat/utils/object';
 import debug from 'debug';
 
+import { getActiveWorkspaceId } from '@/business/client/hooks/useActiveWorkspaceId';
+import { resolveEffectiveWorkingDirectory } from '@/helpers/effectiveWorkingDirectory';
+import { resolveClientLocalSandbox } from '@/helpers/localSandbox';
 import { type MCPToolCallResult } from '@/libs/mcp';
 import { mcpService } from '@/services/mcp';
 import { messageService } from '@/services/message';
 import { archiveToolResultViaServer } from '@/services/toolResultArchive';
-import { AI_RUNTIME_OPERATION_TYPES } from '@/store/chat/slices/operation';
+import { operationSelectors } from '@/store/chat/slices/operation';
 import { type ChatStore } from '@/store/chat/store';
 import { useToolStore } from '@/store/tool';
 import { composioStoreSelectors, lobehubSkillStoreSelectors } from '@/store/tool/selectors';
@@ -65,7 +69,10 @@ export class PluginTypesActionImpl {
     }
 
     if (effectiveSource === 'composio') {
-      return await this.#get().invokeComposioTypePlugin(id, { ...payload, source: effectiveSource });
+      return await this.#get().invokeComposioTypePlugin(id, {
+        ...payload,
+        source: effectiveSource,
+      });
     }
 
     if (effectiveSource === 'lobehubSkill') {
@@ -79,7 +86,7 @@ export class PluginTypesActionImpl {
     if (!params) return { error: 'Invalid arguments', success: false };
 
     // Check if there's a registered executor in Tool Store (new architecture)
-    if (hasExecutor(payload.identifier, payload.apiName)) {
+    if (await hasExecutor(payload.identifier, payload.apiName)) {
       const { optimisticUpdateToolMessage, registerAfterCompletionCallback } = this.#get();
 
       // Get operation context
@@ -87,21 +94,11 @@ export class PluginTypesActionImpl {
       const operation = operationId ? this.#get().operations[operationId] : undefined;
       const context = operationId ? { operationId } : undefined;
 
-      let rootRuntimeOperationId: string | undefined;
-      let rootRuntimeOperationContext = operation?.context;
-      if (operationId) {
-        let currentOp = operation;
-        while (currentOp) {
-          if (AI_RUNTIME_OPERATION_TYPES.includes(currentOp.type)) {
-            rootRuntimeOperationId = currentOp.id;
-            rootRuntimeOperationContext = currentOp.context;
-            break;
-          }
-          // Move up to parent operation
-          const parentId = currentOp.parentOperationId;
-          currentOp = parentId ? this.#get().operations[parentId] : undefined;
-        }
-      }
+      const rootRuntimeOperation = operationId
+        ? operationSelectors.findRootRuntimeOperation(operationId)(this.#get())
+        : undefined;
+      const rootRuntimeOperationId = rootRuntimeOperation?.id;
+      const rootRuntimeOperationContext = rootRuntimeOperation?.context ?? operation?.context;
 
       // Get agent ID, group ID, topic ID, and page scope from operation context.
       // Prefer the concrete tool operation; fall back to the runtime root for
@@ -113,6 +110,9 @@ export class PluginTypesActionImpl {
       const viewedTask = operation?.context?.viewedTask ?? rootRuntimeOperationContext?.viewedTask;
       const taskId = viewedTask?.type === 'detail' ? viewedTask.taskId : undefined;
       const topicId = operation?.context?.topicId ?? rootRuntimeOperationContext?.topicId;
+      const threadId = operation?.context?.threadId ?? rootRuntimeOperationContext?.threadId;
+      const toolMessage = dbMessageSelectors.getDbMessageById(id)(this.#get());
+      const anchorMessageId = toolMessage?.parentId ?? rootRuntimeOperationContext?.messageId;
       const isSubAgent =
         operation?.context?.isSubAgent ?? rootRuntimeOperationContext?.isSubAgent ?? false;
 
@@ -191,6 +191,7 @@ export class PluginTypesActionImpl {
         isSubAgent,
         scope,
         taskId,
+        threadId,
         topicId,
       });
 
@@ -198,13 +199,19 @@ export class PluginTypesActionImpl {
         .getState()
         .invokeBuiltinTool(payload.identifier, payload.apiName, params, {
           agentId,
+          anchorMessageId,
           documentId,
           groupId,
           groupOrchestration,
           isSubAgent,
+          // Only the in-process desktop path reaches here; gateway-routed runs
+          // get the same decision from the server device-proxy. Both funnel
+          // through `isLocalSandboxEnabled`, so they cannot disagree.
+          ...resolveClientLocalSandbox(agentId),
           messageId: id,
           operationId,
           registerAfterCompletion,
+          rootOperationId: rootRuntimeOperationId ?? operationId,
           scope,
           signal: operation?.abortController?.signal,
           sourceMessageId:
@@ -213,9 +220,17 @@ export class PluginTypesActionImpl {
             rootRuntimeOperationContext?.messageId,
           stepContext,
           subAgent,
+          subAgentId: operation?.context?.subAgentId ?? rootRuntimeOperationContext?.subAgentId,
           taskId,
+          threadId,
           toolCallId: payload.id,
+          toolMessageId: id,
           topicId,
+          workingDirectory: resolveEffectiveWorkingDirectory(
+            this.#get(),
+            topicId ?? rootRuntimeOperationContext?.topicId,
+            agentId ?? rootRuntimeOperationContext?.agentId,
+          ),
         });
 
       log('[BuiltinToolCall] invoke:end', {
@@ -304,7 +319,7 @@ export class PluginTypesActionImpl {
   invokeMCPTypePlugin = async (
     id: string,
     payload: ChatToolPayload,
-  ): Promise<string | undefined> => {
+  ): Promise<MCPToolCallResult | undefined> => {
     let data: MCPToolCallResult | undefined;
 
     // Get message to extract agentId/topicId
@@ -314,6 +329,18 @@ export class PluginTypesActionImpl {
     const operationId = this.#get().messageOperationMap[id];
     const operation = operationId ? this.#get().operations[operationId] : undefined;
     const abortController = operation?.abortController;
+    let root = operation;
+    while (root && !root.metadata.mcpClientStep && root.parentOperationId)
+      root = this.#get().operations[root.parentOperationId];
+    const stepBindings = toRecord(root?.metadata.mcpClientSteps);
+    const clientStep = (stepBindings ? stepBindings[id] : root?.metadata.mcpClientStep) as
+      | {
+          operationId: string;
+          deadline: number;
+          deadlines?: Record<string, number>;
+          workspaceId?: string;
+        }
+      | undefined;
 
     log(
       '[invokeMCPTypePlugin] messageId=%s, tool=%s, operationId=%s, aborted=%s',
@@ -325,6 +352,27 @@ export class PluginTypesActionImpl {
 
     try {
       const result = await mcpService.invokeMcpToolCall(payload, {
+        clientRuntime: !!clientStep,
+        // Resolve connectors as this agent's runs do: a linked one serves only its agent
+        agentId: message?.agentId ?? operation?.context?.agentId ?? undefined,
+        elicitation:
+          operationId && message?.parentId
+            ? {
+                identity: {
+                  apiName: payload.apiName,
+                  assistantMessageId: message.parentId,
+                  identifier: payload.identifier,
+                  operationId: clientStep?.operationId ?? operationId,
+                  toolCallId: payload.id,
+                  toolMessageId: id,
+                },
+                deadline:
+                  clientStep?.deadlines?.[id] ?? clientStep?.deadline ?? Date.now() + 60_000,
+                workspaceId: clientStep
+                  ? clientStep.workspaceId
+                  : (getActiveWorkspaceId() ?? undefined),
+              }
+            : undefined,
         signal: abortController?.signal,
         topicId: message?.topicId,
       });
@@ -356,13 +404,15 @@ export class PluginTypesActionImpl {
 
     // Archive oversized content (or truncate if archive context unavailable)
     const rawContent = data.content || (data.error as any)?.message || '';
-    const truncatedContent = await archiveToolResultViaServer({
-      agentId: message?.agentId,
-      content: rawContent,
-      identifier: payload.identifier,
-      toolCallId: payload.id,
-      topicId: message?.topicId,
-    });
+    const truncatedContent = data.contentFinalized
+      ? rawContent
+      : await archiveToolResultViaServer({
+          agentId: message?.agentId,
+          content: rawContent,
+          identifier: payload.identifier,
+          toolCallId: payload.id,
+          topicId: message?.topicId,
+        });
 
     // operationId already declared above, reuse it
     const context = operationId ? { operationId } : undefined;
@@ -378,7 +428,7 @@ export class PluginTypesActionImpl {
       context,
     );
 
-    return truncatedContent;
+    return { ...data, content: truncatedContent };
   };
 
   internal_invokeRemoteToolPlugin = async (
@@ -407,9 +457,13 @@ export class PluginTypesActionImpl {
     );
 
     try {
-      // Pass topicId from message context, not global active state
+      // Pass agentId/topicId from message context, not global active state
       // This ensures tool calls use the correct topic even if user switches topics
-      data = await executor(payload, { topicId: message?.topicId });
+      data = await executor(payload, {
+        agentId: message?.agentId ?? undefined,
+        sourceToolCallId: payload.id,
+        topicId: message?.topicId ?? undefined,
+      });
     } catch (error) {
       console.error(`[${logPrefix}] Error:`, error);
 

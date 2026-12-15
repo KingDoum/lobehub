@@ -18,18 +18,24 @@ import { TopicModel } from '@/database/models/topic';
 import {
   UserMemoryActivityModel,
   UserMemoryContextModel,
+  UserMemoryContextStoryModel,
   UserMemoryExperienceModel,
   UserMemoryIdentityModel,
   UserMemoryModel,
   UserMemoryPreferenceModel,
 } from '@/database/models/userMemory';
-import { UserPersonaModel } from '@/database/models/userMemory/persona';
+import {
+  UserPersonaModel,
+  UserPersonaVersionNotFoundError,
+  UserPersonaVersionSnapshotMissingError,
+} from '@/database/models/userMemory/persona';
 import { appEnv } from '@/envs/app';
 import { router } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { parseMemoryExtractionConfig } from '@/server/globalConfig/parseMemoryExtractionConfig';
 import {
   buildWorkflowPayloadInput,
+  MemoryExtractionExecutor,
   MemoryExtractionWorkflowService,
   normalizeMemoryExtractionPayload,
 } from '@/server/services/memory/userMemory/extract';
@@ -43,6 +49,7 @@ const userMemoryProcedure = wsCompatProcedure.use(serverDatabase).use(async (opt
       activityModel: new UserMemoryActivityModel(ctx.serverDB, ctx.userId),
       asyncTaskModel: new AsyncTaskModel(ctx.serverDB, ctx.userId, wsId),
       contextModel: new UserMemoryContextModel(ctx.serverDB, ctx.userId),
+      contextStoryModel: new UserMemoryContextStoryModel(ctx.serverDB, ctx.userId),
       experienceModel: new UserMemoryExperienceModel(ctx.serverDB, ctx.userId),
       identityModel: new UserMemoryIdentityModel(ctx.serverDB, ctx.userId),
       personaModel: new UserPersonaModel(ctx.serverDB, ctx.userId),
@@ -53,6 +60,18 @@ const userMemoryProcedure = wsCompatProcedure.use(serverDatabase).use(async (opt
   });
 });
 const userMemoryWriteProcedure = userMemoryProcedure.use(withScopedPermission('message:create'));
+const personalUserMemoryProcedure = userMemoryProcedure.use(async ({ ctx, next }) => {
+  if (ctx.workspaceId) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Persona is available only in personal scope',
+    });
+  }
+  return next();
+});
+const personalUserMemoryWriteProcedure = personalUserMemoryProcedure.use(
+  withScopedPermission('message:create'),
+);
 
 const userMemoryExtractionInputSchema = z.object({
   fromDate: z.coerce.date().optional(),
@@ -102,9 +121,25 @@ export const userMemoryRouter = router({
       return ctx.activityModel.delete(input.id);
     }),
 
+  /**
+   * Delete the caller's persona without changing their memory entries.
+   * Triggering workflow: PersonaHeader confirmation -> memoryCRUDService.deletePersona
+   * -> userMemory.deletePersona -> UserPersonaModel.deletePersona.
+   */
+  deletePersona: personalUserMemoryWriteProcedure.mutation(async ({ ctx }) => {
+    await ctx.personaModel.deletePersona();
+    return { success: true };
+  }),
+
   deleteAll: userMemoryWriteProcedure.mutation(async ({ ctx }) => {
     await ctx.userMemoryModel.deleteAll();
     await ctx.personaModel.deletePersona();
+
+    // Reset all topics' userMemoryExtractStatus so they can be re-extracted
+    // after memories are purged. Without this, isTopicExtracted() skips them
+    // forever because the status remains 'completed' even though the memories
+    // no longer exist. Fixes #18498
+    await ctx.topicModel.resetMemoryExtractStatus();
 
     return { success: true };
   }),
@@ -143,6 +178,18 @@ export const userMemoryRouter = router({
   getContexts: userMemoryProcedure.query(async ({ ctx }) => {
     return ctx.userMemoryModel.searchContexts({});
   }),
+
+  /** Consolidated contexts as story cards, plus how many legacy contexts are left over. */
+  getContextStories: userMemoryProcedure.query(async ({ ctx }) => {
+    return ctx.contextStoryModel.listStories();
+  }),
+
+  /** One consolidated context with its dossiers and evidence; null when it is not a story. */
+  getContextStory: userMemoryProcedure
+    .input(z.object({ id: z.string() }))
+    .query(async ({ ctx, input }) => {
+      return ctx.contextStoryModel.getStory(input.id);
+    }),
 
   getExperiences: userMemoryProcedure.query(async ({ ctx }) => {
     return ctx.userMemoryModel.searchExperiences({});
@@ -217,6 +264,10 @@ export const userMemoryRouter = router({
     };
   }),
 
+  listPersonaVersions: personalUserMemoryProcedure.query(async ({ ctx }) => {
+    return ctx.personaModel.listVersions();
+  }),
+
   getPreferences: userMemoryProcedure.query(async ({ ctx }) => {
     return ctx.userMemoryModel.searchPreferences({});
   }),
@@ -280,39 +331,122 @@ export const userMemoryRouter = router({
       const baseUrl = webhook.baseUrl || appEnv.INTERNAL_APP_URL || appEnv.APP_URL;
 
       try {
-        const { workflowRunId } = await MemoryExtractionWorkflowService.triggerProcessUsers(
-          buildWorkflowPayloadInput(
-            normalizeMemoryExtractionPayload({
-              asyncTaskId: taskId,
-              baseUrl,
-              forceAll: false,
-              forceTopics: false,
-              fromDate: input.fromDate,
-              mode: 'workflow',
-              sources: [MemorySourceType.ChatTopic],
-              toDate: input.toDate,
-              userIds: [ctx.userId],
-              userInitiated: true,
-            }),
-          ),
-          { extraHeaders: upstashWorkflowExtraHeaders },
+        const MAX_TOPICS = 10;
+        console.log(
+          '[memory-extraction] starting direct extraction for user',
+          ctx.userId,
+          'range:',
+          input.fromDate,
+          '~',
+          input.toDate,
         );
 
-        await ctx.asyncTaskModel.update(taskId, {
-          metadata: {
+        // 1. 创建 executor
+        const executor = await MemoryExtractionExecutor.create();
+
+        // 2. 获取用户的话题列表（按日期范围）
+        const topicBatch = await executor.getTopicsForUser(
+          {
+            userId: ctx.userId,
+            workspaceId: ctx.workspaceId ?? undefined,
+            from: input.fromDate,
+            to: input.toDate,
+            forceAll: false,
+            forceTopics: false,
+          },
+          MAX_TOPICS,
+        );
+
+        // 3. 没有话题可处理
+        if (topicBatch.ids.length === 0) {
+          console.log('[memory-extraction] no topics to process for user', ctx.userId);
+          await ctx.asyncTaskModel.update(taskId, { metadata: {
+              ...metadata,
+              progress: { completedTopics: 0, totalTopics },
+            } as UserMemoryExtractionMetadata,
+            status: AsyncTaskStatus.Success,
+          });
+          return {
+            deduped: false,
+            id: taskId,
+            metadata: metadata as UserMemoryExtractionMetadata,
+            status: AsyncTaskStatus.Success as AsyncTaskStatus,
+          };
+        }
+
+        // 4. 逐个处理话题（带错误隔离）
+        const processedTopics: string[] = [];
+        const failedTopics: { topicId: string; error: string }[] = [];
+
+        for (const topicId of topicBatch.ids) {
+          try {
+            console.log('[memory-extraction] processing topic', topicId, '...');
+            const extracted = await executor.extractTopic({
+              topicId,
+              userId: ctx.userId,
+              workspaceId: ctx.workspaceId ?? undefined,
+              source: MemorySourceType.ChatTopic,
+              layers: [],
+              forceAll: false,
+              forceTopics: false,
+              from: input.fromDate,
+              to: input.toDate,
+              asyncTaskId: taskId,
+              userInitiated: true,
+              reportProgress: true,
+            });
+            processedTopics.push(topicId);
+            console.log(
+              '[memory-extraction] topic',
+              topicId,
+              'done: extracted=',
+              extracted.extracted,
+              'memoryIds=',
+              extracted.memoryIds.length,
+            );
+          } catch (error) {
+            console.error('[memory-extraction] topic', topicId, 'FAILED:', error);
+            failedTopics.push({ topicId, error: String(error) });
+          }
+        }
+
+        // 5. 更新 async_task 状态
+        const finalStatus =
+          failedTopics.length > processedTopics.length
+            ? AsyncTaskStatus.Error
+            : AsyncTaskStatus.Success;
+
+        await ctx.asyncTaskModel.update(taskId, { metadata: {
             ...metadata,
-            control: {
-              upstash: {
-                workflowRunIds: workflowRunId ? [workflowRunId] : [],
-              },
-            },
+            progress: { completedTopics: processedTopics.length, totalTopics },
           } as UserMemoryExtractionMetadata,
+          status: finalStatus,
         });
+
+        console.log(
+          '[memory-extraction] extraction complete:',
+          processedTopics.length,
+          'ok,',
+          failedTopics.length,
+          'failed',
+        );
+        if (failedTopics.length > 0) {
+          console.error('[memory-extraction] failed details:', JSON.stringify(failedTopics));
+        }
+
+        return {
+          deduped: false,
+          id: taskId,
+          metadata: metadata as UserMemoryExtractionMetadata,
+          status: finalStatus as AsyncTaskStatus,
+        };
       } catch (error) {
+        console.error('[memory-extraction] FATAL error in requestMemoryFromChatTopic:', error);
         await ctx.asyncTaskModel.update(taskId, {
           error: new AsyncTaskError(
             AsyncTaskErrorType.TaskTriggerError,
-            'Failed to schedule memory extraction workflow',
+            'Failed to execute memory extraction: ' +
+              (error instanceof Error ? error.message : String(error)),
           ),
           status: AsyncTaskStatus.Error,
         });
@@ -322,13 +456,26 @@ export const userMemoryRouter = router({
           message: 'Failed to trigger user memory extraction',
         });
       }
+    }),
 
-      return {
-        deduped: false,
-        id: taskId,
-        metadata: metadata as UserMemoryExtractionMetadata,
-        status: AsyncTaskStatus.Pending,
-      };
+  restorePersonaVersion: personalUserMemoryWriteProcedure
+    .input(z.object({ historyId: z.string().trim().min(1).max(255) }).strict())
+    .mutation(async ({ ctx, input }) => {
+      try {
+        const { document } = await ctx.personaModel.restoreVersion(input.historyId);
+        return { historyId: input.historyId, personaVersion: document.version };
+      } catch (error) {
+        if (error instanceof UserPersonaVersionNotFoundError) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Persona version was not found' });
+        }
+        if (error instanceof UserPersonaVersionSnapshotMissingError) {
+          throw new TRPCError({
+            code: 'PRECONDITION_FAILED',
+            message: 'Persona version snapshot is unavailable',
+          });
+        }
+        throw error;
+      }
     }),
 
   updateActivity: userMemoryWriteProcedure

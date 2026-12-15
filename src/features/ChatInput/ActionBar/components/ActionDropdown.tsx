@@ -6,10 +6,13 @@ import {
   type DropdownMenuProps,
   type MenuInfo,
   type MenuItemType,
-  type MenuProps,
   type PopoverTrigger,
 } from '@lobehub/ui';
 import {
+  // oxlint-disable-next-line stylex-migration/no-emotion-styles -- global rules for every open menu's submenu parts, which have no slot
+  createGlobalStyle,
+  cssVar as cssVarValue,
+  cx,
   DropdownMenuPopup,
   DropdownMenuPortal,
   DropdownMenuPositioner,
@@ -17,7 +20,8 @@ import {
   DropdownMenuTrigger,
   renderDropdownMenuItems,
 } from '@lobehub/ui';
-import { createGlobalStyle, createStaticStyles, cssVar, cx } from 'antd-style';
+import { cssVar } from '@lobehub/ui/stylex/cssVar.stylex';
+import * as stylex from '@stylexjs/stylex';
 import { type CSSProperties, type ReactNode } from 'react';
 import {
   isValidElement,
@@ -33,16 +37,18 @@ import {
 import DebugNode from '@/components/DebugNode';
 import { useIsMobile } from '@/hooks/useIsMobile';
 
-const styles = createStaticStyles(({ css }) => ({
-  dropdownMenu: css`
-    .ant-avatar {
-      margin-inline-end: var(--ant-margin-xs);
-    }
-  `,
-  trigger: css`
-    outline: none;
-  `,
-}));
+import { type MenuOpenChangeDetails, shouldVetoMenuClose } from './menuCloseVeto';
+
+const styles = stylex.create({
+  trigger: {
+    // Keyboard users still need a landmark for where Enter will land.
+    outlineStyle: { 'default': 'none', ':focus-visible': 'solid' },
+    borderRadius: { 'default': null, ':focus-visible': cssVar.borderRadius },
+    outlineWidth: { 'default': null, ':focus-visible': '2px' },
+    outlineColor: { 'default': null, ':focus-visible': cssVar.colorPrimary },
+    outlineOffset: { 'default': null, ':focus-visible': '2px' },
+  },
+});
 
 const SubmenuScrollStyle = createGlobalStyle`
   /* base-ui DropdownMenu.Item reserves an indicator slot (empty aria-hidden
@@ -67,8 +73,17 @@ const SubmenuScrollStyle = createGlobalStyle`
     overflow: hidden auto;
     overscroll-behavior: contain;
 
+    /* The popup is shrink-to-fit, so one long item title would otherwise widen
+       the whole submenu. Bound the container and let rows fill it — the
+       min-width:0 chain below turns the overflow into an ellipsis. */
+    max-width: min(90vw, 400px);
     max-height: min(50vh, 640px);
     padding-block-end: 4px;
+  }
+
+  /* A stable width keeps switching filters and searching from moving the menu. */
+  [data-submenu] > [role='menu']:has(.lobe-tool-picker-header) {
+    width: min(90vw, 320px);
   }
 
   /* base-ui menu-item internal containers are flex by default but don't set
@@ -82,34 +97,22 @@ const SubmenuScrollStyle = createGlobalStyle`
   /* Align base-ui separator color with the stats-footer's border-block-start
      (colorBorderSecondary) so all dividers in the menu look consistent. */
   [data-submenu] > [role='menu'] [role='separator'] {
-    background: ${cssVar.colorBorderSecondary};
+    background: ${cssVarValue.colorBorderSecondary};
   }
 
-  /* base-ui group label is rendered inside a [role='presentation'] with its
-     own default vertical padding, which stacks with our activationGroupHeader
-     padding and inflates the gap above/below group headers. Reset only the
-     vertical padding for skill activation groups; other groups (e.g. the
-     Knowledge submenu's Libraries/Files headers) keep their default padding. */
-  [data-submenu] > [role='menu'] [role='group']:has([data-skill-activation-group]) > [role='presentation'] {
-    padding-block: 0;
-  }
-
-  /* The skill submenu is the only submenu that uses a header slot (the search
-     bar). renderDropdownMenuItems wraps it in DropdownMenuHeader's default
-     8px/12px padding — which can't be reached via props — leaving the borderless
-     search floating in a tall gap and indented past the rows below. Trim the
-     padding so the search sits snug against the divider and its icon lines up
-     with the 16px icon column shared by the menu rows. */
-  [data-submenu] > [role='menu'] > *:has(.lobe-skill-submenu-search) {
-    padding-block: 4px;
-    padding-inline: 4px;
+  [data-submenu] > [role='menu'] > *:has(> .lobe-tool-picker-header) {
+    padding: 8px;
   }
 
   /* Submenu triggers that opt into a custom trailing chevron (the Plus menu's
-     Skills / Attachments rows mark their extra icon with .lobe-submenu-chevron)
+     Skills / Web Search / Attachments rows mark their extra icon with .lobe-submenu-chevron)
      render that chevron themselves; hide base-ui's default triangle submenu arrow
-     — always the last child of the trigger's content — so the two don't stack. */
-  [role='menuitem']:has(.lobe-submenu-chevron) > * > *:last-child {
+     so the two don't stack.
+     Target the arrow by its stable class, never with a universal part after
+     :has() (such as \`> * > *:last-child\`): Chrome shares one invalidation set
+     across every :has() rule, and a universal right-hand side turns each row the
+     message list mounts into a whole-page style recalc (T-14366). */
+  [role='menuitem']:has(.lobe-submenu-chevron) .lobe-dropdown-menu__submenu-arrow {
     display: none;
   }
 `;
@@ -123,11 +126,35 @@ export type ActionDropdownMenuItem = MenuItemType;
  */
 export type ActionDropdownMenuItems = BaseMenuItemType[];
 
-type ActionDropdownMenu = Omit<
-  Pick<MenuProps<ActionDropdownMenuItem>, 'className' | 'onClick' | 'style'>,
-  'items'
-> & {
-  items: ActionDropdownMenuItems | (() => ActionDropdownMenuItems);
+interface MenuItemsHostProps {
+  close: () => void;
+  decorate: (items: ActionDropdownMenuItems) => ActionDropdownMenuItems;
+  useItems: (ctx: { close: () => void }) => ActionDropdownMenuItems;
+}
+
+/**
+ * Rendered inside the popup, which Base UI only mounts while the menu is open —
+ * so `useItems` and everything it subscribes to stays off the trigger's mount path.
+ */
+const MenuItemsHost = memo<MenuItemsHostProps>(({ close, decorate, useItems }) => {
+  const items = useItems({ close });
+
+  return <>{renderDropdownMenuItems(decorate(items ?? []))}</>;
+});
+
+MenuItemsHost.displayName = 'ActionDropdownMenuItemsHost';
+
+type ActionDropdownMenu = {
+  className?: string;
+  onClick?: (info: MenuInfo) => void;
+  style?: CSSProperties;
+  items?: ActionDropdownMenuItems | (() => ActionDropdownMenuItems);
+  /**
+   * Hook form of `items`, invoked from inside the popup so it only runs while the
+   * menu is open. Use this when building the items needs hooks (store subscriptions,
+   * SWR, local state) that would otherwise run on every mount of the trigger.
+   */
+  useItems?: (ctx: { close: () => void }) => ActionDropdownMenuItems;
 };
 
 export interface ActionDropdownProps extends Omit<DropdownMenuProps, 'items'> {
@@ -178,8 +205,12 @@ const ActionDropdown = memo<ActionDropdownProps>(
 
     const handleOpenChange = useCallback(
       (nextOpen: boolean, details: Parameters<NonNullable<typeof onOpenChange>>[1]) => {
-        if (!nextOpen && (details as { reason?: string })?.reason === 'sibling-open') {
-          (details as { cancel?: () => void })?.cancel?.();
+        if (
+          !nextOpen &&
+          ((details as MenuOpenChangeDetails)?.reason === 'sibling-open' ||
+            shouldVetoMenuClose(details as MenuOpenChangeDetails))
+        ) {
+          (details as MenuOpenChangeDetails)?.cancel?.();
           return;
         }
         onOpenChange?.(nextOpen, details);
@@ -204,9 +235,8 @@ const ActionDropdown = memo<ActionDropdownProps>(
       return trigger === 'hover';
     }, [trigger]);
     const resolvedTriggerProps = useMemo(() => {
-      if (openOnHover === undefined) return { nativeButton: false, ...triggerProps };
+      if (openOnHover === undefined) return { ...triggerProps };
       return {
-        nativeButton: false,
         ...triggerProps,
         openOnHover,
       };
@@ -235,9 +265,19 @@ const ActionDropdown = memo<ActionDropdownProps>(
           // Any item carrying a `children` key is a submenu (children may be optional);
           // route them all here so plain items never inherit a submenu's click signature.
           if ('children' in item) {
+            const itemOnOpenChange = (
+              item as { onOpenChange?: (open: boolean, details?: MenuOpenChangeDetails) => void }
+            ).onOpenChange;
             return {
               ...item,
               children: item.children ? decorateMenuItems(item.children) : item.children,
+              onOpenChange: (open: boolean, details?: MenuOpenChangeDetails) => {
+                if (!open && shouldVetoMenuClose(details)) {
+                  details?.cancel?.();
+                  return;
+                }
+                itemOnOpenChange?.(open, details);
+              },
               type: 'submenu',
               // `children` is re-widened to the full item union; cast back to satisfy
               // the mixed rc-menu / Base UI submenu types in `BaseMenuItemType`.
@@ -276,7 +316,13 @@ const ActionDropdown = memo<ActionDropdownProps>(
       [menu],
     );
 
+    const closePopup = useCallback(() => {
+      onOpenChange?.(false, { reason: 'item-press' } as never);
+      if (open === undefined) setUncontrolledOpen(false);
+    }, [onOpenChange, open]);
+
     const renderedItems = useMemo(() => {
+      if (menu.useItems) return null;
       if (!prefetch && !isOpen) return menuItemsRef.current;
       const sourceItems = typeof menu.items === 'function' ? menu.items() : menu.items;
       const nextItems = renderDropdownMenuItems(decorateMenuItems(sourceItems ?? []));
@@ -287,17 +333,23 @@ const ActionDropdown = memo<ActionDropdownProps>(
     }, [decorateMenuItems, isOpen, menu, prefetch]);
 
     const menuContent = useMemo(() => {
-      if (!popupRender) return renderedItems;
+      const body = menu.useItems ? (
+        <MenuItemsHost close={closePopup} decorate={decorateMenuItems} useItems={menu.useItems} />
+      ) : (
+        renderedItems
+      );
 
-      return popupRender(renderedItems ?? null);
-    }, [popupRender, renderedItems]);
+      if (!popupRender) return body;
+
+      return popupRender(body ?? null);
+    }, [closePopup, decorateMenuItems, menu.useItems, popupRender, renderedItems]);
 
     const resolvedPopupClassName = useMemo<DropdownMenuPopupProps['className']>(() => {
       const popupClassName = popupProps?.className;
       if (typeof popupClassName === 'function') {
-        return (state) => cx(styles.dropdownMenu, menu.className, popupClassName(state));
+        return (state) => cx(menu.className, popupClassName(state));
       }
-      return cx(styles.dropdownMenu, menu.className, popupClassName);
+      return cx(menu.className, popupClassName);
     }, [menu.className, popupProps?.className]);
 
     const resolvedPopupStyle = useMemo<DropdownMenuPopupProps['style']>(() => {
@@ -307,7 +359,7 @@ const ActionDropdown = memo<ActionDropdownProps>(
         minHeight,
         minWidth: isMobile ? undefined : minWidth,
         overflowX: 'hidden',
-        overflowY: 'scroll',
+        overflowY: 'auto',
         width: isMobile ? '100vw' : undefined,
       };
       const popupStyle = popupProps?.style;
@@ -369,7 +421,10 @@ const ActionDropdown = memo<ActionDropdownProps>(
           onOpenChange={handleOpenChange}
           onOpenChangeComplete={handleOpenChangeComplete}
         >
-          <DropdownMenuTrigger className={styles.trigger} {...resolvedTriggerProps}>
+          <DropdownMenuTrigger
+            className={stylex.props(styles.trigger).className}
+            {...resolvedTriggerProps}
+          >
             {children}
           </DropdownMenuTrigger>
           <DropdownMenuPortal container={resolvedPortalContainer} {...restPortalProps}>

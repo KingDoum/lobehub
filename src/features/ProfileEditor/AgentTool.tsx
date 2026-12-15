@@ -1,15 +1,35 @@
 'use client';
 
-import { COMPOSIO_APP_TYPES, LOBEHUB_SKILL_PROVIDERS } from '@lobechat/const';
-import { type ItemType } from '@lobehub/ui';
-import { Avatar, Button, Flexbox, Icon } from '@lobehub/ui';
+import {
+  getLegacyDisabledBuiltinToolIds,
+  isOnDemandBuiltinTool,
+  onDemandBuiltinToolIds,
+} from '@lobechat/builtin-tools';
+import { CLI_CONNECTORS, getConnectorCatalog } from '@lobechat/const';
+import {
+  getImplicitBuiltinSkillIds,
+  legacyBuiltinSkillIds,
+} from '@lobechat/mecha/builtinSkillGate';
+import {
+  getBuiltinOverrides,
+  getDisabledPluginIds,
+  getOptedInPluginIds,
+  parsePluginEntry,
+  resolveToolMode,
+  setBuiltinPluginMode,
+  upsertConnectorEnabled,
+  upsertPluginMode,
+} from '@lobechat/types';
+import type { ItemType } from '@lobehub/ui';
+import { Avatar, Button, cssVar, Flexbox, Icon } from '@lobehub/ui';
 import { McpIcon, SkillsIcon } from '@lobehub/ui/icons';
-import { cssVar } from 'antd-style';
 import isEqual from 'fast-deep-equal';
 import { PlusIcon } from 'lucide-react';
-import React, { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import MarketSkillIcon from '@/components/MarketSkillIcon';
+import { ICON_DISPLAY_SIZE } from '@/const/iconSize';
 import ActionDropdown from '@/features/ChatInput/ActionBar/components/ActionDropdown';
 import ComposioServerItem from '@/features/ChatInput/ActionBar/Tools/ComposioServerItem';
 import ComposioSkillIcon, {
@@ -18,32 +38,41 @@ import ComposioSkillIcon, {
 import LobehubSkillIcon from '@/features/ChatInput/ActionBar/Tools/LobehubSkillIcon';
 import LobehubSkillServerItem from '@/features/ChatInput/ActionBar/Tools/LobehubSkillServerItem';
 import MarketAgentSkillPopoverContent from '@/features/ChatInput/ActionBar/Tools/MarketAgentSkillPopoverContent';
-import MarketSkillIcon from '@/features/ChatInput/ActionBar/Tools/MarketSkillIcon';
 import ToolItem from '@/features/ChatInput/ActionBar/Tools/ToolItem';
 import ToolItemDetailPopover from '@/features/ChatInput/ActionBar/Tools/ToolItemDetailPopover';
-import { createSkillStoreModal } from '@/features/SkillStore';
-import { USER_HIDDEN_BUILTIN_SKILLS } from '@/helpers/skillFilters';
-import { useCheckPluginsIsInstalled } from '@/hooks/useCheckPluginsIsInstalled';
+import { useConnectedCliConnectors } from '@/features/ChatInput/ActionBar/Tools/useCliConnectorItems';
+import { useResourceAccess } from '@/features/ResourcePermission/useResourceAccess';
+import {
+  getConnectedConnectorIds,
+  getConnectorIdentifiers,
+  getOptInConnectorIds,
+} from '@/helpers/toolEngineering/connectorActivation';
 import { useFetchInstalledPlugins } from '@/hooks/useFetchInstalledPlugins';
 import { usePermission } from '@/hooks/usePermission';
 import { useAgentStore } from '@/store/agent';
-import { agentSelectors, chatConfigByIdSelectors } from '@/store/agent/selectors';
+import { agentSelectors } from '@/store/agent/selectors';
 import { serverConfigSelectors, useServerConfigStore } from '@/store/serverConfig';
 import { useToolStore } from '@/store/tool';
 import {
   agentSkillsSelectors,
   builtinToolSelectors,
   composioStoreSelectors,
-  lobehubSkillStoreSelectors,
   pluginSelectors,
 } from '@/store/tool/selectors';
-import { type LobeToolMetaWithAvailability } from '@/store/tool/slices/builtin/selectors';
+import { agentSkillListResource } from '@/store/tool/slices/agentSkills/projection';
+import {
+  legacyDisabledBuiltinSkillsForRun,
+  runtimeUninstalledBuiltinTools,
+} from '@/store/tool/slices/builtin/projection';
+import type { LobeToolMetaWithAvailability } from '@/store/tool/slices/builtin/selectors';
 import { connectorSelectors } from '@/store/tool/slices/connector';
 
+import { type ItemDetail } from './ItemDetailPanel';
 import PluginTag from './PluginTag';
 import PopoverContent from './PopoverContent';
-
-const WEB_BROWSING_IDENTIFIER = 'lobe-web-browsing';
+import { getVisibleProfileToolIds } from './profileToolVisibility';
+import { selectProfileToolCatalogsSynced, useStalePluginAutoResolve } from './staleProfilePlugins';
+import ToolListGroup, { type ToolGroupMeta } from './ToolListGroup';
 
 export interface AgentToolProps {
   /**
@@ -52,48 +81,166 @@ export interface AgentToolProps {
    */
   agentId?: string;
   /**
+   * Hide identifiers that are agent-owned/linked connectors from the rendered
+   * chips. ONLY the agent profile sets this (its Tools page lists those
+   * connectors itself, so showing them here too would duplicate them — as an
+   * "uninstalled" chip lacking a base manifest).
+   * Consumers that render `AgentTool` as the SOLE tool list (e.g. the group
+   * member profile) MUST leave this off, otherwise the enabled agent tool would
+   * disappear entirely with no way to see or remove it.
+   * @default false
+   */
+  excludeAgentConnectors?: boolean;
+  /**
    * Whether to filter tools by availableInWeb property
    * @default false
    */
   filterAvailableInWeb?: boolean;
+  /** The heading, description and action of the list; only the `list` variant shows them. */
+  group?: ToolGroupMeta;
   /**
-   * Whether to show web browsing toggle functionality
+   * Which part of the library this list covers. Skills are agent skills (built-in, market and
+   * your own); tools are everything else — built-in tools, connectors, plugins. `all` keeps the
+   * single mixed list.
+   * @default 'all'
+   */
+  kind?: 'all' | 'skills' | 'tools';
+  /** Called with an item's details when its row is clicked; the page decides where to show them. */
+  onOpenDetail?: (detail: ItemDetail) => void;
+  /**
+   * Show an "authorized by X" avatar on each connector chip. Set by the
+   * agent profile in a workspace so a teammate can see whose
+   * credentials each shared tool runs under. Off elsewhere (personal mode has a
+   * single authorizer — always the caller — so the tag would be noise).
    * @default false
    */
-  showWebBrowsing?: boolean;
+  showAuthor?: boolean;
   /**
-   * Whether to use allMetaList (includes hidden tools) or metaList
+   * Whether to include installed hidden tools that remain profile-configurable
    * @default false
    */
   useAllMetaList?: boolean;
+  /**
+   * `list` shows one row per tool with the add control below; `chip` keeps the compact
+   * wrapping tags.
+   * @default 'chip'
+   */
+  variant?: 'chip' | 'list';
 }
 
 const AgentTool = memo<AgentToolProps>(
-  ({ agentId, showWebBrowsing = false, filterAvailableInWeb = false, useAllMetaList = false }) => {
+  ({
+    agentId,
+    filterAvailableInWeb = false,
+    useAllMetaList = false,
+    excludeAgentConnectors = false,
+    showAuthor = false,
+    kind = 'all',
+    group,
+    onOpenDetail,
+    variant = 'chip',
+  }) => {
     const { t } = useTranslation('setting');
     const { allowed: canEdit } = usePermission('edit_own_content');
     const activeAgentId = useAgentStore((s) => s.activeAgentId);
     const effectiveAgentId = agentId || activeAgentId || '';
     const config = useAgentStore(agentSelectors.getAgentConfigById(effectiveAgentId), isEqual);
+    // Workspace General access on this agent. A private agent is creator-only and
+    // has no shared access row, so skip the query for it (same shape as the
+    // prompt editor's gate). Only the automatic stale-plugin cleanup below reads
+    // this — the visible controls keep their own `canEdit` gating.
+    const isPrivateAgent = useAgentStore(
+      (s) => s.agentMap[effectiveAgentId]?.visibility === 'private',
+    );
+    const { canEditResource, isAccessResolved } = useResourceAccess(
+      'agent',
+      isPrivateAgent ? undefined : effectiveAgentId || undefined,
+    );
 
-    // Plugin state management
-    const plugins = config?.plugins || [];
-
+    // A connector is two-state: this page turns it on (found on demand) or off, never pinned.
+    const connectorIdList = useToolStore(getConnectorIdentifiers, isEqual);
+    // A CLI connector (Feishu) switches like any connected app, though no store lists it.
+    const connectorIds = useMemo(
+      () => new Set([...connectorIdList, ...CLI_CONNECTORS.map((c) => c.identifier)]),
+      [connectorIdList],
+    );
+    const connectedCliConnectors = useConnectedCliConnectors();
     const updateAgentConfigById = useAgentStore((s) => s.updateAgentConfigById);
-    const updateAgentChatConfigById = useAgentStore((s) => s.updateAgentChatConfigById);
     const installedPluginList = useToolStore(pluginSelectors.installedPluginMetaList, isEqual);
 
-    // Use appropriate builtin list based on prop
-    // When useAllMetaList is true, use installedAllMetaList to include hidden/platform-specific
-    // tools but still exclude user-uninstalled tools
-    const builtinList = useToolStore(
+    // Keep the broad list for stale-config validation. The picker uses the
+    // narrower profile list below so runtime-owned tools never become choices.
+    const knownBuiltinList = useToolStore(
       useAllMetaList ? builtinToolSelectors.installedAllMetaList : builtinToolSelectors.metaList,
       isEqual,
     );
+    const profileBuiltinList = useToolStore(
+      useAllMetaList
+        ? builtinToolSelectors.installedProfileConfigurableMetaList
+        : builtinToolSelectors.metaList,
+      isEqual,
+    );
+    const createdAt = useAgentStore((s) => s.agentMap?.[effectiveAgentId]?.createdAt);
+    // A user-defined MCP is left out unless this agent predates opt-in along with the MCP.
+    const storeConnectedIds = useToolStore((s) => {
+      const optIn = new Set(getOptInConnectorIds(s, effectiveAgentId, createdAt));
+      return getConnectedConnectorIds(s, effectiveAgentId).filter((id) => !optIn.has(id));
+    }, isEqual);
+    const connectedIds = useMemo(
+      () => [...storeConnectedIds, ...connectedCliConnectors.map((c) => c.identifier)],
+      [storeConnectedIds, connectedCliConnectors],
+    );
+    const installedBuiltinSkills = useToolStore(
+      builtinToolSelectors.installedBuiltinSkills,
+      isEqual,
+    );
+    const legacyDisabledBuiltins = useToolStore(
+      (state) => [
+        ...legacyDisabledBuiltinSkillsForRun(state, config?.plugins),
+        ...getLegacyDisabledBuiltinToolIds(
+          runtimeUninstalledBuiltinTools(state),
+          getBuiltinOverrides(config?.plugins),
+        ),
+      ],
+      isEqual,
+    );
+    const implicitSkills = getImplicitBuiltinSkillIds(createdAt, config?.chatConfig);
+    const implicitToolIds = useMemo(
+      () =>
+        resolveToolMode(config?.chatConfig) === 'agent'
+          ? [
+              ...profileBuiltinList.map((tool) => tool.identifier).filter(isOnDemandBuiltinTool),
+              ...connectedIds,
+              ...installedBuiltinSkills
+                .map((skill) => skill.identifier)
+                .filter((id) => implicitSkills.includes(id)),
+            ]
+          : [],
+      [
+        config?.chatConfig,
+        profileBuiltinList,
+        connectedIds,
+        installedBuiltinSkills,
+        implicitSkills,
+      ],
+    );
+    const disabledToolIds = useMemo(
+      () => new Set([...getDisabledPluginIds(config?.plugins), ...legacyDisabledBuiltins]),
+      [config?.plugins, legacyDisabledBuiltins],
+    );
+    const enabledIds = useMemo(() => {
+      const ids = new Set([...implicitToolIds, ...getOptedInPluginIds(config?.plugins)]);
+      for (const id of disabledToolIds) ids.delete(id);
+      return ids;
+    }, [implicitToolIds, config?.plugins, disabledToolIds]);
 
-    // Web browsing uses searchMode instead of plugins array - use byId selector
-    const isSearchEnabled = useAgentStore(
-      chatConfigByIdSelectors.isEnableSearchById(effectiveAgentId),
+    const nonProfileConfigurableBuiltinToolIds = useToolStore(
+      builtinToolSelectors.nonProfileConfigurableBuiltinToolIds,
+      isEqual,
+    );
+    const nonProfileConfigurableBuiltinToolIdentifiers = useMemo(
+      () => new Set(nonProfileConfigurableBuiltinToolIds),
+      [nonProfileConfigurableBuiltinToolIds],
     );
 
     // Composio-related state
@@ -101,14 +248,9 @@ const AgentTool = memo<AgentToolProps>(
     const isComposioEnabledInEnv = useServerConfigStore(serverConfigSelectors.enableComposio);
 
     // LobeHub Skill-related state
-    const allLobehubSkillServers = useToolStore(lobehubSkillStoreSelectors.getServers, isEqual);
     const isLobehubSkillEnabled = useServerConfigStore(serverConfigSelectors.enableLobehubSkill);
 
     // Agent Skills-related state
-    const installedBuiltinSkills = useToolStore(
-      builtinToolSelectors.installedBuiltinSkills,
-      isEqual,
-    );
     const marketAgentSkills = useToolStore(agentSkillsSelectors.getMarketAgentSkills, isEqual);
     const userAgentSkills = useToolStore(agentSkillsSelectors.getUserAgentSkills, isEqual);
 
@@ -130,7 +272,6 @@ const AgentTool = memo<AgentToolProps>(
     useFetchInstalledPlugins();
     useFetchUninstalledBuiltinTools(true);
     useFetchAgentSkills(true);
-    useCheckPluginsIsInstalled(plugins);
 
     // Load user's Composio integrations via SWR (from database)
     useFetchUserComposioConnections(isComposioEnabledInEnv);
@@ -138,82 +279,36 @@ const AgentTool = memo<AgentToolProps>(
     // Load user's LobeHub Skill connections via SWR
     useFetchLobehubSkillConnections(isLobehubSkillEnabled);
 
-    // Custom connectors (user-added OAuth MCP servers) from the connector store
-    const customConnectors = useToolStore(connectorSelectors.customConnectors, isEqual);
+    // MCP connectors the user added: custom ones and marketplace installs
+    const customConnectors = useToolStore(connectorSelectors.userMcpConnectors, isEqual);
+    // Agent-owned / linked connectors: when `excludeAgentConnectors` is set (the
+    // agent profile), these are listed by the profile's Tools page, so they must
+    // be dropped from THIS base/user list —
+    // otherwise the identifier, pinned into `config.plugins` for runtime gating,
+    // would surface here too and, lacking a base-dimension manifest, render as an
+    // "uninstalled" chip. When the prop is off (e.g. the group member profile,
+    // where AgentTool is the only tool list) they are kept, so the enabled tool
+    // stays visible and removable. Display-only either way; the pin is untouched.
+    const agentConnectors = useToolStore(
+      connectorSelectors.agentConnectors(effectiveAgentId),
+      isEqual,
+    );
+    const agentConnectorIdentifiers = useMemo(
+      () => (excludeAgentConnectors ? new Set(agentConnectors.map((c) => c.identifier)) : null),
+      [agentConnectors, excludeAgentConnectors],
+    );
     const isConnectorsInit = useToolStore((s) => s.isConnectorsInit);
+    const isToolStoreCatalogSynced = useToolStore(selectProfileToolCatalogsSynced);
+    // Not `serverConfigInit`: it is also set by the error fallback, whose default
+    // config hides the Composio and LobeHub Skill catalogs.
+    const isServerConfigLoaded = useServerConfigStore((s) => s.serverConfigLoaded);
+    const isToolCatalogSynced = isToolStoreCatalogSynced && isServerConfigLoaded;
     const fetchConnectors = useToolStore((s) => s.fetchConnectors);
     useEffect(() => {
       if (!isConnectorsInit) fetchConnectors();
     }, [isConnectorsInit, fetchConnectors]);
 
-    // Toggle web browsing via searchMode - use byId action
-    const toggleWebBrowsing = useCallback(async () => {
-      if (!canEdit) return;
-      if (!effectiveAgentId) return;
-      const nextMode = isSearchEnabled ? 'off' : 'auto';
-      await updateAgentChatConfigById(effectiveAgentId, { searchMode: nextMode });
-    }, [canEdit, isSearchEnabled, updateAgentChatConfigById, effectiveAgentId]);
-
-    // Toggle a plugin - use byId action
-    const togglePlugin = useCallback(
-      async (pluginId: string, state?: boolean) => {
-        if (!canEdit) return;
-        if (!effectiveAgentId) return;
-        const currentPlugins = plugins;
-        const hasPlugin = currentPlugins.includes(pluginId);
-        const shouldEnable = state !== undefined ? state : !hasPlugin;
-
-        let newPlugins: string[];
-        if (shouldEnable && !hasPlugin) {
-          newPlugins = [...currentPlugins, pluginId];
-        } else if (!shouldEnable && hasPlugin) {
-          newPlugins = currentPlugins.filter((id) => id !== pluginId);
-        } else {
-          return;
-        }
-
-        await updateAgentConfigById(effectiveAgentId, { plugins: newPlugins });
-      },
-      [canEdit, effectiveAgentId, plugins, updateAgentConfigById],
-    );
-
-    // Check if a tool is enabled (handles web browsing specially)
-    const isToolEnabled = useCallback(
-      (identifier: string) => {
-        if (showWebBrowsing && identifier === WEB_BROWSING_IDENTIFIER) {
-          return isSearchEnabled;
-        }
-        return plugins.includes(identifier);
-      },
-      [plugins, isSearchEnabled, showWebBrowsing],
-    );
-
-    // Toggle a tool (handles web browsing specially)
-    const handleToggleTool = useCallback(
-      async (identifier: string) => {
-        if (!canEdit) return;
-
-        if (showWebBrowsing && identifier === WEB_BROWSING_IDENTIFIER) {
-          await toggleWebBrowsing();
-        } else {
-          await togglePlugin(identifier);
-        }
-      },
-      [canEdit, toggleWebBrowsing, togglePlugin, showWebBrowsing],
-    );
-
-    // Get connected server by identifier
-    const getServerByName = (identifier: string) => {
-      return allComposioServers.find((server) => server.identifier === identifier);
-    };
-
-    // Get all Composio server type identifiers (used to filter builtinList)
-    const allComposioTypeIdentifiers = useMemo(
-      () => new Set(COMPOSIO_APP_TYPES.map((type) => type.identifier)),
-      [],
-    );
-
-    // Get all skill identifiers (used to filter builtinList)
+    // Get all skill identifiers (used to filter the builtin list)
     const allSkillIdentifiers = useMemo(() => {
       const ids = new Set<string>();
       for (const s of installedBuiltinSkills) ids.add(s.identifier);
@@ -222,12 +317,98 @@ const AgentTool = memo<AgentToolProps>(
       return ids;
     }, [installedBuiltinSkills, marketAgentSkills, userAgentSkills]);
 
-    // Filter out Composio tools and skills from builtinList (they are displayed separately)
+    // Toggle a plugin - use byId action
+    const togglePlugin = useCallback(
+      async (pluginId: string, state?: boolean) => {
+        if (!canEdit) return;
+        if (!effectiveAgentId) return;
+        const hasPlugin = enabledIds.has(pluginId);
+        const shouldEnable = state !== undefined ? state : !hasPlugin;
+        // Taking an item out must also work on one that is switched off: it is not pinned, but
+        // it still has an entry to remove.
+        const hasEntry = (config?.plugins ?? []).some(
+          (entry) => parsePluginEntry(entry).identifier === pluginId,
+        );
+        if (shouldEnable ? hasPlugin : !hasEntry && !hasPlugin) return;
+
+        // upsertPluginMode operates on the raw (possibly mixed-shape) config,
+        // so an existing disabled entry is flipped in place instead of being
+        // dropped from the array.
+        await updateAgentConfigById(effectiveAgentId, {
+          plugins:
+            isOnDemandBuiltinTool(pluginId) ||
+            installedBuiltinSkills.some((skill) => skill.identifier === pluginId)
+              ? setBuiltinPluginMode(config?.plugins, pluginId, shouldEnable ? 'auto' : 'disabled')
+              : connectorIds.has(pluginId) || implicitSkills.includes(pluginId)
+                ? upsertConnectorEnabled(config?.plugins, pluginId, shouldEnable)
+                : shouldEnable && allSkillIdentifiers.has(pluginId)
+                  ? upsertConnectorEnabled(config?.plugins, pluginId, true)
+                  : upsertPluginMode(config?.plugins, pluginId, shouldEnable ? 'pinned' : 'auto'),
+        });
+      },
+      [
+        canEdit,
+        effectiveAgentId,
+        enabledIds,
+        connectorIds,
+        implicitSkills,
+        installedBuiltinSkills,
+        allSkillIdentifiers,
+        config?.plugins,
+        updateAgentConfigById,
+      ],
+    );
+
+    // Check if a profile-managed tool is on for this agent.
+    const isToolEnabled = useCallback(
+      (identifier: string) => enabledIds.has(identifier),
+      [enabledIds],
+    );
+
+    // Toggle a profile-managed tool.
+    const handleToggleTool = useCallback(
+      async (identifier: string) => {
+        await togglePlugin(identifier);
+      },
+      [togglePlugin],
+    );
+
+    const connectorCatalog = useMemo(
+      () =>
+        getConnectorCatalog({
+          composio: isComposioEnabledInEnv,
+          lobehub: isLobehubSkillEnabled,
+        }),
+      [isComposioEnabledInEnv, isLobehubSkillEnabled],
+    );
+    const connectorIdentifiers = useMemo(
+      () =>
+        new Set(
+          connectorCatalog.map((item) =>
+            item.type === 'lobehub' ? item.provider.id : item.serverType.identifier,
+          ),
+        ),
+      [connectorCatalog],
+    );
+    const composioConnectorTypes = useMemo(
+      () =>
+        connectorCatalog
+          .filter((item) => item.type === 'composio')
+          .map(({ serverType }) => serverType),
+      [connectorCatalog],
+    );
+    const lobehubConnectorProviders = useMemo(
+      () =>
+        connectorCatalog.filter((item) => item.type === 'lobehub').map(({ provider }) => provider),
+      [connectorCatalog],
+    );
+
+    // Filter out Composio tools and skills from profileBuiltinList (they are displayed separately)
     // Optionally filter out tools with availableInWeb: false based on config (e.g., LocalSystem is desktop-only)
     const filteredBuiltinList = useMemo(() => {
       // Cast to LobeToolMetaWithAvailability for type safety when filterAvailableInWeb is used
-      type ListType = typeof builtinList;
-      let list: ListType = builtinList;
+      type ListType = typeof profileBuiltinList;
+      let list: ListType = profileBuiltinList;
 
       // Filter by availableInWeb if requested (only makes sense when using allMetaList)
       if (filterAvailableInWeb && useAllMetaList) {
@@ -236,19 +417,16 @@ const AgentTool = memo<AgentToolProps>(
         ) as ListType;
       }
 
-      // Filter out Composio tools if Composio is enabled
-      if (isComposioEnabledInEnv) {
-        list = list.filter((item) => !allComposioTypeIdentifiers.has(item.identifier));
-      }
+      // Connector identifiers are rendered through their canonical owner below.
+      list = list.filter((item) => !connectorIdentifiers.has(item.identifier));
 
       // Filter out skills (they are shown separately)
       list = list.filter((item) => !allSkillIdentifiers.has(item.identifier));
 
       return list;
     }, [
-      builtinList,
-      allComposioTypeIdentifiers,
-      isComposioEnabledInEnv,
+      profileBuiltinList,
+      connectorIdentifiers,
       filterAvailableInWeb,
       useAllMetaList,
       allSkillIdentifiers,
@@ -258,7 +436,7 @@ const AgentTool = memo<AgentToolProps>(
     const composioServerItems = useMemo(
       () =>
         isComposioEnabledInEnv
-          ? COMPOSIO_APP_TYPES.map((type) => ({
+          ? composioConnectorTypes.map((type) => ({
               icon: (
                 <ComposioSkillIcon icon={type.icon} label={type.label} size={SKILL_ICON_SIZE} />
               ),
@@ -269,30 +447,38 @@ const AgentTool = memo<AgentToolProps>(
                   appSlug={type.appSlug}
                   identifier={type.identifier}
                   label={type.label}
-                  server={getServerByName(type.identifier)}
+                  server={allComposioServers.find(
+                    (server) => server.identifier === type.identifier,
+                  )}
                 />
               ),
               popoverContent: (
                 <ToolItemDetailPopover
-                  icon={<ComposioSkillIcon icon={type.icon} label={type.label} size={36} />}
                   identifier={type.identifier}
                   sourceLabel={type.author}
                   title={type.label}
                   description={t(`tools.composio.servers.${type.identifier}.description` as any, {
                     defaultValue: type.description,
                   })}
+                  icon={
+                    <ComposioSkillIcon
+                      icon={type.icon}
+                      label={type.label}
+                      size={ICON_DISPLAY_SIZE.sm}
+                    />
+                  }
                 />
               ),
             }))
           : [],
-      [isComposioEnabledInEnv, allComposioServers, effectiveAgentId, t],
+      [isComposioEnabledInEnv, composioConnectorTypes, allComposioServers, effectiveAgentId, t],
     );
 
     // LobeHub Skill Provider list items
     const lobehubSkillItems = useMemo(
       () =>
         isLobehubSkillEnabled
-          ? LOBEHUB_SKILL_PROVIDERS.map((provider) => ({
+          ? lobehubConnectorProviders.map((provider) => ({
               icon: (
                 <LobehubSkillIcon
                   icon={provider.icon}
@@ -310,18 +496,24 @@ const AgentTool = memo<AgentToolProps>(
               ),
               popoverContent: (
                 <ToolItemDetailPopover
-                  icon={<LobehubSkillIcon icon={provider.icon} label={provider.label} size={36} />}
                   identifier={provider.id}
                   sourceLabel={provider.author}
                   title={provider.label}
                   description={t(`tools.lobehubSkill.providers.${provider.id}.description` as any, {
                     defaultValue: provider.description,
                   })}
+                  icon={
+                    <LobehubSkillIcon
+                      icon={provider.icon}
+                      label={provider.label}
+                      size={ICON_DISPLAY_SIZE.sm}
+                    />
+                  }
                 />
               ),
             }))
           : [],
-      [isLobehubSkillEnabled, allLobehubSkillServers, effectiveAgentId, t],
+      [isLobehubSkillEnabled, lobehubConnectorProviders, effectiveAgentId, t],
     );
 
     // Handle plugin remove via Tag close - use byId actions
@@ -335,9 +527,14 @@ const AgentTool = memo<AgentToolProps>(
         if (!canEdit) return;
 
         const identifier = typeof pluginId === 'string' ? pluginId : pluginId?.identifier;
-        if (showWebBrowsing && identifier === WEB_BROWSING_IDENTIFIER) {
-          if (!effectiveAgentId) return;
-          await updateAgentChatConfigById(effectiveAgentId, { searchMode: 'off' });
+        if (
+          (connectorIds.has(identifier) ||
+            installedBuiltinSkills.some((s) => s.identifier === identifier)) &&
+          !implicitToolIds.includes(identifier)
+        ) {
+          await updateAgentConfigById(effectiveAgentId, {
+            plugins: upsertPluginMode(config?.plugins, identifier, 'auto'),
+          });
         } else {
           await togglePlugin(identifier, false);
         }
@@ -380,7 +577,7 @@ const AgentTool = memo<AgentToolProps>(
                     style={{ flex: 'none', marginInlineEnd: 0 }}
                   />
                 ) : (
-                  <Icon icon={SkillsIcon} size={36} />
+                  <Icon icon={SkillsIcon} size={ICON_DISPLAY_SIZE.sm} />
                 )
               }
               title={t(`tools.builtins.${skill.identifier}.title` as any, {
@@ -449,7 +646,7 @@ const AgentTool = memo<AgentToolProps>(
           popoverContent: (
             <ToolItemDetailPopover
               description={skill.description}
-              icon={<Icon icon={SkillsIcon} size={36} />}
+              icon={<Icon icon={SkillsIcon} size={ICON_DISPLAY_SIZE.sm} />}
               identifier={skill.identifier}
               sourceLabel={t('skillStore.tabs.custom')}
               title={skill.name}
@@ -474,11 +671,16 @@ const AgentTool = memo<AgentToolProps>(
             />
           ),
           key: item.identifier,
+          searchText: t(`tools.builtins.${item.identifier}.title` as any, {
+            defaultValue: item.meta?.title || item.identifier,
+          }),
           label: (
             <ToolItem
               checked={isToolEnabled(item.identifier)}
               id={item.identifier}
-              label={item.meta?.title}
+              label={t(`tools.builtins.${item.identifier}.title` as any, {
+                defaultValue: item.meta?.title || item.identifier,
+              })}
               onUpdate={async () => {
                 setUpdating(true);
                 await handleToggleTool(item.identifier);
@@ -523,8 +725,11 @@ const AgentTool = memo<AgentToolProps>(
     );
 
     // Distinguish community plugins from custom plugins
-    const communityPlugins = installedPluginList.filter((item) => item.type !== 'customPlugin');
-    const customPlugins = installedPluginList.filter((item) => item.type === 'customPlugin');
+    const profilePluginList = installedPluginList.filter(
+      (item) => !nonProfileConfigurableBuiltinToolIdentifiers.has(item.identifier),
+    );
+    const communityPlugins = profilePluginList.filter((item) => item.type !== 'customPlugin');
+    const customPlugins = profilePluginList.filter((item) => item.type === 'customPlugin');
 
     // Function to generate plugin list items
     const mapPluginToItem = useCallback(
@@ -540,7 +745,7 @@ const AgentTool = memo<AgentToolProps>(
           key: item.identifier,
           label: (
             <ToolItem
-              checked={plugins.includes(item.identifier)}
+              checked={enabledIds.has(item.identifier)}
               id={item.identifier}
               label={item.title}
               onUpdate={async () => {
@@ -558,7 +763,7 @@ const AgentTool = memo<AgentToolProps>(
               title={item.title}
               icon={
                 isMcp ? (
-                  <Icon icon={McpIcon} size={36} />
+                  <Icon icon={McpIcon} size={ICON_DISPLAY_SIZE.sm} />
                 ) : (
                   <Avatar
                     avatar={item.avatar}
@@ -572,7 +777,7 @@ const AgentTool = memo<AgentToolProps>(
           ),
         };
       },
-      [plugins, togglePlugin, t],
+      [enabledIds, togglePlugin, t],
     );
 
     // Community plugin list items
@@ -593,7 +798,7 @@ const AgentTool = memo<AgentToolProps>(
       [marketAgentSkillItems, communityPluginItems],
     );
 
-    // Custom connector list items (user-added OAuth MCP servers)
+    // Connector MCP list items (custom ones and marketplace installs)
     const customConnectorItems = useMemo(
       () =>
         customConnectors.map((connector) => {
@@ -602,7 +807,7 @@ const AgentTool = memo<AgentToolProps>(
             key: connector.identifier,
             label: (
               <ToolItem
-                checked={plugins.includes(connector.identifier)}
+                checked={enabledIds.has(connector.identifier)}
                 id={connector.identifier}
                 label={connector.name || connector.identifier}
                 onUpdate={async () => {
@@ -615,7 +820,7 @@ const AgentTool = memo<AgentToolProps>(
             popoverContent: (
               <ToolItemDetailPopover
                 description={connector.mcpServerUrl ?? ''}
-                icon={<Icon icon={McpIcon} size={36} />}
+                icon={<Icon icon={McpIcon} size={ICON_DISPLAY_SIZE.sm} />}
                 identifier={connector.identifier}
                 sourceLabel={t('skillStore.tabs.custom')}
                 title={connector.name || connector.identifier}
@@ -623,7 +828,7 @@ const AgentTool = memo<AgentToolProps>(
             ),
           };
         }),
-      [customConnectors, plugins, togglePlugin, t],
+      [customConnectors, enabledIds, togglePlugin, t],
     );
 
     // Custom group children (User Agent Skills + custom plugins + custom connectors)
@@ -678,10 +883,12 @@ const AgentTool = memo<AgentToolProps>(
         icon={PlusIcon}
         loading={updating}
         size={'small'}
-        style={{ color: cssVar.colorTextSecondary }}
-        type={'text'}
+        style={variant === 'list' ? undefined : { color: cssVar.colorTextSecondary }}
+        variant={'ghost'}
       >
-        {t('tools.add', { defaultValue: 'Add' })}
+        {kind === 'tools'
+          ? t('settingAgent.agentTools.add')
+          : t('tools.add', { defaultValue: 'Add' })}
       </Button>
     );
 
@@ -690,22 +897,20 @@ const AgentTool = memo<AgentToolProps>(
     // ──────────────────────────────────────────────
     // Build the set of all valid identifiers known to the system
     const validIdentifiers = useMemo(() => {
-      const all = new Set<string>();
+      // A desktop-only skill is still a valid saved preference when editing on the web.
+      const all = new Set([...onDemandBuiltinToolIds, ...legacyBuiltinSkillIds]);
 
       // 1. Builtin tools (includes Composio metas)
-      for (const tool of builtinList) all.add(tool.identifier);
+      for (const tool of knownBuiltinList) all.add(tool.identifier);
 
       // 2. Installed plugins
       for (const plugin of installedPluginList) all.add(plugin.identifier);
 
-      // 3. Composio server types (if enabled)
-      if (isComposioEnabledInEnv) {
-        for (const type of COMPOSIO_APP_TYPES) all.add(type.identifier);
-      }
-
-      // 4. LobeHub Skill providers (if enabled)
-      if (isLobehubSkillEnabled) {
-        for (const provider of LOBEHUB_SKILL_PROVIDERS) all.add(provider.id);
+      // 3. Canonical connector identifiers
+      for (const connector of connectorCatalog) {
+        all.add(
+          connector.type === 'lobehub' ? connector.provider.id : connector.serverType.identifier,
+        );
       }
 
       // 5. Builtin skills
@@ -717,124 +922,225 @@ const AgentTool = memo<AgentToolProps>(
       // 7. User agent skills
       for (const skill of userAgentSkills) all.add(skill.identifier);
 
-      // 8. Custom connectors
+      // 8. Connector MCPs: custom ones and marketplace installs
       for (const connector of customConnectors) all.add(connector.identifier);
 
       return all;
     }, [
-      builtinList,
+      knownBuiltinList,
       installedPluginList,
-      isComposioEnabledInEnv,
-      isLobehubSkillEnabled,
+      connectorCatalog,
       installedBuiltinSkills,
       marketAgentSkills,
       userAgentSkills,
       customConnectors,
     ]);
 
-    // Track whether initial cleanup has been performed
-    const cleanupDoneRef = useRef(false);
+    // Self-heal unresolved plugin entries once the catalogs are complete. They
+    // may be Market skills that are not installed yet, so the server is asked
+    // first and only entries it says are not skills are removed.
+    useStalePluginAutoResolve({
+      agentId: effectiveAgentId,
+      canEditContent: canEdit,
+      canEditResource,
+      getScope: () => agentSkillListResource.scope.get(),
+      getCurrentPlugins: () =>
+        agentSelectors.getAgentConfigById(effectiveAgentId)(useAgentStore.getState())?.plugins,
+      isAccessResolved,
+      isConnectorsInit,
+      isToolCatalogSynced,
+      plugins: config?.plugins,
+      scope: agentSkillListResource.scope.use(),
+      // Best-effort: the user never asked for this, so a rejection (edit lock
+      // held by another member, access revoked between render and write) must
+      // not claim "your change was not applied". It retries on the next open.
+      updatePlugins: (id, nextPlugins) =>
+        updateAgentConfigById(id, { plugins: nextPlugins }, { showErrorMessage: false }),
+      validIdentifiers,
+    });
 
-    // Auto-remove stale plugin IDs from the agent config
-    // Uses a short debounce to allow async data (SWR) to complete loading
-    useEffect(() => {
-      if (cleanupDoneRef.current) return;
-      if (validIdentifiers.size === 0) return;
-      if (plugins.length === 0) return;
-      // Don't prune until the connector store has loaded — connector identifiers
-      // are absent from validIdentifiers until fetchConnectors() resolves, so
-      // running cleanup before that would incorrectly mark enabled connectors as stale.
-      if (!isConnectorsInit) return;
-
-      // Defer cleanup to avoid race with async data loading (SWR, Composio, etc.)
-      const timer = setTimeout(() => {
-        const stalePlugins = plugins.filter((id) => !validIdentifiers.has(id));
-
-        if (stalePlugins.length > 0 && effectiveAgentId) {
-          const cleanedPlugins = plugins.filter((id) => validIdentifiers.has(id));
-          updateAgentConfigById(effectiveAgentId, { plugins: cleanedPlugins });
-        }
-
-        cleanupDoneRef.current = true;
-      }, 500);
-
-      return () => clearTimeout(timer);
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [validIdentifiers]);
-
-    // Combine plugins and web browsing for display
+    // Only display tools that this profile surface actually manages. Runtime-
+    // managed entries remain untouched in config for compatibility with other
+    // flows, but do not inflate this section's count or render misleading chips.
     const allEnabledTools = useMemo(() => {
-      const tools = [...plugins];
-      // Add web browsing if enabled (it's not in plugins array)
-      if (showWebBrowsing && isSearchEnabled && !tools.includes(WEB_BROWSING_IDENTIFIER)) {
-        tools.unshift(WEB_BROWSING_IDENTIFIER);
-      }
-      return tools.filter((toolId) => !USER_HIDDEN_BUILTIN_SKILLS.has(toolId));
-    }, [plugins, isSearchEnabled, showWebBrowsing]);
+      const visible = getVisibleProfileToolIds([...enabledIds], {
+        agentConnectorIdentifiers,
+        nonConfigurableBuiltinToolIdentifiers: nonProfileConfigurableBuiltinToolIdentifiers,
+      });
+      if (kind === 'all') return visible;
+      return visible.filter((id) => allSkillIdentifiers.has(id) === (kind === 'skills'));
+    }, [
+      enabledIds,
+      agentConnectorIdentifiers,
+      nonProfileConfigurableBuiltinToolIdentifiers,
+      kind,
+      allSkillIdentifiers,
+    ]);
+
+    // A list shows what is turned off as well, so it can be turned back on; the chips show only
+    // what is on. Every entry is listed: one that is merely Auto has no entry at all, except a
+    // library skill, where an explicit Auto is what turns it on.
+    const listedTools = useMemo(() => {
+      const entries = (config?.plugins ?? []).map((entry) => parsePluginEntry(entry));
+      const visible = getVisibleProfileToolIds(
+        [...new Set([...implicitToolIds, ...entries.map((entry) => entry.identifier)])],
+        {
+          agentConnectorIdentifiers,
+          nonConfigurableBuiltinToolIdentifiers: nonProfileConfigurableBuiltinToolIdentifiers,
+        },
+      );
+      return kind === 'all'
+        ? visible
+        : visible.filter((id) => allSkillIdentifiers.has(id) === (kind === 'skills'));
+    }, [
+      implicitToolIds,
+      config?.plugins,
+      agentConnectorIdentifiers,
+      nonProfileConfigurableBuiltinToolIdentifiers,
+      kind,
+      allSkillIdentifiers,
+    ]);
+    const setPluginEnabled = (pluginId: string, enabled: boolean) => {
+      if (!canEdit || !effectiveAgentId) return;
+      return updateAgentConfigById(effectiveAgentId, {
+        plugins:
+          isOnDemandBuiltinTool(pluginId) ||
+          installedBuiltinSkills.some((skill) => skill.identifier === pluginId)
+            ? setBuiltinPluginMode(config?.plugins, pluginId, enabled ? 'auto' : 'disabled')
+            : allSkillIdentifiers.has(pluginId) || connectorIds.has(pluginId)
+              ? upsertConnectorEnabled(config?.plugins, pluginId, enabled)
+              : upsertPluginMode(config?.plugins, pluginId, enabled ? 'pinned' : 'disabled'),
+      });
+    };
+
+    // Where a skill comes from, for the label on its row.
+    const skillSource = useMemo(() => {
+      const map = new Map<string, string>();
+      for (const skill of installedBuiltinSkills)
+        map.set(skill.identifier, t('settingAgent.skills.source.builtin'));
+      for (const skill of marketAgentSkills)
+        map.set(skill.identifier, t('settingAgent.skills.source.community'));
+      for (const skill of userAgentSkills)
+        map.set(skill.identifier, t('settingAgent.skills.source.custom'));
+      return map;
+    }, [installedBuiltinSkills, marketAgentSkills, userAgentSkills, t]);
+
+    // The picker lists only what this page is about, so the Skills page never offers a tool.
+    const pickerItems = useMemo(() => {
+      if (kind === 'all') return allTabItems;
+      return allTabItems.flatMap((item) => {
+        if (!item || !('children' in item) || !item.children) return [item];
+        const children = item.children.filter(
+          (child) =>
+            !!child &&
+            'key' in child &&
+            allSkillIdentifiers.has(String(child.key)) === (kind === 'skills'),
+        );
+        return children.length > 0 ? [{ ...item, children }] : [];
+      });
+    }, [allTabItems, allSkillIdentifiers, kind]);
+
+    const addControl = (
+      <Suspense fallback={button}>
+        {/* Plugin Selector Dropdown - Using Action component pattern */}
+        <ActionDropdown
+          maxWidth={400}
+          minWidth={400}
+          open={dropdownOpen}
+          placement={'bottomLeft'}
+          trigger={'click'}
+          menu={{
+            items: [],
+            style: {
+              // let only the custom scroller scroll
+              maxHeight: 'unset',
+              overflowY: 'visible',
+            },
+          }}
+          popupProps={{
+            style: {
+              padding: 0,
+            },
+          }}
+          popupRender={() => (
+            <PopoverContent
+              items={pickerItems}
+              toolsOnly={kind === 'tools'}
+              onClose={() => setDropdownOpen(false)}
+            />
+          )}
+          positionerProps={{
+            collisionAvoidance: { align: 'flip', fallbackAxisSide: 'end', side: 'flip' },
+            collisionBoundary:
+              typeof document === 'undefined' ? undefined : document.documentElement,
+            positionMethod: 'fixed',
+          }}
+          onOpenChange={(next) => {
+            if (!canEdit) return;
+
+            setDropdownOpen(next);
+          }}
+        >
+          {button}
+        </ActionDropdown>
+      </Suspense>
+    );
+
+    if (variant === 'list' && group) {
+      return (
+        <ToolListGroup
+          {...group}
+          activeCount={listedTools.filter((id) => !disabledToolIds.has(id)).length}
+          addControl={addControl}
+          emptyText={t(
+            kind === 'skills'
+              ? 'settingAgent.tools.level.skillsEmpty'
+              : 'settingAgent.tools.level.libraryEmpty',
+          )}
+          rows={listedTools.map((pluginId) => (
+            <PluginTag
+              disabled={!canEdit}
+              enabled={!disabledToolIds.has(pluginId)}
+              isSkill={kind === 'skills'}
+              key={pluginId}
+              pluginId={pluginId}
+              removable={!implicitToolIds.includes(pluginId)}
+              showAuthor={showAuthor}
+              showDesktopOnlyLabel={filterAvailableInWeb}
+              tagLabel={kind === 'skills' ? skillSource.get(pluginId) : undefined}
+              useAllMetaList={useAllMetaList}
+              variant={'row'}
+              onOpen={onOpenDetail}
+              onRemove={handleRemovePlugin(pluginId)}
+              onToggle={(next) => void setPluginEnabled(pluginId, next)}
+            />
+          ))}
+          total={pickerItems.reduce(
+            (sum, item) =>
+              sum + (item && 'children' in item && item.children ? item.children.length : 0),
+            0,
+          )}
+        />
+      );
+    }
 
     return (
       <>
         {/* Plugin Selector and Tags */}
-        <Flexbox horizontal align="center" gap={8} wrap={'wrap'}>
-          <Suspense fallback={button}>
-            {/* Plugin Selector Dropdown - Using Action component pattern */}
-            <ActionDropdown
-              maxWidth={400}
-              minWidth={400}
-              open={dropdownOpen}
-              placement={'bottomLeft'}
-              trigger={'click'}
-              menu={{
-                items: [],
-                style: {
-                  // let only the custom scroller scroll
-                  maxHeight: 'unset',
-                  overflowY: 'visible',
-                },
-              }}
-              popupProps={{
-                style: {
-                  padding: 0,
-                },
-              }}
-              popupRender={() => (
-                <PopoverContent
-                  items={allTabItems}
-                  onClose={() => setDropdownOpen(false)}
-                  onOpenStore={() => {
-                    setDropdownOpen(false);
-                    createSkillStoreModal();
-                  }}
-                />
-              )}
-              positionerProps={{
-                collisionAvoidance: { align: 'flip', fallbackAxisSide: 'end', side: 'flip' },
-                collisionBoundary:
-                  typeof document === 'undefined' ? undefined : document.documentElement,
-                positionMethod: 'fixed',
-              }}
-              onOpenChange={(next) => {
-                if (!canEdit) return;
-
-                setDropdownOpen(next);
-              }}
-            >
-              {button}
-            </ActionDropdown>
-          </Suspense>
+        <Flexbox horizontal align={'center'} gap={8} wrap={'wrap'}>
+          {addControl}
           {/* Selected Plugins as Tags */}
-          {allEnabledTools.map((pluginId) => {
-            return (
-              <PluginTag
-                disabled={!canEdit}
-                key={pluginId}
-                pluginId={pluginId}
-                showDesktopOnlyLabel={filterAvailableInWeb}
-                useAllMetaList={useAllMetaList}
-                onRemove={handleRemovePlugin(pluginId)}
-              />
-            );
-          })}
+          {allEnabledTools.map((pluginId) => (
+            <PluginTag
+              disabled={!canEdit}
+              key={pluginId}
+              pluginId={pluginId}
+              showAuthor={showAuthor}
+              showDesktopOnlyLabel={filterAvailableInWeb}
+              useAllMetaList={useAllMetaList}
+              onRemove={handleRemovePlugin(pluginId)}
+            />
+          ))}
         </Flexbox>
       </>
     );

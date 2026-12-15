@@ -1,30 +1,48 @@
 import { isDesktop } from '@lobechat/const';
 import type { MarkdownProps } from '@lobehub/ui';
-import { ActionIcon, Center, Empty, Flexbox, Icon, Image, Markdown, Text } from '@lobehub/ui';
-import { Tabs } from '@lobehub/ui/base-ui';
-import { createStaticStyles, cssVar } from 'antd-style';
-import { CodeIcon, EyeIcon, RefreshCwIcon } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Center,
+  createStaticStyles,
+  cssVar,
+  Empty,
+  Flexbox,
+  Image,
+  Markdown,
+  Text,
+  ToggleGroup,
+} from '@lobehub/ui';
+import { CodeIcon, ExternalLinkIcon, EyeIcon, RefreshCwIcon } from 'lucide-react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import CodeEditorPane from '@/components/CodeEditorPane';
-import { InlineHtmlPreview, isHtmlFile } from '@/components/HtmlPreview';
+import { applyHtmlPreviewBaseUrl, InlineHtmlPreview, isHtmlFile } from '@/components/HtmlPreview';
 import Loading from '@/components/Loading/CircleLoading';
-import { useClientDataSWR } from '@/libs/swr';
-import { localFileKeys } from '@/libs/swr/keys';
-import { type LocalFilePreview, projectFileService } from '@/services/projectFile';
+import {
+  PublishHtmlArtifactLiveBar,
+  PublishHtmlArtifactProvider,
+  PublishHtmlArtifactTrigger,
+} from '@/features/Portal/LocalFile/PublishHtmlArtifactButton';
+import { localFileService } from '@/services/electron/localFileService';
 import { useChatStore } from '@/store/chat';
 import { chatPortalSelectors } from '@/store/chat/selectors';
 import { createLocalFileTabId } from '@/store/chat/slices/portal/helpers';
+import { useLocalFilePreview, useLocalFilePreviewStore } from '@/store/localFilePreview';
+import { densityVars } from '@/styles/densityVars';
 import {
   parseSkillMarkdownFrontmatter,
-  parseSkillMarkdownFrontmatterFields,
   parseSkillMarkdownMetadata,
   type SkillMarkdownMetadataItem,
 } from '@/utils/skillMarkdown';
 
-import { extensionToLanguage, getFileExtension } from './Body.helpers';
+import { getFileExtension } from './Body.helpers';
 import MarkdownImage from './MarkdownImage';
+import PreviewToolbar, { ToolbarActionButton } from './PreviewToolbar';
+import UnsupportedPreview from './UnsupportedPreview';
+import VideoPreview from './VideoPreview';
+
+// Deferred: pulls in react-pdf, only needed once a binary document is opened.
+const DocumentPreview = lazy(() => import('@/features/FileViewer/Renderer/Document'));
 
 interface ImagePreviewProps {
   blob: Blob;
@@ -84,7 +102,7 @@ const frontmatterStyles = createStaticStyles(({ css }) => ({
   `,
   row: css`
     padding-block: 8px;
-    padding-inline: 12px;
+    padding-inline: ${densityVars.contentGap};
 
     &:not(:last-child) {
       border-block-end: 1px solid ${cssVar.colorBorderSecondary};
@@ -130,9 +148,13 @@ interface TextPreviewPaneProps {
   ext: string;
   filePath: string;
   onReload?: () => Promise<unknown> | void;
-  onSaved?: (savedContent: string) => void;
+  /** Called when a save starts; returns the commit for the saved body. */
+  onSaveStart?: () => (savedContent: string) => void;
   readOnly?: boolean;
   reloading?: boolean;
+  resourceBaseUrl?: string;
+  sandboxTopicId?: string;
+  topicId?: string;
   workingDirectory: string;
 }
 
@@ -145,9 +167,12 @@ const TextPreviewPane = memo<TextPreviewPaneProps>(
     ext,
     filePath,
     onReload,
-    onSaved,
+    onSaveStart,
     readOnly = false,
     reloading = false,
+    resourceBaseUrl,
+    sandboxTopicId,
+    topicId,
     workingDirectory,
   }) => {
     const { t } = useTranslation('chat');
@@ -186,12 +211,13 @@ const TextPreviewPane = memo<TextPreviewPaneProps>(
       if (readOnly) return;
 
       try {
+        const commitSaved = onSaveStart?.();
         const saved = await saveLocalFile({ deviceId, filePath, workingDirectory });
         if (saved === undefined) return;
         // Update SWR cache BEFORE clearing the buffer, otherwise React will
         // briefly render with buffer cleared but content still stale, causing
         // CodeMirror to setValue and reset the cursor.
-        onSaved?.(saved);
+        commitSaved?.(saved);
         setLocalFileBuffer(tabId, undefined);
       } catch {
         /* swallow — surfacing handled elsewhere if needed */
@@ -199,7 +225,7 @@ const TextPreviewPane = memo<TextPreviewPaneProps>(
     }, [
       deviceId,
       filePath,
-      onSaved,
+      onSaveStart,
       readOnly,
       saveLocalFile,
       setLocalFileBuffer,
@@ -211,17 +237,10 @@ const TextPreviewPane = memo<TextPreviewPaneProps>(
       () => (isMarkdown ? parseSkillMarkdownFrontmatter(editingValue) : { body: editingValue }),
       [isMarkdown, editingValue],
     );
-    const frontmatterFields = useMemo(
-      () => (frontmatter ? parseSkillMarkdownFrontmatterFields(frontmatter) : {}),
-      [frontmatter],
-    );
     const frontmatterMetadata = useMemo(
       () => (frontmatter ? parseSkillMarkdownMetadata(frontmatter) : []),
       [frontmatter],
     );
-    const previewTitle = isMarkdown
-      ? (frontmatterFields.name ?? '')
-      : (filePath.split('/').at(-1) ?? filePath);
     const markdownComponents = useMemo(
       () =>
         ({
@@ -230,11 +249,12 @@ const TextPreviewPane = memo<TextPreviewPaneProps>(
               {...props}
               deviceId={deviceId}
               markdownFilePath={filePath}
+              topicId={topicId}
               workingDirectory={workingDirectory}
             />
           ),
         }) satisfies MarkdownProps['components'],
-      [deviceId, filePath, workingDirectory],
+      [deviceId, filePath, topicId, workingDirectory],
     );
 
     const [modeByScope, setModeByScope] = useState<Record<string, TextPreviewMode>>({});
@@ -247,83 +267,127 @@ const TextPreviewPane = memo<TextPreviewPaneProps>(
       [modeScopeKey],
     );
     const showHtmlPreview = isHtml && mode === 'render';
+    const showSourceView = showHtmlPreview || !(isMarkdown && mode === 'render');
     const [htmlPreviewRevision, setHtmlPreviewRevision] = useState(0);
     const handleReloadPreview = useCallback(async () => {
       await onReload?.();
       setHtmlPreviewRevision((prev) => prev + 1);
     }, [onReload]);
+    // Electron's window-open handler denies blob: URLs, so the blob path only
+    // works on web; desktop hands local files to the system default app instead,
+    // and remote/sandbox files have no external route there.
+    const canOpenExternal = isDesktop ? !deviceId && !sandboxTopicId : true;
+    const handleOpenExternal = useCallback(() => {
+      if (isDesktop) {
+        void localFileService.openLocalFile({ path: filePath });
+        return;
+      }
+
+      // A top-level blob: document inherits this app's origin, so untrusted HTML
+      // must stay inside a sandboxed (no allow-same-origin) iframe wrapper.
+      const html = applyHtmlPreviewBaseUrl(editingValue, resourceBaseUrl);
+      const srcdoc = html.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+      const shell = `<!doctype html><title>${filePath.split(/[/\\]/).at(-1) ?? ''}</title><style>html,body{margin:0;height:100%}iframe{display:block;width:100%;height:100%;border:0}</style><iframe sandbox="allow-scripts allow-modals allow-popups" srcdoc="${srcdoc}"></iframe>`;
+      const url = URL.createObjectURL(new Blob([shell], { type: 'text/html' }));
+      window.open(url, '_blank', 'noopener,noreferrer');
+      // Revoking immediately can abort the new window's document load — defer it.
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    }, [editingValue, filePath, resourceBaseUrl]);
 
     return (
-      <Flexbox flex={1} height={'100%'} style={{ minHeight: 0, overflow: 'hidden' }}>
-        {canRender && (
-          <Flexbox
-            horizontal
-            align={'center'}
-            gap={8}
-            paddingBlock={6}
-            paddingInline={12}
-            style={{ flexShrink: 0 }}
-          >
-            <Text ellipsis style={{ flex: 1, fontSize: 13, fontWeight: 500, minWidth: 0 }}>
-              {previewTitle}
-            </Text>
-            {isHtml && (
-              <ActionIcon
-                icon={RefreshCwIcon}
-                loading={reloading}
-                size={'small'}
-                title={t('workingPanel.localFile.preview.reload')}
-                onClick={handleReloadPreview}
-              />
-            )}
-            <Tabs
-              activeKey={mode}
-              size={'small'}
-              items={[
-                {
-                  icon: <Icon icon={EyeIcon} />,
-                  key: 'render',
-                  label: t('workingPanel.localFile.preview.render'),
-                },
-                {
-                  icon: <Icon icon={CodeIcon} />,
-                  key: 'raw',
-                  label: t(
-                    isHtml
-                      ? 'workingPanel.localFile.preview.source'
-                      : 'workingPanel.localFile.preview.raw',
-                  ),
-                },
-              ]}
-              onChange={(key) => setMode(key as TextPreviewMode)}
-            />
+      <PublishHtmlArtifactProvider
+        content={editingValue}
+        deviceId={deviceId}
+        filePath={filePath}
+        sandboxTopicId={sandboxTopicId}
+        topicId={activeTopicId}
+        workingDirectory={workingDirectory}
+      >
+        <Flexbox flex={1} height={'100%'} style={{ minHeight: 0, overflow: 'hidden' }}>
+          <PublishHtmlArtifactLiveBar />
+          <PreviewToolbar
+            deviceId={deviceId}
+            path={filePath}
+            rootPath={workingDirectory}
+            actions={
+              <>
+                {isHtml && (
+                  <ToolbarActionButton
+                    icon={RefreshCwIcon}
+                    loading={reloading}
+                    title={t('workingPanel.localFile.preview.reload')}
+                    onClick={handleReloadPreview}
+                  />
+                )}
+                {canRender && (
+                  <ToggleGroup
+                    value={mode}
+                    variant={'outlined'}
+                    options={[
+                      {
+                        icon: <EyeIcon size="1em" />,
+                        label: t('workingPanel.localFile.preview.render'),
+                        value: 'render',
+                      },
+                      {
+                        icon: <CodeIcon size="1em" />,
+                        label: t(
+                          isHtml
+                            ? 'workingPanel.localFile.preview.source'
+                            : 'workingPanel.localFile.preview.raw',
+                        ),
+                        value: 'raw',
+                      },
+                    ]}
+                    onChange={(value) => setMode(value as TextPreviewMode)}
+                  />
+                )}
+                {isHtml && canOpenExternal && (
+                  <ToolbarActionButton
+                    icon={ExternalLinkIcon}
+                    title={t('workingPanel.localFile.preview.openExternal')}
+                    onClick={handleOpenExternal}
+                  />
+                )}
+                <PublishHtmlArtifactTrigger />
+              </>
+            }
+          />
+          <Flexbox flex={1} height={'100%'} style={{ minHeight: 0, overflow: 'hidden' }}>
+            {/* The rendered-markdown branch scrolls here; the HTML preview and
+                the code editor each own their scrolling, and the editor needs
+                that so its gutter and status bar stay pinned. */}
+            <div style={{ flex: 1, minHeight: 0, overflow: showSourceView ? 'hidden' : 'auto' }}>
+              {isMarkdown && mode === 'render' ? (
+                <>
+                  <SkillFrontmatterPreviewCard metadata={frontmatterMetadata} />
+                  <Markdown
+                    components={markdownComponents}
+                    style={{ paddingBlock: 8, paddingInline: 12 }}
+                  >
+                    {body}
+                  </Markdown>
+                </>
+              ) : showHtmlPreview ? (
+                <InlineHtmlPreview
+                  baseUrl={resourceBaseUrl}
+                  content={editingValue}
+                  key={`${filePath}:${htmlPreviewRevision}`}
+                />
+              ) : (
+                <CodeEditorPane
+                  showStatusBar
+                  filePath={filePath}
+                  readOnly={readOnly}
+                  value={editingValue}
+                  onChange={readOnly ? undefined : handleCodeChange}
+                  onSave={readOnly ? undefined : handleSave}
+                />
+              )}
+            </div>
           </Flexbox>
-        )}
-        <div style={{ flex: 1, minHeight: 0, overflow: showHtmlPreview ? 'hidden' : 'auto' }}>
-          {isMarkdown && mode === 'render' ? (
-            <>
-              <SkillFrontmatterPreviewCard metadata={frontmatterMetadata} />
-              <Markdown
-                components={markdownComponents}
-                style={{ paddingBlock: 8, paddingInline: 12 }}
-              >
-                {body}
-              </Markdown>
-            </>
-          ) : showHtmlPreview ? (
-            <InlineHtmlPreview content={editingValue} key={`${filePath}:${htmlPreviewRevision}`} />
-          ) : (
-            <CodeEditorPane
-              language={extensionToLanguage(ext)}
-              readOnly={readOnly}
-              style={{ fontSize: 12, minHeight: '100%' }}
-              value={editingValue}
-              onChange={readOnly ? undefined : handleCodeChange}
-              onSave={readOnly ? undefined : handleSave}
-            />
-          )}
-        </div>
-      </Flexbox>
+        </Flexbox>
+      </PublishHtmlArtifactProvider>
     );
   },
 );
@@ -337,57 +401,68 @@ interface ActiveFileViewProps {
   allowExternalFilePreview?: boolean;
   deviceId?: string;
   filePath: string;
+  /** Read the file live from the topic's cloud sandbox instead of a filesystem. */
+  sandboxTopicId?: string;
+  topicId?: string;
   workingDirectory: string;
 }
 
 const ActiveFileView = memo<ActiveFileViewProps>(
-  ({ activeTopicId, allowExternalFilePreview, deviceId, filePath, workingDirectory }) => {
+  ({
+    activeTopicId,
+    allowExternalFilePreview,
+    deviceId,
+    filePath,
+    sandboxTopicId,
+    topicId,
+    workingDirectory,
+  }) => {
     const { t } = useTranslation('chat');
 
     const filename = filePath.split('/').at(-1) ?? '';
-    const enabled = Boolean(workingDirectory) && (!!deviceId || isDesktop);
-    const {
-      data: preview,
-      error,
-      isLoading,
-      isValidating,
-      mutate,
-    } = useClientDataSWR<LocalFilePreview>(
-      enabled
-        ? localFileKeys.preview({
-            allowExternalFile: allowExternalFilePreview,
-            deviceId,
-            filePath,
-            workingDirectory,
-          })
-        : null,
-      () =>
-        projectFileService.getLocalFilePreview({
-          allowExternalFile: allowExternalFilePreview,
-          deviceId,
-          path: filePath,
-          workingDirectory,
-        }),
-      { revalidateOnFocus: false },
+    const enabled = sandboxTopicId ? true : Boolean(workingDirectory) && (!!deviceId || isDesktop);
+    const target = useMemo(
+      () => ({
+        allowExternalFile: allowExternalFilePreview,
+        deviceId,
+        filePath,
+        sandboxTopicId,
+        topicId,
+        workingDirectory,
+      }),
+      [allowExternalFilePreview, deviceId, filePath, sandboxTopicId, topicId, workingDirectory],
     );
+    const [useFetchPreview, beginSave, refreshPreview] = useLocalFilePreviewStore((s) => [
+      s.useFetchPreview,
+      s.beginSave,
+      s.refreshPreview,
+    ]);
+    const { error, isHydrated, isLoading, isValidating } = useFetchPreview(target, enabled);
+    const preview = useLocalFilePreview(enabled ? target : undefined);
 
-    const handleSavedContent = useCallback(
-      (saved: string) => {
-        mutate((prev) => (prev && prev.type === 'text' ? { ...prev, content: saved } : prev), {
-          revalidate: false,
-        });
-      },
-      [mutate],
-    );
+    const handleSaveStart = useCallback(() => beginSave(target), [beginSave, target]);
 
-    const handleReload = useCallback(() => mutate(), [mutate]);
+    const handleReload = useCallback(() => refreshPreview(target), [refreshPreview, target]);
 
-    if (isLoading) return <Loading />;
+    // The persisted preview is still being read: paint nothing rather than a
+    // spinner that the cached text replaces a few frames later.
+    if (isLoading) return isHydrated ? <Loading /> : null;
 
-    if (error || !preview) {
+    // Text previews are persisted (stale-while-revalidate): a transiently failed
+    // background refresh keeps the cached text, while a deleted / denied file
+    // evicts it in the store (so `preview` is gone). Any other preview type surfaces the error
+    // (a deleted file / disconnected device), and so does a sandbox — a recycled
+    // sandbox has no file left to show.
+    if (!preview || (error && (sandboxTopicId || preview.type !== 'text'))) {
       return (
         <Center height={'100%'} width={'100%'}>
-          <Empty description={t('workingPanel.localFile.error')} />
+          <Empty
+            description={t(
+              sandboxTopicId
+                ? 'workingPanel.localFile.sandboxUnavailable'
+                : 'workingPanel.localFile.error',
+            )}
+          />
         </Center>
       );
     }
@@ -396,11 +471,43 @@ const ActiveFileView = memo<ActiveFileViewProps>(
       return <ImagePreview blob={preview.blob} filename={filename} />;
     }
 
+    if (preview.type === 'video') {
+      return (
+        <VideoPreview
+          allowExternalFile={allowExternalFilePreview}
+          filePath={filePath}
+          key={filePath}
+          revision={preview.revision}
+          workingDirectory={workingDirectory}
+        />
+      );
+    }
+
+    if (preview.type === 'document') {
+      return (
+        <Suspense fallback={<Loading />}>
+          {/* Key by source + path: without a remount, switching between two files of
+              the same document type reuses the pane instance, whose local
+              loading/parse state isn't reset on blob change — the previous file's
+              rendered content lingers until the new one finishes. */}
+          <DocumentPreview
+            blob={preview.blob}
+            contentType={preview.contentType}
+            filePath={filePath}
+            isLocalFile={!sandboxTopicId && !deviceId && isDesktop}
+            key={`${sandboxTopicId ?? deviceId ?? 'local'}:${filePath}`}
+          />
+        </Suspense>
+      );
+    }
+
     if (preview.type !== 'text') {
       return (
-        <Center height={'100%'} width={'100%'}>
-          <Empty description={t('workingPanel.localFile.binary')} />
-        </Center>
+        <UnsupportedPreview
+          filePath={filePath}
+          isLocalFile={!sandboxTopicId && !deviceId && isDesktop}
+          oversized={preview.type === 'binary' && preview.oversized}
+        />
       );
     }
 
@@ -416,11 +523,15 @@ const ActiveFileView = memo<ActiveFileViewProps>(
         filePath={filePath}
         // Remote files are now editable: saveLocalFile routes the write to the
         // device over RPC (writeProjectFile) just as local files go through IPC.
-        readOnly={false}
+        // Sandbox files stay read-only — there is no write-back transport.
+        readOnly={!!sandboxTopicId}
         reloading={isValidating}
+        resourceBaseUrl={preview.resourceBaseUrl}
+        sandboxTopicId={sandboxTopicId}
+        topicId={topicId}
         workingDirectory={workingDirectory}
         onReload={handleReload}
-        onSaved={handleSavedContent}
+        onSaveStart={handleSaveStart}
       />
     );
   },
@@ -452,6 +563,8 @@ const Body = memo(() => {
         allowExternalFilePreview={activeFile.allowExternalFilePreview}
         deviceId={activeFile.deviceId}
         filePath={activeFile.filePath}
+        sandboxTopicId={activeFile.sandboxTopicId}
+        topicId={activeFile.topicId}
         workingDirectory={activeFile.workingDirectory}
       />
     </Flexbox>

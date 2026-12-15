@@ -1,13 +1,27 @@
 'use client';
 
-import { Center, Flexbox, Icon, Text } from '@lobehub/ui';
-import { Select, useModalContext } from '@lobehub/ui/base-ui';
-import { App, Form, Input } from 'antd';
-import { createStaticStyles, cssVar } from 'antd-style';
+import {
+  Center,
+  createStaticStyles,
+  cssVar,
+  Flexbox,
+  Icon,
+  Input,
+  Select,
+  Text,
+  TextArea,
+  useModalContext,
+} from '@lobehub/ui';
+import { Form, useForm, useWatch } from '@lobehub/ui/form';
+import { CheckIcon } from 'lucide-react';
 import { type FC, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import InlineErrorText from '@/components/InlineErrorText';
+import { type InlineErrorState, toInlineError } from '@/components/InlineErrorText/errorDetail';
+import { ICON_SIZE } from '@/const/iconSize';
 import { agentEvalService } from '@/services/agentEval';
+import { densityVars } from '@/styles/densityVars';
 
 import { DATASET_PRESETS, getPresetsByCategory } from '../../config/datasetPresets';
 
@@ -27,10 +41,80 @@ const CATEGORY_LABELS: Record<string, string> = {
 };
 
 const styles = createStaticStyles(({ css }) => ({
+  // Section heading above a labeled group of fields/cards.
+  sectionLabel: css`
+    font-size: ${cssVar.fontSizeSM};
+    font-weight: 500;
+    color: ${cssVar.colorTextSecondary};
+  `,
+  // Selectable preset card — tonal, bordered, with a hover wash, a visible
+  // focus ring, and a primary-tinted selected state.
+  presetCard: css`
+    cursor: pointer;
+
+    position: relative;
+
+    padding: ${densityVars.contentGap};
+    border: 1px solid ${cssVar.colorBorderSecondary};
+    border-radius: ${cssVar.borderRadius};
+
+    background: ${cssVar.colorBgContainer};
+
+    transition:
+      border-color 0.15s ease,
+      background 0.15s ease;
+
+    &:hover {
+      border-color: ${cssVar.colorBorder};
+      background: ${cssVar.colorFillTertiary};
+    }
+
+    &:focus-visible {
+      outline: 2px solid ${cssVar.colorPrimary};
+      outline-offset: -2px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
+  `,
+  presetCardSelected: css`
+    border-color: ${cssVar.colorPrimaryBorder};
+    background: ${cssVar.colorPrimaryBg};
+
+    &:hover {
+      border-color: ${cssVar.colorPrimaryBorder};
+      background: ${cssVar.colorPrimaryBg};
+    }
+  `,
+  presetGrid: css`
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  `,
   presetIcon: css`
-    border: 1px solid ${cssVar.colorFillTertiary};
+    border: 1px solid ${cssVar.colorBorderSecondary};
     border-radius: ${cssVar.borderRadius};
     background: ${cssVar.colorBgElevated};
+  `,
+  // Required / optional field hint, numbers and field names in mono.
+  presetMeta: css`
+    font-family: ${cssVar.fontFamilyCode};
+    font-size: ${cssVar.fontSizeSM};
+    color: ${cssVar.colorTextTertiary};
+  `,
+  selectedMark: css`
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+
+    color: ${cssVar.colorBgContainer};
+
+    background: ${cssVar.colorPrimary};
   `,
 }));
 
@@ -49,27 +133,25 @@ const DatasetCreateContent: FC<DatasetCreateContentProps> = ({
 }) => {
   const { t } = useTranslation('eval');
   const { close } = useModalContext();
-  const { message } = App.useApp();
-  const [form] = Form.useForm();
+
   const [selectedPreset, setSelectedPreset] = useState<string>('custom');
   const [identifierTouched, setIdentifierTouched] = useState(false);
 
-  const nameValue = Form.useWatch('name', form);
-  const evalModeValue = Form.useWatch('evalMode', form);
-
-  useEffect(() => {
-    if (!identifierTouched && nameValue) {
-      form.setFieldValue('identifier', toIdentifier(nameValue));
-    }
-  }, [nameValue, identifierTouched, form]);
+  /** Submit failure shown below the form; the modal stays open with the user's input. */
+  const [error, setError] = useState<InlineErrorState | null>(null);
 
   const handleFinish = async (values: any) => {
+    setError(null);
     onLoadingChange?.(true);
     try {
       const result = await agentEvalService.createDataset({
         benchmarkId,
         description: values.description,
-        evalConfig: values.evalConfig?.judgePrompt ? values.evalConfig : undefined,
+        evalConfig:
+          (values.evalMode === 'llm-rubric' || values.evalMode === 'rule-checklist') &&
+          values.evalConfig?.judgePrompt
+            ? values.evalConfig
+            : undefined,
         evalMode: values.evalMode || undefined,
         identifier: values.identifier.trim(),
         metadata: {
@@ -83,59 +165,63 @@ const DatasetCreateContent: FC<DatasetCreateContentProps> = ({
         name: result.name,
         preset: selectedPreset,
       });
-    } catch (error: any) {
-      message.error(error?.message || t('dataset.create.error'));
+    } catch (cause) {
+      console.error('Failed to create eval dataset:', cause);
+      setError(toInlineError(t('dataset.create.failedRetry'), cause));
     } finally {
       onLoadingChange?.(false);
     }
   };
 
-  const presetsByCategory = getPresetsByCategory();
-  const currentPreset = DATASET_PRESETS[selectedPreset];
+  const form = useForm({ onSubmit: handleFinish, onValuesChange: () => setError(null) });
+  const nameValue = useWatch(form, 'name');
+  const evalModeValue = useWatch(form, 'evalMode');
 
-  const selectOptions = Object.entries(presetsByCategory)
-    .filter(([_, presets]) => presets.length > 0)
-    .map(([category, presets]) => ({
-      label: CATEGORY_LABELS[category] || category,
-      options: presets.map((preset) => ({
-        label: preset.name,
-        value: preset.id,
-      })),
-    }));
+  useEffect(() => {
+    if (!identifierTouched && nameValue) {
+      form.setValue('identifier', toIdentifier(nameValue));
+    }
+  }, [nameValue, identifierTouched, form]);
+
+  const presetsByCategory = getPresetsByCategory();
+  const orderedCategories = Object.entries(presetsByCategory).filter(
+    ([, presets]) => presets.length > 0,
+  );
 
   return (
-    <Form form={form} layout="vertical" name={formId} onFinish={handleFinish}>
-      <Form.Item
+    <Form form={form} id={formId} layout="vertical">
+      <Form.Field
         label={t('dataset.create.name.label')}
         name="name"
-        rules={[{ message: t('dataset.create.nameRequired'), required: true }]}
+        required={t('dataset.create.nameRequired')}
       >
         <Input placeholder={t('dataset.create.name.placeholder')} />
-      </Form.Item>
+      </Form.Field>
 
-      <Form.Item
+      <Form.Field
         label={t('dataset.create.identifier.label')}
         name="identifier"
-        rules={[{ message: t('dataset.create.identifierRequired'), required: true }]}
+        required={t('dataset.create.identifierRequired')}
       >
         <Input
           placeholder={t('dataset.create.identifier.placeholder')}
+          style={{ fontFamily: cssVar.fontFamilyCode }}
           onChange={() => setIdentifierTouched(true)}
         />
-      </Form.Item>
+      </Form.Field>
 
-      <Form.Item label={t('dataset.create.description.label')} name="description">
-        <Input.TextArea placeholder={t('dataset.create.description.placeholder')} rows={3} />
-      </Form.Item>
+      <Form.Field label={t('dataset.create.description.label')} name="description">
+        <TextArea placeholder={t('dataset.create.description.placeholder')} rows={3} />
+      </Form.Field>
 
-      <Form.Item extra={t('dataset.evalMode.hint')} label={t('evalMode.label')} name="evalMode">
+      <Form.Field extra={t('dataset.evalMode.hint')} label={t('evalMode.label')} name="evalMode">
         <Select
           allowClear
           placeholder={t('evalMode.placeholder')}
           optionRender={(option) => (
-            <Flexbox gap={2} style={{ padding: '4px 0' }}>
+            <Flexbox gap={4} style={{ paddingBlock: 4 }}>
               <div>{option.label}</div>
-              <Text style={{ fontSize: 12 }} type="secondary">
+              <Text fontSize={12} type="secondary">
                 {t(`evalMode.${option.value}.desc` as any)}
               </Text>
             </Flexbox>
@@ -144,70 +230,89 @@ const DatasetCreateContent: FC<DatasetCreateContentProps> = ({
             { label: t('evalMode.equals'), value: 'equals' },
             { label: t('evalMode.contains'), value: 'contains' },
             { label: t('evalMode.llm-rubric'), value: 'llm-rubric' },
+            { label: t('evalMode.rule-checklist'), value: 'rule-checklist' },
             { label: t('evalMode.external'), value: 'external' },
           ]}
         />
-      </Form.Item>
+      </Form.Field>
 
-      {evalModeValue === 'llm-rubric' && (
-        <Form.Item label={t('evalMode.prompt.label')} name={['evalConfig', 'judgePrompt']}>
-          <Input.TextArea placeholder={t('evalMode.prompt.placeholder')} rows={3} />
-        </Form.Item>
+      {(evalModeValue === 'llm-rubric' || evalModeValue === 'rule-checklist') && (
+        <Form.Field label={t('evalMode.prompt.label')} name="evalConfig.judgePrompt">
+          <TextArea placeholder={t('evalMode.prompt.placeholder')} rows={3} />
+        </Form.Field>
       )}
 
-      <Form.Item
-        label={t('dataset.create.preset.label')}
-        extra={
-          currentPreset ? (
-            <Flexbox gap={4} style={{ marginTop: 8 }}>
-              <p style={{ color: cssVar.colorTextSecondary, fontSize: 12, margin: 0 }}>
-                {currentPreset.formatDescription}
-              </p>
-              <div style={{ color: cssVar.colorTextTertiary, fontSize: 12 }}>
-                <strong>Required:</strong> {currentPreset.requiredFields.join(', ')}
-                {currentPreset.optionalFields.length > 0 && (
-                  <>
-                    {' · '}
-                    <strong>Optional:</strong> {currentPreset.optionalFields.join(', ')}
-                  </>
-                )}
-              </div>
-            </Flexbox>
-          ) : null
-        }
-      >
-        <Select
-          options={selectOptions}
-          placeholder="Select a preset"
-          value={selectedPreset}
-          optionRender={(option) => {
-            const preset = DATASET_PRESETS[option.value as string];
-            if (!preset) return option.label;
+      {/* Preset picker — selectable cards grouped by category, the bold upgrade
+          over the previous single dropdown. */}
+      <Flexbox gap={12} style={{ marginBlockStart: 4 }}>
+        <span className={styles.sectionLabel}>{t('dataset.create.preset.label')}</span>
+        {orderedCategories.map(([category, presets]) => (
+          <Flexbox gap={8} key={category}>
+            <Text color={cssVar.colorTextTertiary} fontSize={12}>
+              {CATEGORY_LABELS[category] || category}
+            </Text>
+            <div className={styles.presetGrid}>
+              {presets.map((preset) => {
+                const isSelected = selectedPreset === preset.id;
+                return (
+                  <div
+                    aria-pressed={isSelected}
+                    className={`${styles.presetCard} ${isSelected ? styles.presetCardSelected : ''}`}
+                    key={preset.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setSelectedPreset(preset.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedPreset(preset.id);
+                      }
+                    }}
+                  >
+                    <Flexbox horizontal align="flex-start" gap={12}>
+                      <Center className={styles.presetIcon} flex="none" height={36} width={36}>
+                        <Icon icon={preset.icon} size={ICON_SIZE.lg} />
+                      </Center>
+                      <Flexbox flex={1} gap={2} style={{ minWidth: 0 }}>
+                        <Text ellipsis weight={500}>
+                          {preset.name}
+                        </Text>
+                        <Text ellipsis color={cssVar.colorTextTertiary} fontSize={12}>
+                          {preset.description}
+                        </Text>
+                      </Flexbox>
+                      {isSelected && (
+                        <span className={styles.selectedMark}>
+                          <Icon icon={CheckIcon} size={ICON_SIZE.xs} />
+                        </span>
+                      )}
+                    </Flexbox>
+                  </div>
+                );
+              })}
+            </div>
+          </Flexbox>
+        ))}
 
-            return (
-              <Flexbox
-                horizontal
-                align="flex-start"
-                gap={12}
-                style={{ overflow: 'hidden', width: '100%' }}
-              >
-                <Center className={styles.presetIcon} flex="none" height={40} width={40}>
-                  <Icon icon={preset.icon} size={18} />
-                </Center>
-                <Flexbox flex={1} gap={2} style={{ minWidth: 0, overflow: 'hidden' }}>
-                  <Text ellipsis style={{ fontSize: 14, fontWeight: 500 }}>
-                    {preset.name}
-                  </Text>
-                  <Text ellipsis style={{ fontSize: 12 }} type="secondary">
-                    {preset.description}
-                  </Text>
-                </Flexbox>
-              </Flexbox>
-            );
-          }}
-          onChange={(value) => setSelectedPreset(value)}
-        />
-      </Form.Item>
+        {DATASET_PRESETS[selectedPreset] && (
+          <Flexbox gap={4} style={{ marginBlockStart: 4 }}>
+            <Text fontSize={12} type="secondary">
+              {DATASET_PRESETS[selectedPreset].formatDescription}
+            </Text>
+            <Text className={styles.presetMeta}>
+              <strong>Required:</strong> {DATASET_PRESETS[selectedPreset].requiredFields.join(', ')}
+              {DATASET_PRESETS[selectedPreset].optionalFields.length > 0 && (
+                <>
+                  {' · '}
+                  <strong>Optional:</strong>{' '}
+                  {DATASET_PRESETS[selectedPreset].optionalFields.join(', ')}
+                </>
+              )}
+            </Text>
+          </Flexbox>
+        )}
+      </Flexbox>
+      {error && <InlineErrorText detail={error.detail}>{error.summary}</InlineErrorText>}
     </Form>
   );
 };

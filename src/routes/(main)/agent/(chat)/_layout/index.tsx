@@ -1,38 +1,17 @@
 'use client';
 
-import { Flexbox } from '@lobehub/ui';
-import { memo } from 'react';
 import { Outlet } from 'react-router';
 
+import { RenderProfiler } from '@/components/RenderProfiler';
+import ConversationWorkspace from '@/features/Conversation/Workspace';
 import ChatHeader from '@/routes/(main)/agent/features/Conversation/Header';
-import AgentWorkingSidebar from '@/routes/(main)/agent/features/Conversation/WorkingSidebar';
-import Portal from '@/routes/(main)/agent/features/Portal';
 
-import HeaderSlot from './HeaderSlot';
-
-const ChatLayout = memo(() => {
-  return (
-    <HeaderSlot.Provider>
-      <Flexbox
-        horizontal
-        flex={1}
-        height={'100%'}
-        style={{ minHeight: 0, overflow: 'hidden', position: 'relative' }}
-        width={'100%'}
-      >
-        <Flexbox flex={1} style={{ minHeight: 0, minWidth: 0 }}>
-          <ChatHeader />
-          <Flexbox flex={1} style={{ minHeight: 0, position: 'relative' }}>
-            <Outlet />
-          </Flexbox>
-        </Flexbox>
-        <Portal />
-        <AgentWorkingSidebar />
-      </Flexbox>
-    </HeaderSlot.Provider>
-  );
-});
-
-ChatLayout.displayName = 'ChatLayout';
+const ChatLayout = () => (
+  <RenderProfiler region={'conversation'}>
+    <ConversationWorkspace header={<ChatHeader />}>
+      <Outlet />
+    </ConversationWorkspace>
+  </RenderProfiler>
+);
 
 export default ChatLayout;

@@ -1,18 +1,22 @@
 // @vitest-environment node
 import type { VerifyCheckItem } from '@lobechat/types';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { getTestDB } from '../../core/getTestDB';
 import {
+  acceptances,
   agentOperations,
   llmGenerationTracing,
   users,
   verifyCheckResults,
+  verifyEvidence,
   verifyRuns,
 } from '../../schemas';
 import type { LobeChatDatabase } from '../../type';
 import { AgentOperationModel } from '../agentOperation';
 import { VerifyCheckResultModel } from '../verifyCheckResult';
+import { VerifyEvidenceModel } from '../verifyEvidence';
 import { VerifyRunModel } from '../verifyRun';
 
 const serverDB: LobeChatDatabase = await getTestDB();
@@ -43,9 +47,11 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await serverDB.delete(verifyEvidence);
   await serverDB.delete(verifyCheckResults);
   await serverDB.delete(llmGenerationTracing);
   await serverDB.delete(verifyRuns);
+  await serverDB.delete(acceptances);
   await serverDB.delete(agentOperations);
   await serverDB.delete(users);
 });
@@ -104,6 +110,32 @@ describe('VerifyCheckResultModel', () => {
 
     const row = await model.findById(created.id);
     expect(row).toMatchObject({ status: 'failed', verdict: 'failed' });
+  });
+
+  it('delete removes a row by id and cascades its evidence, scoped to the user', async () => {
+    const model = new VerifyCheckResultModel(serverDB, userId);
+    const created = await model.create({
+      checkItemId: 'a',
+      checkItemIndex: 0,
+      verifierType: 'llm',
+      verifyRunId,
+    });
+    const evidenceModel = new VerifyEvidenceModel(serverDB, userId);
+    const evidence = await evidenceModel.create({
+      checkResultId: created.id,
+      content: 'observed',
+      type: 'text',
+    });
+
+    // a different user must not be able to delete the row
+    await new VerifyCheckResultModel(serverDB, 'someone-else').delete(created.id);
+    expect(await model.findById(created.id)).toBeDefined();
+
+    await model.delete(created.id);
+
+    expect(await model.findById(created.id)).toBeUndefined();
+    // evidence cascades via the check_result_id FK
+    expect(await evidenceModel.findById(evidence.id)).toBeUndefined();
   });
 
   it('backfillTracingId fills NULL tracing ids for the named items only and is idempotent', async () => {
@@ -171,6 +203,47 @@ describe('VerifyCheckResultModel', () => {
     expect(second.id).toBe(first.id);
     expect(second.verdict).toBe('passed');
     expect(await model.listByRun(verifyRunId)).toHaveLength(1);
+  });
+
+  it('upsertByCheckItem clears an optional field on null but keeps it on undefined', async () => {
+    const model = new VerifyCheckResultModel(serverDB, userId);
+
+    const first = await model.upsertByCheckItem({
+      checkItemId: 'c1',
+      status: 'failed',
+      suggestion: 'fix the padding',
+      toulmin: { evidence: 'padding was 4px' },
+      verdict: 'failed',
+      verifierType: 'agent',
+      verifyRunId,
+    });
+    expect(first.suggestion).toBe('fix the padding');
+
+    // undefined → the conflict UPDATE skips the column, prior value survives
+    await model.upsertByCheckItem({
+      checkItemId: 'c1',
+      status: 'passed',
+      verdict: 'passed',
+      verifierType: 'agent',
+      verifyRunId,
+    });
+    let row = await model.findById(first.id);
+    expect(row?.suggestion).toBe('fix the padding');
+    expect(row?.toulmin).toEqual({ evidence: 'padding was 4px' });
+
+    // explicit null → the column is set to NULL (the full-replace path)
+    await model.upsertByCheckItem({
+      checkItemId: 'c1',
+      status: 'passed',
+      suggestion: null,
+      toulmin: null,
+      verdict: 'passed',
+      verifierType: 'agent',
+      verifyRunId,
+    });
+    row = await model.findById(first.id);
+    expect(row?.suggestion).toBeNull();
+    expect(row?.toulmin).toBeNull();
   });
 
   it('rejects upserting a colliding check item into another user run', async () => {
@@ -283,5 +356,134 @@ describe('VerifyRunModel plan', () => {
     expect((await new VerifyRunModel(serverDB, userId).findByOperation(operationId))?.id).toBe(
       verifyRunId,
     );
+  });
+});
+
+describe('VerifyCheckResultModel.writeDisputeIfOpen', () => {
+  const later = () => new Date(Date.now() + 60_000);
+  const earlier = () => new Date(Date.now() - 60_000);
+  const seed = async (metadata?: Record<string, unknown>) => {
+    const model = new VerifyCheckResultModel(serverDB, userId);
+    const row = await model.create({
+      checkItemId: 'item-1',
+      checkItemIndex: 0,
+      metadata,
+      verifierType: 'llm',
+      verifyRunId,
+    });
+    return { model, row };
+  };
+  const note = { filedAt: 'now', kind: 'missed_evidence', reason: 'see it' };
+
+  it('writes only the dispute key, keeping the rest of the metadata', async () => {
+    const { model, row } = await seed({ visualization: { schemaVersion: 1 } });
+
+    expect(await model.writeDisputeIfOpen(row.id, note, { staleBefore: earlier() })).toBeDefined();
+    expect((await model.findById(row.id))?.metadata).toEqual({
+      dispute: note,
+      visualization: { schemaVersion: 1 },
+    });
+  });
+
+  it('refuses to replace a decided ruling', async () => {
+    const ruled = {
+      arbitration: { decidedAt: 'then', outcome: 'overruled', votes: [] },
+      filedAt: 'then',
+      kind: 'invalid_criterion',
+      reason: 'x',
+    };
+    const { model, row } = await seed({ dispute: ruled });
+
+    expect(
+      await model.writeDisputeIfOpen(row.id, note, { staleBefore: earlier() }),
+    ).toBeUndefined();
+    expect((await model.findById(row.id))?.metadata).toEqual({ dispute: ruled });
+  });
+
+  it('lets only one of two concurrent claims through', async () => {
+    const { model, row } = await seed();
+    const claim = (since: string) =>
+      model.writeDisputeIfOpen(
+        row.id,
+        { arbitratingSince: since, filedAt: since, kind: 'invalid_criterion', reason: since },
+        { staleBefore: earlier() },
+      );
+
+    const results = await Promise.all([
+      claim(new Date().toISOString()),
+      claim(later().toISOString()),
+    ]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+  });
+
+  it('lets the claim holder write the ruling, and anyone in once the claim is stale', async () => {
+    const since = new Date().toISOString();
+    const { model, row } = await seed({
+      dispute: { arbitratingSince: since, filedAt: since, kind: 'invalid_criterion', reason: 'x' },
+    });
+
+    // Someone else is held off while the claim is fresh.
+    expect(
+      await model.writeDisputeIfOpen(row.id, note, { staleBefore: earlier() }),
+    ).toBeUndefined();
+    // The holder writes through its own claim.
+    const ruling = {
+      filedAt: since,
+      kind: 'invalid_criterion',
+      reason: 'x',
+      arbitration: { outcome: 'undecided' },
+    };
+    expect(
+      await model.writeDisputeIfOpen(row.id, ruling, { holder: since, staleBefore: earlier() }),
+    ).toBeDefined();
+
+    // A claim older than staleBefore no longer blocks a new filing.
+    await model.writeDisputeIfOpen(
+      row.id,
+      { arbitratingSince: since, filedAt: since, kind: 'invalid_criterion', reason: 'x' },
+      { holder: since, staleBefore: earlier() },
+    );
+    expect(await model.writeDisputeIfOpen(row.id, note, { staleBefore: later() })).toBeDefined();
+  });
+
+  /**
+   * Regression: a round that settled (or was accepted) while a panel was ruling
+   * still took the late ruling.
+   */
+  it.each([
+    ['settled', { status: 'failed' as const }],
+    ['decided by a person', { userDecision: 'accept' }],
+  ])('refuses once the round is %s', async (_label, patch) => {
+    const { model, row } = await seed();
+    await serverDB.update(verifyRuns).set(patch).where(eq(verifyRuns.id, verifyRunId));
+
+    expect(
+      await model.writeDisputeIfOpen(row.id, note, { staleBefore: earlier() }),
+    ).toBeUndefined();
+  });
+
+  it('refuses once the Acceptance is accepted', async () => {
+    const { model, row } = await seed();
+    const [acceptance] = await serverDB
+      .insert(acceptances)
+      .values({ status: 'accepted', subjectId: 'task-1', subjectType: 'task', userId })
+      .returning();
+    await serverDB
+      .update(verifyRuns)
+      .set({ acceptanceId: acceptance.id, roundIndex: 1 })
+      .where(eq(verifyRuns.id, verifyRunId));
+
+    expect(
+      await model.writeDisputeIfOpen(row.id, note, { staleBefore: earlier() }),
+    ).toBeUndefined();
+  });
+
+  it('is scoped to the owner', async () => {
+    const { row } = await seed();
+    const other = new VerifyCheckResultModel(serverDB, 'someone-else');
+
+    expect(
+      await other.writeDisputeIfOpen(row.id, note, { staleBefore: earlier() }),
+    ).toBeUndefined();
   });
 });

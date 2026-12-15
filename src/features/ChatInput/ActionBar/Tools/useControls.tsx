@@ -1,43 +1,44 @@
+import { MemoryManifest } from '@lobechat/builtin-tool-memory';
+import { WebBrowsingManifest } from '@lobechat/builtin-tool-web-browsing';
+import { isOnDemandBuiltinTool } from '@lobechat/builtin-tools';
+import { getConnectorCatalog } from '@lobechat/const';
 import {
-  COMPOSIO_APP_TYPES,
-  LOBEHUB_SKILL_PROVIDERS,
-  RECOMMENDED_SKILLS,
-  RecommendedSkillType,
-} from '@lobechat/const';
+  parsePluginEntry,
+  resolveToolMode,
+  setBuiltinPluginMode,
+  upsertConnectorEnabled,
+  upsertPluginMode,
+} from '@lobechat/types';
 import type { ItemType } from '@lobehub/ui';
-import { Avatar, Icon, Popover, SearchBar, stopPropagation, Tag, Tooltip } from '@lobehub/ui';
-import { confirmModal } from '@lobehub/ui/base-ui';
+import { Avatar, confirmModal, Icon, Popover, Tag, Tooltip } from '@lobehub/ui';
 import { McpIcon, SkillsIcon } from '@lobehub/ui/icons';
-import { Switch } from 'antd';
-import { createStaticStyles, cssVar, cx } from 'antd-style';
+import * as stylex from '@stylexjs/stylex';
 import isEqual from 'fast-deep-equal';
 import {
   BadgeCheck,
+  Ban,
   Check,
-  ChevronDown,
-  ChevronRight,
   MoreHorizontal,
   Package,
-  Pin,
   Settings,
-  Store,
   Trash2,
   Wrench,
   Zap,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { CustomConnectorModal } from '@/features/Connectors';
-import DevModal from '@/features/PluginDevModal';
-import { createSkillStoreModal } from '@/features/SkillStore';
+import { ICON_SIZE } from '@/const/iconSize';
+import { buildAgentProfileTabPath } from '@/features/AgentProfileTabs/tabOptions';
+import { openLegacyPluginMigrationModal } from '@/features/Connectors/CustomConnectorModal/imperative';
+import { useConnectorConfigure } from '@/features/Connectors/CustomConnectorModal/useConnectorConfigure';
 import { useWorkspaceAwareNavigate } from '@/features/Workspace/useWorkspaceAwareNavigate';
-import { useCheckPluginsIsInstalled } from '@/hooks/useCheckPluginsIsInstalled';
 import { useFetchInstalledPlugins } from '@/hooks/useFetchInstalledPlugins';
 import { usePermission } from '@/hooks/usePermission';
 import { useAgentStore } from '@/store/agent';
 import { agentByIdSelectors, chatConfigByIdSelectors } from '@/store/agent/selectors';
+import { aiModelSelectors, useAiInfraStore } from '@/store/aiInfra';
 import { serverConfigSelectors, useServerConfigStore } from '@/store/serverConfig';
 import { useToolStore } from '@/store/tool';
 import {
@@ -48,22 +49,32 @@ import {
   pluginSelectors,
 } from '@/store/tool/selectors';
 import { ComposioServerStatus } from '@/store/tool/slices/composioStore';
-import { connectorSelectors } from '@/store/tool/slices/connector';
+import type { ConnectorWithTools } from '@/store/tool/slices/connector/types';
 import { LobehubSkillStatus } from '@/store/tool/slices/lobehubSkillStore/types';
 
 import { useAgentId } from '../../hooks/useAgentId';
+import { useEffectiveModel } from '../../hooks/useEffectiveModel';
 import { useUpdateAgentConfig } from '../../hooks/useUpdateAgentConfig';
+import { closeToolDetailPopovers } from '../components/useDetailPopoverState';
+import { MemoryEffortControl } from '../Memory/Controls';
+import { useMemoryEnabled } from '../Memory/useMemoryEnabled';
+import { SearchAdvancedControls } from '../Search/Controls';
+import { useAgentMenuConnectors, useUnpinDeletedConnector } from './agentMenuConnectors';
+import { isCapabilityTool, resolveCapabilityConfigPatch } from './capabilityTools';
 import ComposioServerItem from './ComposioServerItem';
 import ComposioSkillIcon from './ComposioSkillIcon';
+import { DETAIL_ICON_SIZE, SKILL_ICON_SIZE } from './constants';
+import { resolveImplicitMode } from './librarySkillPolicy';
 import LobehubSkillIcon from './LobehubSkillIcon';
 import LobehubSkillServerItem from './LobehubSkillServerItem';
-import MarketAgentSkillPopoverContent from './MarketAgentSkillPopoverContent';
-import MarketSkillIcon from './MarketSkillIcon';
-import ToolItem from './ToolItem';
+import PrivateConnectorTag from './PrivateConnectorTag';
+import SkillRow from './SkillRow';
 import ToolItemDetailPopover from './ToolItemDetailPopover';
-
-const SKILL_ICON_SIZE = 18;
-const CLOSE_TOOL_DETAIL_POPOVER_EVENT = 'lobe-chat-tool-detail-popover-close';
+import { ToolPickerHeader } from './ToolPickerHeader';
+import { useActivationSets } from './useActivationSets';
+import { useCliConnectorItems } from './useCliConnectorItems';
+import { styles } from './useControls.styles';
+import { usePluginRowUninstall } from './usePluginRowUninstall';
 
 const officialTag = (
   <Tooltip placement={'top'} title={'LobeHub'}>
@@ -71,7 +82,13 @@ const officialTag = (
   </Tooltip>
 );
 
-type SkillPolicyMode = 'auto' | 'pinned';
+type SkillPolicyMode = 'auto' | 'disabled';
+
+// Capability rows offer the same three states as any other skill row. A model whose
+// built-in search can never be turned off has no Disabled state to offer — the write
+// would be overridden by the runtime — so its search row keeps Pinned/Auto only.
+const CAPABILITY_MODES: SkillPolicyMode[] = ['auto', 'disabled'];
+const CAPABILITY_MODES_WITHOUT_DISABLE: SkillPolicyMode[] = ['auto'];
 
 interface SkillDeleteConfig {
   displayName: string;
@@ -82,430 +99,188 @@ interface SkillConfigureConfig {
   onConfigure: () => void;
 }
 
+interface SkillPolicyMenuOptions {
+  configureConfig?: SkillConfigureConfig;
+  /**
+   * @default 'auto'
+   */
+  defaultMode?: SkillPolicyMode;
+  deleteConfig?: SkillDeleteConfig;
+  /**
+   * Hide the activation options and show only the configure/delete actions. Used
+   * for integrations that exist but aren't connected yet (pending auth /
+   * re-authorize), where activation is meaningless but the user still needs a way
+   * to remove the entry.
+   */
+  deleteOnly?: boolean;
+  /**
+   * Activation state for rows whose on/off is NOT stored in `agents.plugins` —
+   * memory and web search derive it from chatConfig, so reading the plugin list
+   * would report the wrong state for them.
+   */
+  modeOverride?: SkillPolicyMode;
+  /**
+   * Capability settings rendered under the activation options (e.g. the memory
+   * effort level), so a capability row keeps its tuning after leaving the "+"
+   * menu. The block owns the separator above itself and renders nothing when it
+   * has nothing to show, so the panel never keeps a divider over empty space.
+   */
+  panelExtra?: ReactNode;
+  /**
+   * @default ['auto', 'disabled']
+   */
+  supportedModes?: SkillPolicyMode[];
+}
+
 type SkillMenuItem = NonNullable<ItemType> & {
   extra?: ReactNode;
   popoverContent?: ReactNode;
   searchText?: string;
+  canDisable?: boolean;
+  unavailableMcp?: ConnectorWithTools;
+  optionTitle?: ReactNode;
+  optionIcon?: ReactNode;
+  detailContent?: ReactNode;
 };
 
-const styles = createStaticStyles(({ css }) => ({
-  activationGroupHeader: css`
-    cursor: pointer;
-
-    display: flex;
-    gap: 12px;
-    align-items: center;
-    justify-content: space-between;
-
-    width: 100%;
-    min-width: 0;
-    padding-block: 4px;
-  `,
-  activationGroupChevron: css`
-    display: flex;
-    flex: none;
-    align-items: center;
-    justify-content: center;
-
-    width: 24px;
-    height: 24px;
-
-    color: ${cssVar.colorTextTertiary};
-  `,
-  activationGroupTitle: css`
-    display: flex;
-    gap: 7px;
-    align-items: center;
-
-    min-width: 0;
-    min-height: 18px;
-  `,
-  activationGroupTitleBlock: css`
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    min-width: 0;
-  `,
-  activationGroupTitleText: css`
-    overflow: hidden;
-
-    min-width: 0;
-
-    font-size: 14px;
-    font-weight: 500;
-    color: ${cssVar.colorText};
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  `,
-  count: css`
-    flex: none;
-    color: ${cssVar.colorTextTertiary};
-  `,
-  activationGroupActions: css`
-    display: flex;
-    flex: none;
-    gap: 8px;
-    align-items: center;
-  `,
-  switchWrap: css`
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-  `,
-  iconAuto: css`
-    color: ${cssVar.colorInfo};
-  `,
-  iconDefault: css`
-    color: ${cssVar.colorTextTertiary};
-  `,
-  iconPinned: css`
-    color: ${cssVar.colorInfo};
-  `,
-  fixedIndicator: css`
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    justify-content: center;
-
-    width: 24px;
-    height: 24px;
-
-    color: ${cssVar.colorTextQuaternary};
-  `,
-  policyButton: css`
-    cursor: pointer;
-
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    border: 0;
-    border-radius: 6px;
-
-    color: ${cssVar.colorTextTertiary};
-
-    background: transparent;
-
-    transition:
-      color 0.2s,
-      background 0.2s;
-
-    &:hover {
-      color: ${cssVar.colorTextSecondary};
-      background: ${cssVar.colorFillTertiary};
-    }
-
-    &:disabled {
-      cursor: not-allowed;
-      opacity: 0.45;
-      background: transparent;
-    }
-  `,
-  deleteButton: css`
-    cursor: pointer;
-
-    display: flex;
-    gap: 10px;
-    align-items: center;
-
-    width: 100%;
-    min-height: 36px;
-    padding-block: 8px;
-    padding-inline: 10px;
-    border: 0;
-    border-radius: 6px;
-
-    font-size: 14px;
-    line-height: 20px;
-    color: ${cssVar.colorError};
-
-    background: transparent;
-
-    transition: background 150ms ${cssVar.motionEaseOut};
-
-    &:hover {
-      background: ${cssVar.colorErrorBg};
-    }
-
-    &:disabled {
-      cursor: not-allowed;
-      opacity: 0.45;
-      background: transparent;
-    }
-  `,
-  deleteDivider: css`
-    height: 1px;
-    margin-block: 2px;
-    margin-inline: 4px;
-    background: ${cssVar.colorBorderSecondary};
-  `,
-  deleteIcon: css`
-    color: ${cssVar.colorError};
-  `,
-  policyCheck: css`
-    display: flex;
-    flex: none;
-    align-items: center;
-    justify-content: center;
-
-    width: 16px;
-    height: 16px;
-
-    color: ${cssVar.colorInfo};
-  `,
-  policyItem: css`
-    cursor: pointer;
-
-    display: flex;
-    gap: 10px;
-    align-items: center;
-
-    width: 100%;
-    min-height: 36px;
-    padding-block: 8px;
-    padding-inline: 10px;
-    border: 0;
-    border-radius: 6px;
-
-    font-size: 14px;
-    line-height: 20px;
-    color: ${cssVar.colorText};
-
-    background: transparent;
-
-    transition: background 150ms ${cssVar.motionEaseOut};
-
-    &:hover {
-      background: ${cssVar.colorFillTertiary};
-    }
-
-    &:disabled {
-      cursor: not-allowed;
-      opacity: 0.45;
-      background: transparent;
-    }
-  `,
-  policyItemIcon: css`
-    display: flex;
-    flex: none;
-    align-items: center;
-    justify-content: center;
-
-    width: 16px;
-    height: 16px;
-  `,
-  policyPanel: css`
-    min-width: 132px;
-    padding: 4px;
-    border-radius: ${cssVar.borderRadius};
-
-    background: ${cssVar.colorBgElevated};
-    box-shadow:
-      0 0 15px 0 #00000008,
-      0 2px 30px 0 #00000014;
-  `,
-  policyText: css`
-    flex: 1;
-    text-align: start;
-  `,
-  toolLabel: css`
-    display: flex;
-    flex: 1;
-    gap: 6px;
-    align-items: center;
-
-    min-width: 0;
-  `,
-  toolLabelText: css`
-    overflow: hidden;
-    flex: 0 1 auto;
-
-    min-width: 0;
-
-    line-height: 1.4;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  `,
-  toolRow: css`
-    display: flex;
-    gap: 16px;
-    align-items: center;
-    justify-content: space-between;
-
-    width: 100%;
-    min-width: 0;
-  `,
-  toolTrailing: css`
-    display: inline-flex;
-    flex: none;
-    gap: 8px;
-    align-items: center;
-  `,
-  typeTag: css`
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-
-    padding-block: 1px;
-    padding-inline: 4px;
-    border: 1px solid ${cssVar.colorBorderSecondary};
-    border-radius: 4px;
-
-    color: ${cssVar.colorTextTertiary};
-
-    background: ${cssVar.colorFillQuaternary};
-  `,
-  addSkillRow: css`
-    cursor: pointer;
-
-    display: flex;
-    gap: 8px;
-    align-items: center;
-
-    /* width: 320px + margin-inline: -12px anchors the submenu to 320px so it
-       matches the attachment submenu, and lets the row break out of the footer's
-       12px inline padding to span full width; padding-inline: 12px then re-aligns
-       the icon/text to the same column as the menu rows above. */
-    width: 320px;
-    min-height: 32px;
-    margin-inline: -12px;
-    padding-inline: 12px;
-    border: 0;
-    border-radius: 6px;
-
-    font-size: 14px;
-    color: ${cssVar.colorText};
-
-    background: transparent;
-
-    transition: background 150ms ${cssVar.motionEaseOut};
-
-    &:hover {
-      background: ${cssVar.colorFillTertiary};
-    }
-
-    /* The footer adds 8px block padding; cancel it on the last action row so the
-       bottom row sits flush against the popup edge instead of leaving a gap. */
-    &:last-child {
-      margin-block-end: -8px;
-    }
-  `,
-  addSkillLabel: css`
-    flex: 1;
-    text-align: start;
-  `,
-}));
-
-export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = {}) => {
+export const useControls = ({
+  closeDropdown,
+  detailPlacement,
+  enabledOnly = false,
+  headerAction,
+}: {
+  closeDropdown?: () => void;
+  detailPlacement?: 'leftTop' | 'rightTop';
+  enabledOnly?: boolean;
+  headerAction?: ReactNode;
+} = {}) => {
   const { t } = useTranslation('setting');
   const agentId = useAgentId();
   const navigate = useWorkspaceAwareNavigate();
-  const { updateAgentChatConfig } = useUpdateAgentConfig();
-  const [pinnedOpen, setPinnedOpen] = useState(true);
-  const [autoOpen, setAutoOpen] = useState(true);
+  const { updateAgentConfig } = useUpdateAgentConfig();
+  const [filter, setFilter] = useState<SkillPolicyMode>('auto');
   const [policyOpenId, setPolicyOpenId] = useState<string | null>(null);
   const [searchKeyword, setSearchKeyword] = useState('');
-  const [autoModeLoading, setAutoModeLoading] = useState(false);
   const { allowed: canEdit } = usePermission('edit_own_content');
   const list = useToolStore(pluginSelectors.installedPluginMetaList, isEqual);
-  const [
-    uninstallPlugin,
-    removeComposioConnection,
-    deleteAgentSkill,
-    installCustomPlugin,
-    updateNewCustomPlugin,
-    uninstallBuiltinTool,
-    deleteConnector,
-  ] = useToolStore((s) => [
-    s.uninstallCustomPlugin,
+  const uninstallPluginRow = usePluginRowUninstall();
+  const [removeComposioConnection, deleteConnector] = useToolStore((s) => [
     s.removeComposioConnection,
-    s.deleteAgentSkill,
-    s.installCustomPlugin,
-    s.updateNewCustomPlugin,
-    s.uninstallBuiltinTool,
     s.deleteConnector,
   ]);
-  const [editingPluginId, setEditingPluginId] = useState<string | null>(null);
-  const [editingConnectorDbId, setEditingConnectorDbId] = useState<string | null>(null);
-  const editingCustomPlugin = useToolStore(
-    pluginSelectors.getCustomPluginById(editingPluginId ?? ''),
-    isEqual,
+  const rawPlugins = useAgentStore(
+    (s) => agentByIdSelectors.getAgentConfigById(agentId)(s)?.plugins,
   );
-  const [checked, togglePlugin] = useAgentStore((s) => [
-    agentByIdSelectors.getAgentPluginsById(agentId)(s),
-    s.togglePlugin,
-  ]);
-  const checkedSet = useMemo(() => new Set(checked), [checked]);
-  // In manual skill-activate mode, surface hidden builtin tools (web-browsing,
-  // cloud-sandbox, knowledge-base, etc.) so users can explicitly enable/disable them.
-  // In auto mode the activator handles those tools transparently, so they remain hidden.
-  // NOTE: must read by `agentId` (not via the activeAgentId-based selector) so that
-  // embedded / group-member chat inputs render the right agent's mode.
-  const isManualSkillMode = useAgentStore(
-    (s) => chatConfigByIdSelectors.getSkillActivateModeById(agentId)(s) === 'manual',
+  const marketAgentSkills = useToolStore(agentSkillsSelectors.getMarketAgentSkills, isEqual);
+  const userAgentSkills = useToolStore(agentSkillsSelectors.getUserAgentSkills, isEqual);
+  const discoverBuiltins = useAgentStore(
+    (s) =>
+      resolveToolMode(agentByIdSelectors.getAgentConfigById(agentId)(s)?.chatConfig) === 'agent',
   );
-  const isAutoSkillMode = !isManualSkillMode;
-  const builtinList = useToolStore(
-    isManualSkillMode
-      ? builtinToolSelectors.metaListIncludingHidden
-      : builtinToolSelectors.metaList,
-    isEqual,
+  const { connectedConnectorIds, connectorIds, disabledIdSet, optInIds } = useActivationSets(
+    agentId,
+    rawPlugins,
+    discoverBuiltins,
   );
-  // Application-fixed tools (always-on, not user-controllable, e.g. lobe-agent).
-  // Rendered read-only at the top of the "Pinned" section so users can see what the
-  // app keeps active for every conversation. Mode-aware: in manual skill-activate mode the
-  // discovery tools the engine strips (activator, skill-store) are dropped from the list.
-  const fixedDisplayList = useToolStore(
-    builtinToolSelectors.fixedDisplayMetaList({ isManualMode: isManualSkillMode }),
-    isEqual,
+  const builtinList = useToolStore(builtinToolSelectors.metaListIncludingHidden, isEqual);
+
+  // Memory and web browsing are runtime-managed builtin tools: `hidden` keeps them
+  // out of `metaList`, and the shared engine rules force their enabled state from
+  // chatConfig rather than from `agents.plugins`. They still belong in the Tools
+  // popover's activation list, so their policy is derived from — and written back
+  // to — that same chatConfig. One source of truth keeps every other reader of it
+  // (memory injection, the search wiring) in agreement with this list.
+  const isMemoryCapabilityEnabled = useMemoryEnabled(agentId);
+  const { model, provider } = useEffectiveModel(agentId);
+  const searchMode = useAgentStore((s) => chatConfigByIdSelectors.getSearchModeById(agentId)(s));
+  const isModelBuiltinSearchInternal = useAiInfraStore(
+    aiModelSelectors.isModelBuiltinSearchInternal(model, provider),
   );
-  const plugins = useAgentStore((s) => agentByIdSelectors.getAgentPluginsById(agentId)(s));
+  // A model whose built-in search can never be turned off has no Disabled state to
+  // offer — the action would write a config the runtime keeps overriding.
+  const isSearchCapabilityEnabled = isModelBuiltinSearchInternal || searchMode !== 'off';
+  const searchCapabilityModes = isModelBuiltinSearchInternal
+    ? CAPABILITY_MODES_WITHOUT_DISABLE
+    : CAPABILITY_MODES;
+  const disabledCapabilityIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!isMemoryCapabilityEnabled) ids.add(MemoryManifest.identifier);
+    if (!isSearchCapabilityEnabled) ids.add(WebBrowsingManifest.identifier);
+    return ids;
+  }, [isMemoryCapabilityEnabled, isSearchCapabilityEnabled]);
 
   const updateSkillPolicy = useCallback(
     async (id: string, mode: SkillPolicyMode) => {
-      if (!canEdit) return;
-      const shouldPin = mode === 'pinned';
-      if (checkedSet.has(id) === shouldPin) return;
-
-      await togglePlugin(id, shouldPin);
+      if (!canEdit || !agentId) return;
+      const state = useAgentStore.getState();
+      const plugins = agentByIdSelectors.getAgentConfigById(agentId)(state)?.plugins;
+      const patch = isCapabilityTool(id) ? resolveCapabilityConfigPatch(id, mode) : undefined;
+      if (patch) {
+        // Capabilities have their own source of truth. Remove any old plugin
+        // override in the same write, without touching unrelated choices.
+        const hasLegacyEntry = plugins?.some((entry) => parsePluginEntry(entry).identifier === id);
+        await updateAgentConfig({
+          chatConfig: patch,
+          ...(hasLegacyEntry && { plugins: upsertPluginMode(plugins, id, 'auto') }),
+        });
+      } else {
+        await updateAgentConfig({
+          plugins: isOnDemandBuiltinTool(id)
+            ? setBuiltinPluginMode(plugins, id, mode)
+            : connectorIds.has(id)
+              ? upsertConnectorEnabled(plugins, id, mode === 'auto')
+              : upsertPluginMode(
+                  plugins,
+                  id,
+                  mode,
+                  mode === 'auto' && !discoverBuiltins
+                    ? 'disabled'
+                    : resolveImplicitMode(id, optInIds),
+                ),
+        });
+      }
     },
-    [canEdit, checkedSet, togglePlugin],
+    [agentId, canEdit, connectorIds, discoverBuiltins, optInIds, updateAgentConfig],
   );
 
   const openSkillPolicyMenu = useCallback((id: string) => {
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new Event(CLOSE_TOOL_DETAIL_POPOVER_EVENT));
-    }
+    closeToolDetailPopovers();
     setPolicyOpenId(id);
   }, []);
 
   const renderPolicyMenu = useCallback(
-    (
-      id: string,
-      deleteConfig?: SkillDeleteConfig,
-      configureConfig?: SkillConfigureConfig,
-      // When true, hide the Pinned/Auto activation options and show only the
-      // configure/delete actions. Used for integrations that exist but aren't
-      // connected yet (pending auth / re-authorize), where activation is
-      // meaningless but the user still needs a way to remove the entry.
-      deleteOnly = false,
-    ) => {
-      const mode: SkillPolicyMode = checkedSet.has(id) ? 'pinned' : 'auto';
+    (id: string, options: SkillPolicyMenuOptions = {}) => {
+      const {
+        configureConfig,
+        defaultMode = 'auto',
+        deleteConfig,
+        deleteOnly = false,
+        modeOverride,
+        panelExtra,
+        supportedModes = CAPABILITY_MODES,
+      } = options;
+      const mode: SkillPolicyMode =
+        modeOverride ?? (disabledIdSet.has(id) ? 'disabled' : defaultMode);
       const renderCheck = (value: SkillPolicyMode) =>
         mode === value ? (
-          <span className={cx(styles.policyCheck)}>
-            <Icon icon={Check} size={14} />
+          <span {...stylex.props(styles.policyCheck)}>
+            <Icon icon={Check} />
           </span>
         ) : (
-          <span className={cx(styles.policyCheck)} />
+          <span {...stylex.props(styles.policyCheck)} />
         );
+
+      // Right-click / "..." menu is an action list (Pin / Auto / Disable), not a
+      // status readout — group headers still use the state labels below.
+      // `as const` keeps literal keys so `t()` stays typed against setting resources.
+      const policyActionKey = {
+        auto: 'tools.status.enabled',
+        disabled: 'tools.status.disabled',
+      } as const satisfies Record<SkillPolicyMode, string>;
 
       const renderPolicyItem = (value: SkillPolicyMode, icon: ReactNode) => (
         <button
-          className={cx(styles.policyItem)}
+          {...stylex.props(styles.policyItem)}
           disabled={!canEdit}
           type="button"
           onClick={async (event) => {
@@ -515,42 +290,42 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
             await updateSkillPolicy(id, value);
           }}
         >
-          <span className={cx(styles.policyItemIcon)}>{icon}</span>
-          <span className={cx(styles.policyText)}>{t(`tools.activation.${value}`)}</span>
+          <span {...stylex.props(styles.policyItemIcon)}>{icon}</span>
+          <span {...stylex.props(styles.policyText)}>{t(policyActionKey[value])}</span>
           {renderCheck(value)}
         </button>
       );
 
       const content = (
         <div
-          className={cx(styles.policyPanel)}
+          {...stylex.props(styles.policyPanel, Boolean(panelExtra) && styles.policyPanelWide)}
           onClick={(event) => event.stopPropagation()}
           onContextMenu={(event) => event.stopPropagation()}
         >
           {!deleteOnly &&
-            renderPolicyItem(
-              'pinned',
-              <Icon
-                className={cx(mode === 'pinned' ? styles.iconPinned : styles.iconDefault)}
-                icon={Pin}
-                size={15}
-              />,
-            )}
-          {!deleteOnly &&
+            supportedModes.includes('auto') &&
             renderPolicyItem(
               'auto',
               <Icon
-                className={cx(mode === 'auto' ? styles.iconAuto : styles.iconDefault)}
                 icon={Zap}
-                size={15}
+                {...stylex.props(mode === 'auto' ? styles.iconAuto : styles.iconDefault)}
+              />,
+            )}
+          {!deleteOnly &&
+            supportedModes.includes('disabled') &&
+            renderPolicyItem(
+              'disabled',
+              <Icon
+                icon={Ban}
+                {...stylex.props(mode === 'disabled' ? styles.iconDisabled : styles.iconDefault)}
               />,
             )}
           {!deleteOnly && (configureConfig || deleteConfig) && (
-            <div className={cx(styles.deleteDivider)} />
+            <div {...stylex.props(styles.deleteDivider)} />
           )}
           {configureConfig && (
             <button
-              className={cx(styles.policyItem)}
+              {...stylex.props(styles.policyItem)}
               disabled={!canEdit}
               type="button"
               onClick={(event) => {
@@ -560,15 +335,15 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
                 configureConfig.onConfigure();
               }}
             >
-              <span className={cx(styles.policyItemIcon)}>
-                <Icon icon={Wrench} size={15} />
+              <span {...stylex.props(styles.policyItemIcon)}>
+                <Icon icon={Wrench} />
               </span>
-              <span className={cx(styles.policyText)}>{t('tools.builtins.configure')}</span>
+              <span {...stylex.props(styles.policyText)}>{t('tools.builtins.configure')}</span>
             </button>
           )}
           {deleteConfig && (
             <button
-              className={cx(styles.deleteButton)}
+              {...stylex.props(styles.deleteButton)}
               disabled={!canEdit}
               type="button"
               onClick={(event) => {
@@ -589,12 +364,13 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
                 });
               }}
             >
-              <span className={cx(styles.policyItemIcon)}>
-                <Icon className={cx(styles.deleteIcon)} icon={Trash2} size={15} />
+              <span {...stylex.props(styles.policyItemIcon)}>
+                <Icon className={stylex.props(styles.deleteIcon).className} icon={Trash2} />
               </span>
-              <span className={cx(styles.policyText)}>{t('tools.builtins.uninstall')}</span>
+              <span {...stylex.props(styles.policyText)}>{t('tools.builtins.uninstall')}</span>
             </button>
           )}
+          {panelExtra}
         </div>
       );
 
@@ -603,7 +379,7 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
           arrow={false}
           content={content}
           open={policyOpenId === id}
-          placement="rightTop"
+          placement={detailPlacement ?? 'rightTop'}
           positionerProps={{ sideOffset: 8 }}
           styles={{ content: { padding: 0 } }}
           trigger="click"
@@ -611,14 +387,13 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
         >
           <button
             aria-label={t('tools.skillActivateMode.title')}
-            className={cx(styles.policyButton)}
+            {...stylex.props(styles.policyButton)}
             disabled={!canEdit}
             type="button"
+            onPointerEnter={closeToolDetailPopovers}
             onClick={(event) => {
               event.stopPropagation();
-              if (typeof window !== 'undefined') {
-                window.dispatchEvent(new Event(CLOSE_TOOL_DETAIL_POPOVER_EVENT));
-              }
+              closeToolDetailPopovers();
             }}
             onContextMenu={(event) => {
               event.preventDefault();
@@ -627,22 +402,23 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
             }}
             onPointerDown={(event) => {
               event.stopPropagation();
-              if (typeof window !== 'undefined') {
-                window.dispatchEvent(new Event(CLOSE_TOOL_DETAIL_POPOVER_EVENT));
-              }
-            }}
-            onPointerEnter={() => {
-              if (typeof window !== 'undefined') {
-                window.dispatchEvent(new Event(CLOSE_TOOL_DETAIL_POPOVER_EVENT));
-              }
+              closeToolDetailPopovers();
             }}
           >
-            <Icon icon={MoreHorizontal} size={15} />
+            <Icon icon={MoreHorizontal} size={ICON_SIZE.sm} />
           </button>
         </Popover>
       );
     },
-    [canEdit, checkedSet, openSkillPolicyMenu, policyOpenId, t, updateSkillPolicy],
+    [
+      canEdit,
+      detailPlacement,
+      disabledIdSet,
+      openSkillPolicyMenu,
+      policyOpenId,
+      t,
+      updateSkillPolicy,
+    ],
   );
 
   const renderToolLabel = useCallback(
@@ -653,66 +429,105 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
       badge?: ReactNode,
       icon?: ReactNode,
       extraTag?: ReactNode,
+      detailContent?: ReactNode,
     ) => (
-      <span
-        className={cx(styles.toolRow)}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          openSkillPolicyMenu(id);
-        }}
-      >
-        <span className={cx(styles.toolLabel)}>
-          {icon}
-          <span className={cx(styles.toolLabelText)}>{label}</span>
-          {extraTag}
-        </span>
-        <span className={cx(styles.toolTrailing)}>
-          {badge && <span className={cx(styles.typeTag)}>{badge}</span>}
-          {action}
-        </span>
-      </span>
+      <SkillRow
+        className={stylex.props(styles.toolRow, stylex.defaultMarker()).className}
+        detailContent={detailContent}
+        detailDisabled={policyOpenId !== null}
+        detailPlacement={detailPlacement}
+        labelClassName={stylex.props(styles.toolLabel).className}
+        label={
+          <>
+            {icon}
+            <span {...stylex.props(styles.toolLabelBody)}>
+              <span {...stylex.props(styles.toolLabelText)}>{label}</span>
+              {extraTag}
+            </span>
+          </>
+        }
+        trailing={
+          (enabledOnly && !action) || (!badge && !action) ? undefined : (
+            <>
+              {badge && <span {...stylex.props(styles.typeTag)}>{badge}</span>}
+              {action}
+            </>
+          )
+        }
+        trailingClassName={
+          stylex.props(styles.toolTrailing, policyOpenId === id && styles.toolTrailingVisible)
+            .className
+        }
+        onContextMenu={enabledOnly && !action ? undefined : () => openSkillPolicyMenu(id)}
+      />
     ),
-    [openSkillPolicyMenu],
+    [detailPlacement, enabledOnly, openSkillPolicyMenu, policyOpenId],
   );
 
   const createManagedSkillItem = useCallback(
     ({
       badge,
       configureConfig,
+      defaultMode,
       deleteConfig,
       extraTag,
       icon,
       id,
+      modeOverride,
+      panelExtra,
       popoverContent,
       searchText,
+      supportedModes,
       title,
     }: {
       badge?: ReactNode;
       configureConfig?: SkillConfigureConfig;
+      defaultMode?: SkillPolicyMode;
       deleteConfig?: SkillDeleteConfig;
       extraTag?: ReactNode;
       icon: ReactNode;
       id: string;
+      modeOverride?: SkillPolicyMode;
+      panelExtra?: ReactNode;
       popoverContent?: ReactNode;
       searchText?: string;
+      supportedModes?: SkillPolicyMode[];
       title: ReactNode;
-    }): SkillMenuItem =>
-      ({
+    }): SkillMenuItem => {
+      // The enabled-only sidebar is not activation UI, but a configurable row
+      // still needs its repair/manage path. Its menu omits the activation modes.
+      const action =
+        enabledOnly && !configureConfig
+          ? undefined
+          : renderPolicyMenu(id, {
+              configureConfig,
+              defaultMode,
+              deleteConfig,
+              deleteOnly: enabledOnly,
+              modeOverride,
+              panelExtra,
+              supportedModes,
+            });
+      return {
+        optionTitle: title,
+        optionIcon: icon,
+        detailContent: popoverContent,
+        canDisable: !supportedModes || supportedModes.includes('disabled'),
         closeOnClick: false,
         key: id,
         label: renderToolLabel(
           id,
           title,
-          renderPolicyMenu(id, deleteConfig, configureConfig),
-          badge,
+          action,
+          enabledOnly ? undefined : badge,
           icon,
-          extraTag,
+          enabledOnly ? undefined : extraTag,
+          popoverContent,
         ),
-        popoverContent,
         searchText: searchText || String(title || id),
-      }) as SkillMenuItem,
-    [renderPolicyMenu, renderToolLabel],
+      } as SkillMenuItem;
+    },
+    [enabledOnly, renderPolicyMenu, renderToolLabel],
   );
 
   // Composio-related state
@@ -725,17 +540,14 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
 
   // Agent Skills related state
   const installedBuiltinSkills = useToolStore(builtinToolSelectors.installedBuiltinSkills, isEqual);
-  const marketAgentSkills = useToolStore(agentSkillsSelectors.getMarketAgentSkills, isEqual);
-  const userAgentSkills = useToolStore(agentSkillsSelectors.getUserAgentSkills, isEqual);
 
-  // Custom connectors (user-added OAuth MCP servers) from the connector store
-  const customConnectors = useToolStore(connectorSelectors.customConnectors, isEqual);
-  const isConnectorsInit = useToolStore((s) => s.isConnectorsInit);
-  const fetchConnectors = useToolStore((s) => s.fetchConnectors);
-  useEffect(() => {
-    if (!isConnectorsInit) fetchConnectors();
-  }, [isConnectorsInit, fetchConnectors]);
-
+  // MCP connectors the user added that this agent loads (custom and marketplace)
+  const customConnectors = useAgentMenuConnectors(agentId);
+  // A deleted connector's switch turns off, unless the agent still loads a row of it
+  const unpinDeleted = useUnpinDeletedConnector(agentId, (identifier) =>
+    updateSkillPolicy(identifier, 'disabled'),
+  );
+  const getConfigure = useConnectorConfigure();
   const [
     useFetchUserComposioConnections,
     useFetchLobehubSkillConnections,
@@ -751,7 +563,6 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
   useFetchInstalledPlugins();
   useFetchUninstalledBuiltinTools(true);
   useFetchAgentSkills(true);
-  useCheckPluginsIsInstalled(plugins);
 
   // Load user's Composio integrations via SWR (from database)
   useFetchUserComposioConnections(isComposioEnabledInEnv);
@@ -759,19 +570,22 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
   // Load user's LobeHub Skill connections via SWR
   useFetchLobehubSkillConnections(isLobehubSkillEnabled);
 
-  // Get connected server by identifier
-  const getServerByName = useCallback(
-    (identifier: string) => {
-      return allComposioServers.find((server) => server.identifier === identifier);
-    },
-    [allComposioServers],
+  const connectorCatalog = useMemo(
+    () =>
+      getConnectorCatalog({
+        composio: isComposioEnabledInEnv,
+        lobehub: isLobehubSkillEnabled,
+      }),
+    [isComposioEnabledInEnv, isLobehubSkillEnabled],
   );
-
-  // Get all Composio server type identifier sets (used for filtering builtinList)
-  // Using COMPOSIO_APP_TYPES instead of connected servers here, because we want to filter out all possible Composio types
-  const allComposioTypeIdentifiers = useMemo(
-    () => new Set(COMPOSIO_APP_TYPES.map((type) => type.identifier)),
-    [],
+  const connectorIdentifiers = useMemo(
+    () =>
+      new Set(
+        connectorCatalog.map((item) =>
+          item.type === 'lobehub' ? item.provider.id : item.serverType.identifier,
+        ),
+      ),
+    [connectorCatalog],
   );
   // Get all skill identifier sets (used for filtering builtinList)
   const allSkillIdentifiers = useMemo(() => {
@@ -782,43 +596,37 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
     return ids;
   }, [installedBuiltinSkills, marketAgentSkills, userAgentSkills]);
 
-  // Filter out Composio tools and skills from builtinList (they will be displayed separately)
+  // The metadata inventory includes both tools and skill manifests. Exclude
+  // every skill here; connectors still have their own dedicated rows.
   const filteredBuiltinList = useMemo(() => {
-    let list = builtinList;
-    if (isComposioEnabledInEnv) {
-      list = list.filter((item) => !allComposioTypeIdentifiers.has(item.identifier));
-    }
+    const list = builtinList.filter((item) => !connectorIdentifiers.has(item.identifier));
     return list.filter((item) => !allSkillIdentifiers.has(item.identifier));
-  }, [builtinList, allComposioTypeIdentifiers, isComposioEnabledInEnv, allSkillIdentifiers]);
+  }, [builtinList, connectorIdentifiers, allSkillIdentifiers]);
 
-  // Get recommended Composio skill IDs
-  const recommendedComposioIds = useMemo(
+  // The chat picker lists existing connections, including those that need authorization.
+  const composioConnections = useMemo(
     () =>
-      new Set(
-        RECOMMENDED_SKILLS.filter((s) => s.type === RecommendedSkillType.Composio).map((s) => s.id),
-      ),
-    [],
+      connectorCatalog.flatMap((item) => {
+        if (item.type !== 'composio') return [];
+        const server = allComposioServers.find(
+          (server) => server.identifier === item.serverType.identifier,
+        );
+        return server ? [{ server, type: item.serverType }] : [];
+      }),
+    [connectorCatalog, allComposioServers],
   );
-
-  // Get recommended Lobehub skill IDs
-  const recommendedLobehubIds = useMemo(
+  const lobehubConnections = useMemo(
     () =>
-      new Set(
-        RECOMMENDED_SKILLS.filter((s) => s.type === RecommendedSkillType.Lobehub).map((s) => s.id),
-      ),
-    [],
-  );
-
-  // Get installed Composio server IDs
-  const installedComposioIds = useMemo(
-    () => new Set(allComposioServers.map((s) => s.identifier)),
-    [allComposioServers],
-  );
-
-  // Get installed Lobehub skill IDs
-  const installedLobehubIds = useMemo(
-    () => new Set(allLobehubSkillServers.map((s) => s.identifier)),
-    [allLobehubSkillServers],
+      connectorCatalog.flatMap((item) => {
+        if (item.type !== 'lobehub') return [];
+        const server = allLobehubSkillServers.find(
+          (server) => server.identifier === item.provider.id,
+        );
+        // A status probe can cache a provider even when there is no connection.
+        if (!server || server.status === LobehubSkillStatus.NOT_CONNECTED) return [];
+        return [{ provider: item.provider, server }];
+      }),
+    [connectorCatalog, allLobehubSkillServers],
   );
 
   // Remove a Composio connection AND drop its identifier from the agent's
@@ -833,45 +641,38 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
       // Best-effort cleanup: dropping the optimistic plugin id must never break
       // the delete itself, so swallow any failure here.
       try {
-        await togglePlugin(identifier, false);
+        await updateSkillPolicy(identifier, 'disabled');
       } catch (error) {
         console.error('[Composio] Failed to unpin plugin after delete:', error);
       }
     },
-    [removeComposioConnection, togglePlugin],
+    [removeComposioConnection, updateSkillPolicy],
   );
 
-  // Composio server list items - show installed, recommended, or any id that
-  // still lingers in the agent's plugins (so an orphaned, never-authorized
-  // entry can be removed even when it isn't a recommended app).
   const composioServerItems = useMemo(
     () =>
       isComposioEnabledInEnv
-        ? COMPOSIO_APP_TYPES.filter(
-            (type) =>
-              installedComposioIds.has(type.identifier) ||
-              recommendedComposioIds.has(type.identifier) ||
-              checkedSet.has(type.identifier),
-          ).map((type) => {
-            const server = getServerByName(type.identifier);
+        ? composioConnections.map(({ server, type }) => {
             const icon = (
               <ComposioSkillIcon icon={type.icon} label={type.label} size={SKILL_ICON_SIZE} />
             );
             const popoverContent = (
               <ToolItemDetailPopover
-                icon={<ComposioSkillIcon icon={type.icon} label={type.label} size={36} />}
                 identifier={type.identifier}
                 sourceLabel={type.author}
                 title={type.label}
                 description={t(`tools.composio.servers.${type.identifier}.description` as any, {
                   defaultValue: type.description,
                 })}
+                icon={
+                  <ComposioSkillIcon icon={type.icon} label={type.label} size={DETAIL_ICON_SIZE} />
+                }
               />
             );
 
-            if (server?.status === ComposioServerStatus.ACTIVE) {
+            if (server.status === ComposioServerStatus.ACTIVE) {
               return createManagedSkillItem({
-                badge: <Icon icon={McpIcon} size={12} />,
+                badge: <Icon icon={McpIcon} size={ICON_SIZE.xs} />,
                 deleteConfig: {
                   displayName: type.label,
                   onDelete: () => removeComposioServer(server.identifier),
@@ -885,86 +686,55 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
               });
             }
 
-            const serverItem = (
-              <ComposioServerItem
-                agentId={agentId}
-                appSlug={type.appSlug}
-                identifier={type.identifier}
-                label={type.label}
-                server={server}
-              />
-            );
-
-            // Expose a delete-only menu (via the "..." button and right-click)
-            // whenever the entry is removable but not yet connected, while
-            // keeping the Connect/Re-authorize action. This covers two states:
-            //   - a server exists but isn't ACTIVE (pending auth / re-authorize)
-            //   - no server yet, but the id already lingers in the agent's
-            //     plugins (added optimistically, never authorized)
-            // so an accidental or failed authorization can always be cleaned up.
-            const removableId = server?.identifier ?? type.identifier;
-            if (server || checkedSet.has(type.identifier)) {
-              return {
-                extra: renderPolicyMenu(
-                  removableId,
-                  {
-                    displayName: type.label,
-                    onDelete: () => removeComposioServer(removableId),
-                  },
-                  undefined,
-                  true,
-                ),
-                icon,
-                key: removableId,
-                label: (
-                  <span
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      openSkillPolicyMenu(removableId);
-                    }}
-                  >
-                    {serverItem}
-                  </span>
-                ),
-                popoverContent,
-                searchText: `${type.label} ${removableId}`,
-              } as SkillMenuItem;
-            }
-
+            // Keep the reauthorization action and deletion available on unfinished connections.
             return {
-              icon,
-              key: type.identifier,
-              label: serverItem,
+              extra: renderPolicyMenu(server.identifier, {
+                deleteConfig: {
+                  displayName: type.label,
+                  onDelete: () => removeComposioServer(server.identifier),
+                },
+                deleteOnly: true,
+              }),
+              key: server.identifier,
+              label: (
+                <span
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    openSkillPolicyMenu(server.identifier);
+                  }}
+                >
+                  <ComposioServerItem
+                    agentId={agentId}
+                    appSlug={type.appSlug}
+                    icon={icon}
+                    identifier={type.identifier}
+                    label={type.label}
+                    server={server}
+                  />
+                </span>
+              ),
               popoverContent,
-              searchText: type.label,
+              searchText: `${type.label} ${server.identifier}`,
             } as SkillMenuItem;
           })
         : [],
     [
       isComposioEnabledInEnv,
-      installedComposioIds,
-      recommendedComposioIds,
+      composioConnections,
       agentId,
       t,
       createManagedSkillItem,
-      getServerByName,
       removeComposioServer,
       renderPolicyMenu,
       openSkillPolicyMenu,
-      checkedSet,
     ],
   );
 
-  // LobeHub Skill Provider list items - only show installed or recommended
   const lobehubSkillItems = useMemo(
     () =>
       isLobehubSkillEnabled
-        ? LOBEHUB_SKILL_PROVIDERS.filter(
-            (provider) =>
-              installedLobehubIds.has(provider.id) || recommendedLobehubIds.has(provider.id),
-          ).map((provider) => {
-            const server = allLobehubSkillServers.find((s) => s.identifier === provider.id);
+        ? lobehubConnections.map(({ provider, server }) => {
             const icon = (
               <LobehubSkillIcon
                 icon={provider.icon}
@@ -974,19 +744,25 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
             );
             const popoverContent = (
               <ToolItemDetailPopover
-                icon={<LobehubSkillIcon icon={provider.icon} label={provider.label} size={36} />}
                 identifier={provider.id}
                 sourceLabel={provider.author}
                 title={provider.label}
                 description={t(`tools.lobehubSkill.providers.${provider.id}.description` as any, {
                   defaultValue: provider.description,
                 })}
+                icon={
+                  <LobehubSkillIcon
+                    icon={provider.icon}
+                    label={provider.label}
+                    size={DETAIL_ICON_SIZE}
+                  />
+                }
               />
             );
 
-            if (server?.status === LobehubSkillStatus.CONNECTED || server?.isConnected) {
+            if (server.status === LobehubSkillStatus.CONNECTED || server.isConnected) {
               return createManagedSkillItem({
-                badge: <Icon icon={McpIcon} size={12} />,
+                badge: <Icon icon={McpIcon} size={ICON_SIZE.xs} />,
                 extraTag: provider.author === 'LobeHub' ? officialTag : undefined,
                 icon,
                 id: server.identifier,
@@ -997,11 +773,11 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
             }
 
             return {
-              icon,
               key: provider.id, // Use provider.id as key, consistent with pluginId
               label: (
                 <LobehubSkillServerItem
                   agentId={agentId}
+                  icon={icon}
                   label={provider.label}
                   provider={provider.id}
                 />
@@ -1011,16 +787,10 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
             };
           })
         : [],
-    [
-      isLobehubSkillEnabled,
-      allLobehubSkillServers,
-      installedLobehubIds,
-      recommendedLobehubIds,
-      agentId,
-      t,
-      createManagedSkillItem,
-    ],
+    [isLobehubSkillEnabled, lobehubConnections, agentId, t, createManagedSkillItem],
   );
+
+  const cliConnectorItems = useCliConnectorItems(createManagedSkillItem);
 
   // Builtin tool list items (excluding Composio and LobeHub Skill)
   const builtinItems = useMemo(
@@ -1051,18 +821,14 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
                   style={{ flex: 'none', marginInlineEnd: 0 }}
                 />
               ) : (
-                <Icon icon={SkillsIcon} size={36} />
+                <Icon icon={SkillsIcon} size={DETAIL_ICON_SIZE} />
               )
             }
           />
         );
 
         return createManagedSkillItem({
-          badge: <Icon icon={Wrench} size={12} />,
-          deleteConfig: {
-            displayName: title,
-            onDelete: () => uninstallBuiltinTool(item.identifier),
-          },
+          badge: <Icon icon={Wrench} size={ICON_SIZE.xs} />,
           extraTag: officialTag,
           icon,
           id: item.identifier,
@@ -1071,189 +837,73 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
           title,
         });
       }),
-    [filteredBuiltinList, t, createManagedSkillItem, uninstallBuiltinTool],
+    [filteredBuiltinList, t, createManagedSkillItem],
   );
 
-  // Application-fixed tool items (read-only). Always-on tools owned by the runtime
-  // (lobe-agent + always-on infra), so they get a fixed indicator instead of the policy
-  // menu and can't be switched to "auto" or uninstalled.
-  const fixedItems = useMemo(
+  // Search and memory expose their own settings alongside the on/off choice.
+  const capabilityItems: SkillMenuItem[] = useMemo(
     () =>
-      fixedDisplayList.map((item) => {
-        const title = t(`tools.builtins.${item.identifier}.title` as any, {
-          defaultValue: item.meta?.title || item.identifier,
-        });
-        const icon = item.meta?.avatar ? (
-          <Avatar avatar={item.meta.avatar} shape={'square'} size={SKILL_ICON_SIZE} />
-        ) : (
-          <Icon icon={SkillsIcon} size={SKILL_ICON_SIZE} />
-        );
-        const popoverContent = (
-          <ToolItemDetailPopover
-            identifier={item.identifier}
-            sourceLabel={t('skillStore.tabs.lobehub')}
-            title={title}
-            description={t(`tools.builtins.${item.identifier}.description` as any, {
-              defaultValue: item.meta?.description || '',
-            })}
-            icon={
-              item.meta?.avatar ? (
-                <Avatar
-                  avatar={item.meta.avatar}
-                  shape={'square'}
-                  size={36}
-                  style={{ flex: 'none', marginInlineEnd: 0 }}
-                />
-              ) : (
-                <Icon icon={SkillsIcon} size={36} />
-              )
-            }
-          />
-        );
-
-        return {
-          closeOnClick: false,
-          key: item.identifier,
-          label: (
-            <span className={cx(styles.toolRow)}>
-              <span className={cx(styles.toolLabel)}>
-                {icon}
-                <span className={cx(styles.toolLabelText)}>{title}</span>
-                {officialTag}
-              </span>
-              <span className={cx(styles.toolTrailing)}>
-                <span className={cx(styles.typeTag)}>
-                  <Icon icon={Wrench} size={12} />
-                </span>
-                <Tooltip placement={'top'} title={t('tools.activation.fixed.hint')}>
-                  <span className={cx(styles.fixedIndicator)}>
-                    <Icon icon={Pin} size={15} />
-                  </span>
-                </Tooltip>
-              </span>
-            </span>
-          ),
-          popoverContent,
-          searchText: `${title} ${item.identifier}`,
-        } as SkillMenuItem;
-      }),
-    [fixedDisplayList, t],
-  );
-
-  // Builtin Agent Skills list items (grouped under LobeHub)
-  const builtinAgentSkillItems = useMemo(
-    () =>
-      installedBuiltinSkills.map((skill) => {
-        const title = t(`tools.builtins.${skill.identifier}.title` as any, {
-          defaultValue: skill.name,
-        });
-        const icon = skill.avatar ? (
-          <Avatar avatar={skill.avatar} shape={'square'} size={SKILL_ICON_SIZE} />
-        ) : (
-          <Icon icon={SkillsIcon} size={SKILL_ICON_SIZE} />
-        );
-        const popoverContent = (
-          <ToolItemDetailPopover
-            identifier={skill.identifier}
-            sourceLabel={t('skillStore.tabs.lobehub')}
-            title={title}
-            description={t(`tools.builtins.${skill.identifier}.description` as any, {
-              defaultValue: skill.description,
-            })}
-            icon={
-              skill.avatar ? (
-                <Avatar
-                  avatar={skill.avatar}
-                  shape={'square'}
-                  size={36}
-                  style={{ flex: 'none', marginInlineEnd: 0 }}
-                />
-              ) : (
-                <Icon icon={SkillsIcon} size={36} />
-              )
-            }
-          />
-        );
+      [
+        {
+          enabled: isMemoryCapabilityEnabled,
+          manifest: MemoryManifest,
+          panelExtra: <MemoryEffortControl />,
+          supportedModes: CAPABILITY_MODES,
+        },
+        {
+          enabled: isSearchCapabilityEnabled,
+          manifest: WebBrowsingManifest,
+          panelExtra: <SearchAdvancedControls />,
+          supportedModes: searchCapabilityModes,
+        },
+      ].map(({ enabled, manifest, panelExtra, supportedModes }) => {
+        const { identifier } = manifest;
+        const avatar = manifest.meta?.avatar;
+        const title = t(`tools.builtins.${identifier}.title` as any, { defaultValue: identifier });
 
         return createManagedSkillItem({
-          badge: <Icon icon={SkillsIcon} size={12} />,
           extraTag: officialTag,
-          icon,
-          id: skill.identifier,
-          popoverContent,
-          searchText: `${title} ${skill.identifier}`,
+          icon: avatar ? (
+            <Avatar avatar={avatar} shape={'square'} size={SKILL_ICON_SIZE} />
+          ) : (
+            <Icon icon={SkillsIcon} size={SKILL_ICON_SIZE} />
+          ),
+          id: identifier,
+          modeOverride: enabled ? 'auto' : 'disabled',
+          panelExtra,
+          popoverContent: (
+            <ToolItemDetailPopover
+              identifier={identifier}
+              sourceLabel={t('skillStore.tabs.lobehub')}
+              title={title}
+              description={t(`tools.builtins.${identifier}.description` as any, {
+                defaultValue: '',
+              })}
+              icon={
+                avatar ? (
+                  <Avatar avatar={avatar} shape={'square'} size={36} />
+                ) : (
+                  <Icon icon={SkillsIcon} size={DETAIL_ICON_SIZE} />
+                )
+              }
+            />
+          ),
+          searchText: `${title} ${identifier}`,
+          supportedModes,
           title,
         });
       }),
-    [installedBuiltinSkills, t, createManagedSkillItem],
+    [
+      createManagedSkillItem,
+      isMemoryCapabilityEnabled,
+      isSearchCapabilityEnabled,
+      searchCapabilityModes,
+      t,
+    ],
   );
 
-  // Market Agent Skills list items (grouped under Community)
-  const marketAgentSkillItems = useMemo(
-    () =>
-      marketAgentSkills.map((skill) => {
-        const icon = (
-          <MarketSkillIcon identifier={skill.identifier} name={skill.name} size={SKILL_ICON_SIZE} />
-        );
-        const popoverContent = (
-          <MarketAgentSkillPopoverContent
-            description={skill.description}
-            identifier={skill.identifier}
-            name={skill.name}
-            sourceLabel={t('skillStore.tabs.community')}
-          />
-        );
-
-        return createManagedSkillItem({
-          badge: <Icon icon={SkillsIcon} size={12} />,
-          deleteConfig: {
-            displayName: skill.name,
-            onDelete: () => deleteAgentSkill(skill.id),
-          },
-          icon,
-          id: skill.identifier,
-          popoverContent,
-          searchText: `${skill.name} ${skill.identifier}`,
-          title: skill.name,
-        });
-      }),
-    [marketAgentSkills, t, createManagedSkillItem, deleteAgentSkill],
-  );
-
-  // User Agent Skills list items (grouped under Custom)
-  const userAgentSkillItems = useMemo(
-    () =>
-      userAgentSkills.map((skill) => {
-        const icon = <Icon icon={SkillsIcon} size={SKILL_ICON_SIZE} />;
-        const popoverContent = (
-          <ToolItemDetailPopover
-            description={skill.description}
-            icon={<Icon icon={SkillsIcon} size={36} />}
-            identifier={skill.identifier}
-            sourceLabel={t('skillStore.tabs.custom')}
-            title={skill.name}
-          />
-        );
-
-        return createManagedSkillItem({
-          badge: <Icon icon={SkillsIcon} size={12} />,
-          deleteConfig: {
-            displayName: skill.name,
-            onDelete: () => deleteAgentSkill(skill.id),
-          },
-          icon,
-          id: skill.identifier,
-          popoverContent,
-          searchText: `${skill.name} ${skill.identifier}`,
-          title: skill.name,
-        });
-      }),
-    [userAgentSkills, t, createManagedSkillItem, deleteAgentSkill],
-  );
-
-  // Custom connector list items (user-added OAuth MCP servers).
-  // Toggling adds the connector identifier to agents.plugins[] — the same field
-  // the runtime resolves connectors from, so they become callable immediately.
+  // Connector MCP rows (custom and marketplace). Toggling adds the identifier to
+  // agents.plugins[], the field the runtime resolves connectors from.
   const customConnectorItems = useMemo(
     () =>
       customConnectors.map((connector) => {
@@ -1262,76 +912,48 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
         const popoverContent = (
           <ToolItemDetailPopover
             description={connector.mcpServerUrl ?? ''}
-            icon={<Icon icon={McpIcon} size={36} />}
+            icon={<Icon icon={McpIcon} size={DETAIL_ICON_SIZE} />}
             identifier={connector.identifier}
             sourceLabel={t('skillStore.tabs.custom')}
             title={title}
           />
         );
 
-        return createManagedSkillItem({
-          badge: <Icon icon={McpIcon} size={12} />,
-          configureConfig: { onConfigure: () => setEditingConnectorDbId(connector.id) },
+        const item = createManagedSkillItem({
+          badge: <Icon icon={McpIcon} size={ICON_SIZE.xs} />,
+          configureConfig: getConfigure(connector),
           deleteConfig: {
             displayName: title,
             onDelete: async () => {
               await deleteConnector(connector.id);
-              // Mirror removeComposioServer: drop the identifier from agent.plugins so
-              // no orphaned pin survives the connector deletion.
-              try {
-                await togglePlugin(connector.identifier, false);
-              } catch (error) {
-                console.error('[Connector] Failed to unpin plugin after delete:', error);
-              }
+              await unpinDeleted(connector);
             },
           },
+          extraTag: connector.visibility === 'private' ? <PrivateConnectorTag /> : undefined,
           icon,
           id: connector.identifier,
           popoverContent,
           searchText: `${title} ${connector.identifier}`,
           title,
         });
+        return {
+          ...item,
+          unavailableMcp: connectedConnectorIds.has(connector.identifier) ? undefined : connector,
+        };
       }),
-    [customConnectors, t, createManagedSkillItem, deleteConnector, togglePlugin],
+    [
+      connectedConnectorIds,
+      customConnectors,
+      t,
+      createManagedSkillItem,
+      deleteConnector,
+      getConfigure,
+      unpinDeleted,
+    ],
   );
 
-  // Skills list items (including LobeHub Skill and Composio)
-  // Connected items listed first, deduplicated by key (LobeHub takes priority)
-  const skillItems = useMemo(() => {
-    // Deduplicate by key - LobeHub items take priority over Composio
-    const seenKeys = new Set<string>();
-    const allItems: typeof lobehubSkillItems = [];
-
-    // Add LobeHub items first (they take priority)
-    for (const item of lobehubSkillItems) {
-      if (!seenKeys.has(item.key as string)) {
-        seenKeys.add(item.key as string);
-        allItems.push(item);
-      }
-    }
-
-    // Add Composio items only if not already present
-    for (const item of composioServerItems) {
-      if (!seenKeys.has(item.key as string)) {
-        seenKeys.add(item.key as string);
-        allItems.push(item);
-      }
-    }
-
-    return allItems.sort((a, b) => {
-      const isConnectedA =
-        installedLobehubIds.has(a.key as string) || installedComposioIds.has(a.key as string);
-      const isConnectedB =
-        installedLobehubIds.has(b.key as string) || installedComposioIds.has(b.key as string);
-
-      if (isConnectedA && !isConnectedB) return -1;
-      if (!isConnectedA && isConnectedB) return 1;
-      return 0;
-    });
-  }, [lobehubSkillItems, composioServerItems, installedLobehubIds, installedComposioIds]);
-
   // Distinguish community plugins and custom plugins.
-  // Whitelist `type === 'plugin'` (matching /settings/skill) so connected
+  // Whitelist `type === 'plugin'` (matching /marketplace/skill/installed) so connected
   // integrations (Composio/LobeHub Skill gateway plugins with other sources like
   // 'self'/'builtin') don't leak in here and duplicate the brand-icon items
   // already rendered under the LobeHub group.
@@ -1343,6 +965,10 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
     const isMcp = item?.runtimeType === 'mcp';
     const hasRealAvatar = !!item?.avatar && item.avatar !== 'MCP_AVATAR';
     const isCustom = item.type === 'customPlugin';
+    // Community rows installed server-side may carry no `meta.title`; never
+    // render an empty label — fall back to the identifier like every other
+    // group in this menu does.
+    const title = item.title || item.identifier;
     const icon = hasRealAvatar ? (
       <Avatar avatar={item.avatar} shape={'square'} size={SKILL_ICON_SIZE} />
     ) : (
@@ -1353,7 +979,7 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
         description={item.description}
         identifier={item.identifier}
         sourceLabel={isCustom ? t('skillStore.tabs.custom') : t('skillStore.tabs.community')}
-        title={item.title}
+        title={title}
         icon={
           hasRealAvatar ? (
             <Avatar
@@ -1363,20 +989,20 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
               style={{ flex: 'none', marginInlineEnd: 0 }}
             />
           ) : (
-            <Icon icon={McpIcon} size={36} />
+            <Icon icon={McpIcon} size={DETAIL_ICON_SIZE} />
           )
         }
       />
     );
 
     return createManagedSkillItem({
-      badge: isMcp ? <Icon icon={McpIcon} size={12} /> : undefined,
+      badge: isMcp ? <Icon icon={McpIcon} size={ICON_SIZE.xs} /> : undefined,
       configureConfig: isCustom
-        ? { onConfigure: () => setEditingPluginId(item.identifier) }
+        ? { onConfigure: () => openLegacyPluginMigrationModal(item.identifier) }
         : undefined,
       deleteConfig: {
-        displayName: item.title ?? item.identifier,
-        onDelete: () => uninstallPlugin(item.identifier),
+        displayName: title,
+        onDelete: () => uninstallPluginRow(item),
       },
       extraTag: isCustom ? (
         <Tag color={'warning'} icon={<Icon icon={Package} />} size={'small'}>
@@ -1388,40 +1014,30 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
       icon,
       id: item.identifier,
       popoverContent,
-      searchText: `${item.title} ${item.identifier}`,
-      title: item.title,
+      searchText: `${title} ${item.identifier}`,
+      title,
     });
   };
 
-  // Build LobeHub group children (including Builtin Agent Skills, builtin tools, and LobeHub Skill/Composio)
+  // Only builtin tools and service integrations belong in this activation picker.
   const lobehubGroupChildren: ItemType[] = [
-    // 1. Builtin Agent Skills
-    ...builtinAgentSkillItems,
-    // 2. Builtin tools
     ...builtinItems,
-    // 3. LobeHub Skill and Composio (as builtin skills)
-    ...skillItems,
+    ...lobehubSkillItems,
+    ...composioServerItems,
+    ...cliConnectorItems,
   ];
 
-  // Build Community group children (Market Agent Skills + community plugins)
-  const communityGroupChildren: ItemType[] = [
-    ...marketAgentSkillItems,
-    ...communityPlugins.map(mapPluginToItem),
-  ];
+  // User-installed skills are selected in the Skills panel, not enabled here.
+  const communityGroupChildren: ItemType[] = communityPlugins.map(mapPluginToItem);
 
-  // Build Custom group children (User Agent Skills + custom plugins + custom connectors)
+  // Custom MCP plugins and connectors remain configurable from this picker.
   const customGroupChildren: ItemType[] = [
-    ...userAgentSkillItems,
     ...customPlugins.map(mapPluginToItem),
     ...customConnectorItems,
   ];
 
   const normalizedSearchKeyword = searchKeyword.trim().toLowerCase();
-  // Deduplicate by key: the same app can be sourced from more than one list
-  // (e.g. a Composio/LobeHub integration item plus an installed plugin sharing
-  // the same identifier), which would otherwise render the row twice. Keep the
-  // first occurrence so the richer integration item (LobeHub group, listed
-  // first) wins over a generic plugin duplicate.
+  // Keep the richer integration row ahead of any installed plugin with the same identifier.
   const seenSkillKeys = new Set<string>();
   const allSkillItems = [
     ...lobehubGroupChildren,
@@ -1443,533 +1059,139 @@ export const useControls = ({ closeDropdown }: { closeDropdown?: () => void } = 
         .includes(normalizedSearchKeyword),
     );
   };
-  const allPinnedItems = allSkillItems.filter((item) => checkedSet.has(String(item.key)));
-  const allAutoItems = allSkillItems.filter((item) => !checkedSet.has(String(item.key)));
-  // App-fixed tools always lead the pinned section, ahead of user-pinned plugins.
-  const pinnedItems = filterBySearch([...fixedItems, ...allPinnedItems]);
-  const autoItems = filterBySearch(allAutoItems);
-
-  const renderActivationGroupLabel = ({
-    autoSwitch,
-    count,
-    icon,
-    open,
-    title,
-    onToggle,
-  }: {
-    autoSwitch?: boolean;
-    count?: number;
-    icon: ReactNode;
-    open: boolean;
-    title: string;
-    onToggle: () => void;
-  }) => (
-    <div
-      data-skill-activation-group
-      className={cx(styles.activationGroupHeader)}
-      role="button"
-      tabIndex={0}
-      onClick={(event) => {
-        event.stopPropagation();
-        onToggle();
-      }}
-    >
-      <div className={cx(styles.activationGroupTitleBlock)}>
-        {icon}
-        <span className={cx(styles.activationGroupTitleText)}>{title}</span>
-        {typeof count === 'number' && <span className={cx(styles.count)}>{count}</span>}
-      </div>
-      <div className={cx(styles.activationGroupActions)}>
-        {autoSwitch && (
-          <span
-            className={cx(styles.switchWrap)}
-            onClick={(event) => {
-              event.stopPropagation();
-            }}
-          >
-            <Switch
-              checked={isAutoSkillMode}
-              disabled={!canEdit}
-              loading={autoModeLoading}
-              size="small"
-              onClick={(_, event) => event.stopPropagation()}
-              onChange={async (checked, event) => {
-                event?.stopPropagation?.();
-                if (!canEdit) return;
-                setAutoModeLoading(true);
-                try {
-                  await updateAgentChatConfig({
-                    skillActivateMode: checked ? 'auto' : 'manual',
-                  });
-                } finally {
-                  setAutoModeLoading(false);
-                }
-              }}
-            />
-          </span>
-        )}
-        <div className={cx(styles.activationGroupChevron)}>
-          <Icon icon={open ? ChevronDown : ChevronRight} size={13} />
-        </div>
-      </div>
-    </div>
+  const capabilityAutoItems = capabilityItems.filter(
+    (item) => !disabledCapabilityIds.has(String(item.key)),
   );
+  const capabilityDisabledItems = capabilityItems.filter((item) =>
+    disabledCapabilityIds.has(String(item.key)),
+  );
+  const activeSkillItems = allSkillItems.filter((item) => !disabledIdSet.has(String(item.key)));
+  const allAutoItems = [...capabilityAutoItems, ...activeSkillItems];
+  const allDisabledItems = [
+    ...capabilityDisabledItems,
+    ...allSkillItems.filter((item) => disabledIdSet.has(String(item.key))),
+  ];
+  const autoItems = filterBySearch(allAutoItems);
+  const disabledItems = filterBySearch(allDisabledItems);
+
+  const groups = [
+    {
+      children: autoItems,
+      key: 'auto',
+      label: t('tools.status.enabled'),
+      type: 'group' as const,
+    },
+    {
+      children: disabledItems,
+      key: 'disabled',
+      label: t('tools.status.disabled'),
+      type: 'group' as const,
+    },
+  ];
+  const marketItems: ItemType[] = enabledOnly
+    ? autoItems
+    : normalizedSearchKeyword
+      ? groups.filter((group) => group.children.length > 0)
+      : filter === 'auto'
+        ? autoItems
+        : disabledItems;
 
   const marketHeader = (
-    <SearchBar
-      allowClear
-      className="lobe-skill-submenu-search"
-      placeholder={t('tools.search')}
-      size="small"
-      style={{ width: '100%' }}
-      value={searchKeyword}
-      variant="borderless"
-      onChange={(event) => setSearchKeyword(event.target.value)}
-      onClick={stopPropagation}
-      onKeyDown={stopPropagation}
+    <ToolPickerHeader
+      action={headerAction}
+      empty={!marketItems.length}
+      filter={filter}
+      query={searchKeyword}
+      showFilter={!enabledOnly}
+      onFilterChange={setFilter}
+      onSearchChange={setSearchKeyword}
     />
   );
 
   const marketFooter =
-    allSkillItems.length > 0 || fixedItems.length > 0 ? (
-      <>
-        <button
-          aria-label={t('plus.addSkills', { ns: 'chat' })}
-          className={cx(styles.addSkillRow)}
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            closeDropdown?.();
-            createSkillStoreModal();
-          }}
-        >
-          <Icon icon={Store} size={SKILL_ICON_SIZE} />
-          <span className={cx(styles.addSkillLabel)}>{t('plus.addSkills', { ns: 'chat' })}</span>
-        </button>
-        <button
-          aria-label={t('tools.plugins.management')}
-          className={cx(styles.addSkillRow)}
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation();
-            closeDropdown?.();
-            navigate('/settings/skill');
-          }}
-        >
-          <Icon icon={Settings} size={SKILL_ICON_SIZE} />
-          <span className={cx(styles.addSkillLabel)}>{t('tools.plugins.management')}</span>
-        </button>
-      </>
+    allSkillItems.length > 0 || capabilityItems.length > 0 ? (
+      <button
+        aria-label={t('tools.picker.management')}
+        {...stylex.props(styles.addSkillRow)}
+        disabled={!agentId}
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation();
+          if (!agentId) return;
+          closeDropdown?.();
+          navigate(buildAgentProfileTabPath(agentId, 'tools'));
+        }}
+      >
+        <Icon icon={Settings} size={SKILL_ICON_SIZE} />
+        <span {...stylex.props(styles.addSkillLabel)}>{t('tools.picker.management')}</span>
+      </button>
     ) : undefined;
 
-  const marketItems: ItemType[] = [
-    ...(pinnedItems.length > 0
-      ? [
-          {
-            children: pinnedOpen ? pinnedItems : [],
-            key: 'pinned',
-            label: renderActivationGroupLabel({
-              count: allPinnedItems.length,
-              icon: <Icon icon={Pin} size={14} />,
-              open: pinnedOpen,
-              title: t('tools.activation.pinned'),
-              onToggle: () => setPinnedOpen((open) => !open),
-            }),
-            type: 'group' as const,
-          } as ItemType,
-        ]
-      : []),
-    ...(pinnedItems.length > 0 && autoItems.length > 0
-      ? [
-          {
-            key: 'skill-activation-divider',
-            type: 'divider' as const,
-          } as ItemType,
-        ]
-      : []),
-    ...(autoItems.length > 0
-      ? [
-          {
-            children: autoOpen ? autoItems : [],
-            key: 'auto',
-            label: renderActivationGroupLabel({
-              autoSwitch: true,
-              count: allAutoItems.length,
-              icon: <Icon icon={Zap} size={14} />,
-              open: autoOpen,
-              title: t('tools.activation.auto'),
-              onToggle: () => setAutoOpen((open) => !open),
-            }),
-            type: 'group' as const,
-          } as ItemType,
-        ]
-      : []),
-  ];
-
-  // Items for the installed tab - only show installed plugins
-  const installedPluginItems: ItemType[] = useMemo(() => {
-    const installedItems: ItemType[] = [];
-
-    // Installed builtin tools
-    const enabledBuiltinItems = filteredBuiltinList
-      .filter((item) => checked.includes(item.identifier))
-      .map((item) => ({
-        icon: item.meta?.avatar ? (
-          <Avatar avatar={item.meta.avatar} shape={'square'} size={SKILL_ICON_SIZE} />
-        ) : (
-          <Icon icon={SkillsIcon} size={SKILL_ICON_SIZE} />
+  const activeSkillSet = new Set(activeSkillItems);
+  const enabledSections = [
+    {
+      items: filterBySearch([
+        ...capabilityAutoItems,
+        ...builtinItems.filter((item) => activeSkillSet.has(item)),
+      ]),
+      key: 'builtin' as const,
+      title: t('tools.picker.section.builtin'),
+    },
+    {
+      items: filterBySearch(
+        [...lobehubSkillItems, ...composioServerItems].filter((item): item is SkillMenuItem =>
+          activeSkillSet.has(item as SkillMenuItem),
         ),
-        key: item.identifier,
-        label: (
-          <ToolItem
-            checked={true}
-            disabled={!canEdit}
-            id={item.identifier}
-            label={item.meta?.title}
-            onUpdate={async () => {
-              if (!canEdit) return;
-              await togglePlugin(item.identifier);
-            }}
-          />
+      ),
+      key: 'connected' as const,
+      title: t('tools.picker.section.connected'),
+    },
+    {
+      items: filterBySearch(
+        communityGroupChildren.filter((item): item is SkillMenuItem =>
+          activeSkillSet.has(item as SkillMenuItem),
         ),
-        popoverContent: (
-          <ToolItemDetailPopover
-            identifier={item.identifier}
-            sourceLabel={t('skillStore.tabs.lobehub')}
-            description={t(`tools.builtins.${item.identifier}.description` as any, {
-              defaultValue: item.meta?.description || '',
-            })}
-            icon={
-              item.meta?.avatar ? (
-                <Avatar
-                  avatar={item.meta.avatar}
-                  shape={'square'}
-                  size={36}
-                  style={{ flex: 'none', marginInlineEnd: 0 }}
-                />
-              ) : (
-                <Icon icon={SkillsIcon} size={36} />
-              )
-            }
-            title={t(`tools.builtins.${item.identifier}.title` as any, {
-              defaultValue: item.meta?.title || item.identifier,
-            })}
-          />
+      ),
+      key: 'community' as const,
+      title: t('skillStore.tabs.community'),
+    },
+    {
+      items: filterBySearch(
+        customGroupChildren.filter((item): item is SkillMenuItem =>
+          activeSkillSet.has(item as SkillMenuItem),
         ),
-      }));
-
-    // Connected Composio servers
-    const connectedComposioItems = composioServerItems.filter((item) =>
-      checked.includes(item.key as string),
-    );
-
-    // Connected LobeHub Skill Providers
-    const connectedLobehubSkillItems = lobehubSkillItems.filter((item) =>
-      checked.includes(item.key as string),
-    );
-
-    // Merge enabled LobeHub Skill and Composio (as builtin skills)
-    const enabledSkillItems = [...connectedLobehubSkillItems, ...connectedComposioItems];
-
-    // Enabled Builtin Agent Skills
-    const enabledBuiltinAgentSkillItems = installedBuiltinSkills
-      .filter((skill) => checked.includes(skill.identifier))
-      .map((skill) => ({
-        icon: skill.avatar ? (
-          <Avatar avatar={skill.avatar} shape={'square'} size={SKILL_ICON_SIZE} />
-        ) : (
-          <Icon icon={SkillsIcon} size={SKILL_ICON_SIZE} />
-        ),
-        key: skill.identifier,
-        label: (
-          <ToolItem
-            checked={true}
-            disabled={!canEdit}
-            id={skill.identifier}
-            label={skill.name}
-            onUpdate={async () => {
-              if (!canEdit) return;
-              await togglePlugin(skill.identifier);
-            }}
-          />
-        ),
-        popoverContent: (
-          <ToolItemDetailPopover
-            identifier={skill.identifier}
-            sourceLabel={t('skillStore.tabs.lobehub')}
-            description={t(`tools.builtins.${skill.identifier}.description` as any, {
-              defaultValue: skill.description,
-            })}
-            icon={
-              skill.avatar ? (
-                <Avatar
-                  avatar={skill.avatar}
-                  shape={'square'}
-                  size={36}
-                  style={{ flex: 'none', marginInlineEnd: 0 }}
-                />
-              ) : (
-                <Icon icon={SkillsIcon} size={36} />
-              )
-            }
-            title={t(`tools.builtins.${skill.identifier}.title` as any, {
-              defaultValue: skill.name,
-            })}
-          />
-        ),
-      }));
-
-    // Build builtin tools group children (including Builtin Agent Skills, builtin tools, and LobeHub Skill/Composio)
-    const allBuiltinItems: ItemType[] = [
-      // 1. Builtin Agent Skills
-      ...enabledBuiltinAgentSkillItems,
-      // 2. Builtin tools
-      ...enabledBuiltinItems,
-      // 3. divider (if there are builtin tools and skill items)
-      ...(enabledBuiltinItems.length > 0 && enabledSkillItems.length > 0
-        ? [{ key: 'installed-divider-builtin-skill', type: 'divider' as const }]
-        : []),
-      // 4. LobeHub Skill and Composio
-      ...enabledSkillItems,
-    ];
-
-    if (allBuiltinItems.length > 0) {
-      installedItems.push({
-        children: allBuiltinItems,
-        key: 'installed-lobehub',
-        label: t('skillStore.tabs.lobehub'),
-        type: 'group',
-      });
-    }
-
-    // Enabled community plugins
-    const enabledCommunityPlugins = communityPlugins
-      .filter((item) => checked.includes(item.identifier))
-      .map((item) => {
-        const hasRealAvatar = !!item?.avatar && item.avatar !== 'MCP_AVATAR';
-        return {
-          icon: hasRealAvatar ? (
-            <Avatar avatar={item.avatar} shape={'square'} size={SKILL_ICON_SIZE} />
-          ) : (
-            <Icon icon={McpIcon} size={SKILL_ICON_SIZE} />
-          ),
-          key: item.identifier,
-          label: (
-            <ToolItem
-              checked={true}
-              disabled={!canEdit}
-              id={item.identifier}
-              label={item.title}
-              onUpdate={async () => {
-                if (!canEdit) return;
-                await togglePlugin(item.identifier);
-              }}
-            />
-          ),
-          popoverContent: (
-            <ToolItemDetailPopover
-              description={item.description}
-              identifier={item.identifier}
-              sourceLabel={t('skillStore.tabs.community')}
-              title={item.title}
-              icon={
-                hasRealAvatar ? (
-                  <Avatar
-                    avatar={item.avatar}
-                    shape={'square'}
-                    size={36}
-                    style={{ flex: 'none', marginInlineEnd: 0 }}
-                  />
-                ) : (
-                  <Icon icon={McpIcon} size={36} />
-                )
-              }
-            />
-          ),
-        };
-      });
-
-    // Enabled custom plugins
-    const enabledCustomPlugins = customPlugins
-      .filter((item) => checked.includes(item.identifier))
-      .map((item) => {
-        const hasRealAvatar = !!item?.avatar && item.avatar !== 'MCP_AVATAR';
-        return {
-          icon: hasRealAvatar ? (
-            <Avatar avatar={item.avatar} shape={'square'} size={SKILL_ICON_SIZE} />
-          ) : (
-            <Icon icon={McpIcon} size={SKILL_ICON_SIZE} />
-          ),
-          key: item.identifier,
-          label: (
-            <ToolItem
-              checked={true}
-              disabled={!canEdit}
-              id={item.identifier}
-              label={item.title}
-              onUpdate={async () => {
-                if (!canEdit) return;
-                await togglePlugin(item.identifier);
-              }}
-            />
-          ),
-          popoverContent: (
-            <ToolItemDetailPopover
-              description={item.description}
-              identifier={item.identifier}
-              sourceLabel={t('skillStore.tabs.custom')}
-              title={item.title}
-              icon={
-                hasRealAvatar ? (
-                  <Avatar
-                    avatar={item.avatar}
-                    shape={'square'}
-                    size={36}
-                    style={{ flex: 'none', marginInlineEnd: 0 }}
-                  />
-                ) : (
-                  <Icon icon={McpIcon} size={36} />
-                )
-              }
-            />
-          ),
-        };
-      });
-
-    // Enabled Market Agent Skills
-    const enabledMarketAgentSkillItems = marketAgentSkills
-      .filter((skill) => checked.includes(skill.identifier))
-      .map((skill) => ({
-        icon: (
-          <MarketSkillIcon identifier={skill.identifier} name={skill.name} size={SKILL_ICON_SIZE} />
-        ),
-        key: skill.identifier,
-        label: (
-          <ToolItem
-            checked={true}
-            disabled={!canEdit}
-            id={skill.identifier}
-            label={skill.name}
-            onUpdate={async () => {
-              if (!canEdit) return;
-              await togglePlugin(skill.identifier);
-            }}
-          />
-        ),
-        popoverContent: (
-          <MarketAgentSkillPopoverContent
-            description={skill.description}
-            identifier={skill.identifier}
-            name={skill.name}
-            sourceLabel={t('skillStore.tabs.community')}
-          />
-        ),
-      }));
-
-    // Community group (Market Agent Skills + community plugins)
-    const allCommunityItems = [...enabledMarketAgentSkillItems, ...enabledCommunityPlugins];
-    if (allCommunityItems.length > 0) {
-      installedItems.push({
-        children: allCommunityItems,
-        key: 'installed-community',
-        label: t('skillStore.tabs.community'),
-        type: 'group',
-      });
-    }
-
-    // Enabled User Agent Skills
-    const enabledUserAgentSkillItems = userAgentSkills
-      .filter((skill) => checked.includes(skill.identifier))
-      .map((skill) => ({
-        icon: <Icon icon={SkillsIcon} size={SKILL_ICON_SIZE} />,
-        key: skill.identifier,
-        label: (
-          <ToolItem
-            checked={true}
-            disabled={!canEdit}
-            id={skill.identifier}
-            label={skill.name}
-            onUpdate={async () => {
-              if (!canEdit) return;
-              await togglePlugin(skill.identifier);
-            }}
-          />
-        ),
-        popoverContent: (
-          <ToolItemDetailPopover
-            description={skill.description}
-            icon={<Icon icon={SkillsIcon} size={36} />}
-            identifier={skill.identifier}
-            sourceLabel={t('skillStore.tabs.custom')}
-            title={skill.name}
-          />
-        ),
-      }));
-
-    // Custom group (User Agent Skills + custom plugins)
-    const allCustomItems = [...enabledUserAgentSkillItems, ...enabledCustomPlugins];
-    if (allCustomItems.length > 0) {
-      installedItems.push({
-        children: allCustomItems,
-        key: 'installed-custom',
-        label: t('skillStore.tabs.custom'),
-        type: 'group',
-      });
-    }
-
-    return installedItems;
-  }, [
-    filteredBuiltinList,
-    installedBuiltinSkills,
-    marketAgentSkills,
-    userAgentSkills,
-    communityPlugins,
-    customPlugins,
-    composioServerItems,
-    lobehubSkillItems,
-    checked,
-    togglePlugin,
-    canEdit,
-    t,
-  ]);
-
-  const editPluginDrawer = (
-    <>
-      <DevModal
-        mode={'edit'}
-        open={!!editingPluginId}
-        value={editingCustomPlugin}
-        onValueChange={updateNewCustomPlugin}
-        onDelete={() => {
-          if (!canEdit) return;
-          if (editingPluginId) uninstallPlugin(editingPluginId);
-          setEditingPluginId(null);
-        }}
-        onOpenChange={(open) => {
-          if (!open) setEditingPluginId(null);
-        }}
-        onSave={async (devPlugin) => {
-          if (!canEdit) return;
-          await installCustomPlugin(devPlugin);
-          setEditingPluginId(null);
-        }}
-      />
-      <CustomConnectorModal
-        connectorId={editingConnectorDbId ?? undefined}
-        open={!!editingConnectorDbId}
-        onClose={() => setEditingConnectorDbId(null)}
-        onEditSuccess={() => setEditingConnectorDbId(null)}
-      />
-    </>
-  );
+      ),
+      key: 'custom' as const,
+      title: t('skillStore.tabs.custom'),
+    },
+  ].filter((section) => section.items.length > 0);
 
   return {
     autoCount: allAutoItems.length,
-    editPluginDrawer,
-    installedPluginItems,
+    enabledSections,
+    // Stable inventory order: toggling a checkbox must not move its row.
+    toolOptions: [...capabilityItems, ...allSkillItems].map((item) => ({
+      canDisable: !!item.canDisable,
+      enabled: allAutoItems.includes(item),
+      group: communityGroupChildren.includes(item)
+        ? 'community'
+        : customGroupChildren.includes(item)
+          ? 'custom'
+          : 'lobehub',
+      icon: item.optionIcon,
+      id: String(item.key),
+      unavailableMcp: item.unavailableMcp,
+      connectionAction: item.optionTitle === undefined && 'label' in item ? item.label : undefined,
+      detail: item.detailContent ?? item.popoverContent,
+      searchText: item.searchText,
+      title: item.optionTitle,
+    })),
+    canEdit,
+    setPolicy: updateSkillPolicy,
+    totalCount: allAutoItems.length + allDisabledItems.length,
+    isPolicyMenuOpen: policyOpenId !== null,
     marketFooter,
     marketHeader,
     marketItems,
-    pinnedCount: allPinnedItems.length + fixedItems.length,
   };
 };

@@ -1,0 +1,69 @@
+# 构建与发布
+
+> 目标：改完补丁 → 出镜像 → 拿到 NAS。
+> **拉取与部署不要照本文手打**：`lobehub-ops pull --sha <7位> --tag <镜像>` 已包含直连→镜像源→skopeo 兜底与 revision 校验，`lobehub-ops deploy` 包含备份、重建、验收与自动回滚。本文只记**为什么这样**和**容易踩的点**。
+
+## 1. 触发构建
+
+```bash
+cd /vol1/1000/docker/Services/lobehub-src
+git add -A
+git commit -m "✨ feat(scope): 说明"
+git push mine release/v2.3.7
+```
+
+- `build-custom.yml` 的触发分支是 **`release/v2.3.*`**，别的分支不会触发。
+- fork 分支被 rebase 重写后才需要 `--force`；正常追加提交用普通 push，先 `git fetch mine` 确认远端没有别人的提交。
+- 推完去 Actions 页看 `Build Custom LobeHub Artifacts`，并行两个 job：
+  - `Build`：构建并推送 Docker 镜像，正常 **9–17 分钟**（有 layer cache 约 9 分钟）。
+  - `Build Windows Desktop`：Windows 安装包，见 [`08-windows-desktop.md`](08-windows-desktop.md)。
+- 本机 pre-commit 钩子会跑 `oxlint`。若该二进制在当前 CPU 上崩（`SIGILL` / `Illegal instruction`），用 `git commit --no-verify` 提交，并在交付记录里写明"本地 lint 未跑，以 CI 为准"。
+
+## 2. 获取产物：优先 GHCR
+
+镜像 tag 规则：`sha-` + **7 位短 sha**（`git rev-parse --short=7 HEAD`）。
+
+```bash
+lobehub-ops pull --sha ca55fa0 --tag lobe-custom:release-v2.3.7-nb3
+```
+
+- 脚本内部顺序：`docker pull` → `ghcr.nju.edu.cn` → `skopeo + 代理 + http2client=0` → artifact 兜底。
+- **不要用 Actions artifact**：实测约 3 MB/分；同一产物 GHCR 3 分 51 秒拉完。
+- `/v2/` 直接报 `EOF` 的成因与判据见 [`04-troubleshooting.md`](04-troubleshooting.md) §8，本文不重复。
+- 后缀用于区分同一基线上的多次重建（`-nb21`、`-ntfy`、`-nb3`）。**不要复用旧 tag**，否则回滚无法区分。
+
+## 3. 验证镜像真的来自本次代码
+
+```bash
+docker inspect lobe-custom:release-v2.3.7-nb3 \
+  --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'
+```
+
+输出应与 `git rev-parse HEAD` 一致。**不要只看 tag 名字**——tag 是人打的，label 才是构建时写进去的。`lobehub-ops pull` 会自动比对，失败即中止。
+
+## 4. 构建失败的常见原因
+
+| 症状                          | 原因                               | 处理                                                    |
+| ----------------------------- | ---------------------------------- | ------------------------------------------------------- |
+| Actions 根本没有 run          | 推送分支不匹配 `release/v2.3.*`    | 确认分支名                                              |
+| API 返回 **422**              | fork 仓库 Actions 被平台侧禁用     | 仓库 Settings → Actions 重新启用                        |
+| `pnpm patch` 失败             | 依赖漂移，patch 与新版依赖不匹配   | 见 `04-troubleshooting.md` §1                           |
+| 构建 OOM / 超时               | GHA runner 资源                    | 重跑；持续失败再查 layer cache                          |
+| Windows Desktop 没有 artifact | 安装包未生成或路径变化             | 查 `Verify Windows installer` job 与 `apps/desktop/release/` |
+
+## 5. 升级 rebase 后的补丁在位检查
+
+`git merge-base --is-ancestor` 只证明 rebase 成功，**不证明补丁还在**。判据三条：
+
+1. 补丁 commit 数量对得上：`git log --oneline HEAD --not v<新版本> | wc -l`
+2. 台账里登记的**每个补丁文件**都有差异 —— 文件清单从 `01-patches.md` 的 `**文件**` 字段取，本文不再维护第二份（历史上两处清单已经漂移过）。
+3. 相关单测通过；本机跑不了时以 CI 为准（见 `04-troubleshooting.md` §5）。
+
+## 6. 版本判定：看迁移水位，不看 `/api/version`
+
+```bash
+docker exec lobe-postgres psql -U postgres -d lobe -t -c \
+  "SELECT max(id) FROM drizzle.__drizzle_migrations;"
+```
+
+`/api/version` 有过显示旧版本号的历史（tag 未同步）。**迁移水位变化才是真正的升级信号**。`lobehub-ops status` 已内置该查询。

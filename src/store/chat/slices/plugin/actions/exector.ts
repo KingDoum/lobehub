@@ -1,12 +1,19 @@
+import { isWorkSkillProvider } from '@lobechat/types';
+
 import { type MCPToolCallResult } from '@/libs/mcp';
 import { useToolStore } from '@/store/tool';
 import { type ChatToolPayload } from '@/types/message';
+import { stashWorkIntent } from '@/utils/clientWorkIntentStash';
 import { safeParseJSON } from '@/utils/safeParseJSON';
 
 /**
  * Context for remote tool execution, derived from the invoking message
  */
 export interface RemoteToolExecutorContext {
+  /** Agent ID from the message that triggered this tool call */
+  agentId?: string;
+  /** Stable tool call ID */
+  sourceToolCallId?: string;
   /** Topic ID from the message that triggered this tool call */
   topicId?: string;
 }
@@ -34,7 +41,7 @@ const createFailedResult = (
   success: false,
 });
 
-export const composioExecutor: RemoteToolExecutor = async (p, _context) => {
+export const composioExecutor: RemoteToolExecutor = async (p, context) => {
   const identifier = p.identifier;
   const composioServers = useToolStore.getState().composioServers || [];
   const server = composioServers.find((s) => s.identifier === identifier);
@@ -45,10 +52,14 @@ export const composioExecutor: RemoteToolExecutor = async (p, _context) => {
 
   const args = safeParseJSON(p.arguments) || {};
 
+  // Name the conversation, so the server resolves the connection this agent
+  // loads there (a private agent's own topic may use its owner's private one).
   const result = await useToolStore.getState().callComposioTool({
+    agentId: context?.agentId,
     identifier,
     toolArgs: args,
     toolSlug: p.apiName,
+    topicId: context?.topicId,
   });
 
   if (!result.success) {
@@ -88,6 +99,20 @@ export const lobehubSkillExecutor: RemoteToolExecutor = async (p, context) => {
     return createFailedResult(
       result.error || `LobeHub Skill tool ${provider} ${p.apiName} execution failed`,
     );
+  }
+
+  if (isWorkSkillProvider(provider)) {
+    // Stash the Work-registration intent (carrying the UNTRUNCATED result data)
+    // keyed by toolCallId; `call_tool` drains it and registers the Work ONCE the
+    // tool call's cumulative cost is known, instead of registering cost-less here
+    // and back-filling. The runtime supplies provenance + cost at persist time.
+    stashWorkIntent(context?.sourceToolCallId, {
+      args,
+      data: result.data,
+      provider,
+      toolName: p.apiName,
+      type: 'skill',
+    });
   }
 
   // Convert to MCPToolCallResult format

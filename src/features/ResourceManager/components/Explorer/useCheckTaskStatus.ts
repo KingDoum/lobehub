@@ -1,9 +1,10 @@
 import { useEffect } from 'react';
 
 import { resourceService } from '@/services/resource';
-import { useFileStore } from '@/store/file';
+import { getChunkTargetId, useFileStore } from '@/store/file';
 import { AsyncTaskStatus } from '@/types/asyncTask';
 import { type FileListItem } from '@/types/files';
+import { isPageVisible } from '@/utils/client/pageVisibility';
 
 export const useCheckTaskStatus = (data: FileListItem[] | undefined) => {
   const processingFileIds =
@@ -14,7 +15,7 @@ export const useCheckTaskStatus = (data: FileListItem[] | undefined) => {
           (item.chunkingStatus === AsyncTaskStatus.Processing ||
             item.embeddingStatus === AsyncTaskStatus.Processing),
       )
-      .map((item) => item.id) ?? [];
+      .map(getChunkTargetId) ?? [];
   const processingKey = processingFileIds.join(',');
 
   // Poll every 5s to check if chunking/embedding status has changed
@@ -22,6 +23,7 @@ export const useCheckTaskStatus = (data: FileListItem[] | undefined) => {
     if (processingFileIds.length === 0) return;
 
     const interval = setInterval(() => {
+      if (!isPageVisible()) return;
       void resourceService
         .getResourceStatusesByIds(processingFileIds)
         .then((items) => {

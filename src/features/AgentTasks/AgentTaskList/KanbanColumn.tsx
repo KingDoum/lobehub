@@ -1,16 +1,34 @@
 import { useDndContext, useDraggable, useDroppable } from '@dnd-kit/core';
 import type { TaskStatus } from '@lobechat/types';
-import { ActionIcon, type DropdownItem, DropdownMenu, Icon, Text } from '@lobehub/ui';
-import { createStaticStyles, cx } from 'antd-style';
+import {
+  ActionIcon,
+  createStaticStyles,
+  cx,
+  type DropdownItem,
+  DropdownMenu,
+  Icon,
+  Text,
+} from '@lobehub/ui';
 import { EyeOff, MoreHorizontal, Plus } from 'lucide-react';
-import { memo, useMemo } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import type { TaskListItem } from '@/store/task/slices/list/initialState';
+import { ICON_SIZE } from '@/const/iconSize';
+import type { TaskKanbanGroupBy, TaskListItem } from '@/store/task/slices/list/initialState';
+import { densityVars } from '@/styles/densityVars';
 
+import { createTaskModal } from '../CreateTaskModal';
+import type { TaskItemRouteScope } from '../features/AgentTaskItem';
 import AgentTaskItem from '../features/AgentTaskItem';
 import TaskStatusIcon from '../features/TaskStatusIcon';
-import TaskItemSkeleton from './TaskItemSkeleton';
+import {
+  getKanbanColumnHeaderVariant,
+  getKanbanCreateTaskModalProps,
+  type KanbanColumnCreateDefaults,
+} from './kanbanBoardModel';
+import { KanbanCardsSkeleton, KanbanColumnHeaderSkeleton } from './KanbanSkeleton';
+import type { TaskGroupMeta } from './listViewOptions';
+import TaskGroupLabel from './TaskGroupLabel';
 
 export const COLUMN_WIDTH = 300;
 
@@ -18,9 +36,7 @@ const cardStyles = createStaticStyles(({ css, cssVar }) => ({
   card: css`
     border-radius: ${cssVar.borderRadiusLG};
     background: ${cssVar.colorBgElevated};
-    box-shadow:
-      0 1px 2px rgb(0 0 0 / 4%),
-      0 2px 6px rgb(0 0 0 / 3%);
+    box-shadow: ${cssVar.boxShadowTertiary};
 
     &,
     & * {
@@ -41,7 +57,11 @@ const cardStyles = createStaticStyles(({ css, cssVar }) => ({
   `,
 }));
 
-const DraggableTaskCard = memo<{ task: TaskListItem }>(({ task }) => {
+const DraggableTaskCard = memo<{
+  hideProject?: boolean;
+  routeScope?: TaskItemRouteScope;
+  task: TaskListItem;
+}>(({ hideProject, routeScope, task }) => {
   const { attributes, isDragging, listeners, setNodeRef } = useDraggable({
     data: { task },
     id: task.identifier,
@@ -54,15 +74,26 @@ const DraggableTaskCard = memo<{ task: TaskListItem }>(({ task }) => {
       {...listeners}
       {...attributes}
     >
-      <AgentTaskItem task={task} variant="compact" />
+      <AgentTaskItem
+        hideProject={hideProject}
+        routeScope={routeScope}
+        task={task}
+        variant="compact"
+      />
     </div>
   );
 });
 
 const styles = createStaticStyles(({ css, cssVar }) => ({
+  // The empty-column add pill stays hidden until the column is hovered, or
+  // keyboard focus lands inside it.
   action: css`
     opacity: 0;
     transition: opacity 0.2s;
+
+    &:focus-within {
+      opacity: 1;
+    }
   `,
   addPill: css`
     cursor: pointer;
@@ -94,9 +125,9 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
     display: flex;
     flex: 1;
     flex-direction: column;
-    gap: 6px;
+    gap: ${densityVars.gap};
 
-    padding-block: 4px 12px;
+    padding-block: 0 12px;
     padding-inline: 8px;
   `,
   column: css`
@@ -124,7 +155,7 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
   `,
   emptyText: css`
     padding-block: 24px;
-    padding-inline: 16px;
+    padding-inline: ${densityVars.cardPadding};
 
     font-size: 13px;
     color: ${cssVar.colorTextQuaternary};
@@ -135,8 +166,8 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
     gap: 6px;
     align-items: center;
 
-    padding-block: 10px 8px;
-    padding-inline: 10px 6px;
+    padding-block: ${densityVars.contentGap};
+    padding-inline: 12px 8px;
   `,
   headerActions: css`
     display: flex;
@@ -167,17 +198,40 @@ export const COLUMN_STATUS_ICON: Record<string, TaskStatus> = {
 };
 
 interface KanbanColumnProps {
+  /** Board scope agent, inherited by tasks created from this column. */
+  agentId?: string;
   columnKey: string;
+  /** Offers the in-column create entry, pinning these fields on the new task. */
+  createDefaults?: KanbanColumnCreateDefaults;
   droppable: boolean;
+  groupBy: TaskKanbanGroupBy;
+  groupMeta?: TaskGroupMeta;
+  /** The board already belongs to one project, so its cards do not repeat it. */
+  hideProject?: boolean;
   loading?: boolean;
-  onCreate?: () => void;
   onHide?: () => void;
+  projectId?: string;
+  routeScope?: TaskItemRouteScope;
   tasks: TaskListItem[];
   total: number;
 }
 
 const KanbanColumn = memo<KanbanColumnProps>(
-  ({ columnKey, droppable, loading, onCreate, onHide, tasks, total }) => {
+  ({
+    agentId,
+    columnKey,
+    createDefaults,
+    droppable,
+    groupBy,
+    groupMeta,
+    hideProject,
+    loading,
+    onHide,
+    projectId,
+    routeScope,
+    tasks,
+    total,
+  }) => {
     const { t } = useTranslation('chat');
     const { active } = useDndContext();
     const { isOver, setNodeRef } = useDroppable({
@@ -187,8 +241,18 @@ const KanbanColumn = memo<KanbanColumnProps>(
 
     const statusIcon = COLUMN_STATUS_ICON[columnKey];
     const i18nKey = COLUMN_I18N_KEYS[columnKey];
-    const label = i18nKey ? t(i18nKey as any) : columnKey;
+    const label = i18nKey ? t(i18nKey as any) : t(`taskList.groupBy.${groupBy}` as any);
+    const headerVariant = getKanbanColumnHeaderVariant({
+      hasGroupMeta: !!groupMeta,
+      loading,
+    });
     const isDragActive = !!active;
+
+    const canCreate = !!createDefaults;
+    const openCreate = useCallback(() => {
+      if (!createDefaults) return;
+      createTaskModal(getKanbanCreateTaskModalProps(createDefaults, { agentId, projectId }));
+    }, [agentId, createDefaults, projectId]);
 
     // Don't highlight if dragging a card that's already in this column
     const activeTask = active?.data.current?.task as TaskListItem | undefined;
@@ -222,12 +286,23 @@ const KanbanColumn = memo<KanbanColumnProps>(
         )}
       >
         <div className={styles.header}>
-          {statusIcon && <TaskStatusIcon size={18} status={statusIcon} />}
-          <Text weight={500}>{label}</Text>
-          {!loading && (
-            <Text fontSize={12} type={'secondary'}>
-              {total}
-            </Text>
+          {headerVariant === 'loading' ? (
+            <KanbanColumnHeaderSkeleton />
+          ) : headerVariant === 'group' && groupMeta ? (
+            <>
+              <TaskGroupLabel group={groupMeta} />
+              <Text fontSize={12} type={'secondary'}>
+                {total}
+              </Text>
+            </>
+          ) : (
+            <>
+              {statusIcon && <TaskStatusIcon size={ICON_SIZE.sm} status={statusIcon} />}
+              <Text weight={500}>{label}</Text>
+              <Text fontSize={12} type={'secondary'}>
+                {total}
+              </Text>
+            </>
           )}
           <div className={cx(styles.headerActions, 'kanban-col-action')}>
             {menuItems.length > 0 && (
@@ -235,28 +310,35 @@ const KanbanColumn = memo<KanbanColumnProps>(
                 <ActionIcon icon={MoreHorizontal} size={'small'} />
               </DropdownMenu>
             )}
-            {onCreate && (
+            {canCreate && (
               <ActionIcon
                 icon={Plus}
                 size={'small'}
                 title={t('taskList.kanban.addTask')}
-                onClick={onCreate}
+                onClick={openCreate}
               />
             )}
           </div>
         </div>
         <div className={styles.body}>
           {loading ? (
-            Array.from({ length: 3 }).map((_, index) => (
-              <div className={cardStyles.card} key={`kanban-skeleton-${columnKey}-${index}`}>
-                <TaskItemSkeleton variant={'compact'} />
-              </div>
-            ))
+            <KanbanCardsSkeleton />
           ) : tasks.length > 0 ? (
-            tasks.map((task) => <DraggableTaskCard key={task.identifier} task={task} />)
-          ) : onCreate ? (
-            <div className={styles.addPill} title={t('taskList.kanban.addTask')} onClick={onCreate}>
-              <Icon icon={Plus} size={16} />
+            tasks.map((task) => (
+              <DraggableTaskCard
+                hideProject={hideProject}
+                key={task.identifier}
+                routeScope={routeScope}
+                task={task}
+              />
+            ))
+          ) : canCreate ? (
+            <div
+              className={cx(styles.addPill, styles.action, 'kanban-col-action')}
+              title={t('taskList.kanban.addTask')}
+              onClick={openCreate}
+            >
+              <Icon icon={Plus} size={ICON_SIZE.md} />
             </div>
           ) : (
             <div className={styles.emptyText}>{t('taskList.kanban.emptyColumn')}</div>

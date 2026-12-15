@@ -1,4 +1,11 @@
-import type { CustomPluginParams, ToolManifest } from '@lobechat/types';
+import type {
+  ConnectorMetadata,
+  ConnectorOIDCConfig,
+  ConnectorVisibility,
+  CustomPluginParams,
+  ToolManifest,
+} from '@lobechat/types';
+import { sql } from 'drizzle-orm';
 import {
   boolean,
   index,
@@ -12,6 +19,7 @@ import {
 } from 'drizzle-orm/pg-core';
 
 import { timestamps, timestamptz, varchar255 } from './_helpers';
+import { agents } from './agent';
 import { users } from './user';
 import { workspaces } from './workspace';
 
@@ -19,59 +27,9 @@ import { workspaces } from './workspace';
 // user_connectors — types & consts
 // ─────────────────────────────────────────────────────────────────────────────
 
-export interface OIDCConfig {
-  authorizationEndpoint?: string;
-
-  /**
-   * Client identifier.
-   * - pre_registration: filled in by the user
-   * - dcr: written back after dynamic registration succeeds
-   * - client_id_metadata_document: this value IS the metadata URL
-   */
-  clientId?: string;
-
-  /**
-   * Client secret for confidential clients.
-   * - pre_registration: filled in by the user
-   * - dcr: written back after dynamic registration succeeds
-   * Stored in plaintext (non-token credential); access/refresh tokens live
-   * encrypted in `credentials` instead.
-   */
-  clientSecret?: string;
-
-  /** OIDC discovery issuer URL — preferred over manual endpoint overrides */
-  issuer?: string;
-  redirectUri?: string;
-  /** DCR only (RFC 7591) — dynamic client registration endpoint */
-  registrationEndpoint?: string;
-
-  scheme: 'pre_registration' | 'dcr' | 'client_id_metadata_document';
-  scopes?: string[];
-  tokenEndpoint?: string;
-
-  /** Recommended for public clients */
-  usePKCE?: boolean;
-}
-
-/**
- * Decrypted shape of the `credentials` column.
- * Encrypted at rest via KeyVaultsGateKeeper (same as messengerInstallations).
- */
-export type ConnectorCredentials =
-  | {
-      type: 'oauth2';
-      accessToken: string;
-      refreshToken?: string;
-      clientSecret?: string;
-      /** DCR — token for managing the dynamic registration */
-      registrationAccessToken?: string;
-      expiresAt?: number;
-      scope?: string;
-      idToken?: string;
-    }
-  | { type: 'bearer'; token: string }
-  | { type: 'apikey'; apiKey: string }
-  | { type: 'header'; headers: Record<string, string> };
+/** Declared in `@lobechat/types`; re-exported for the existing schema imports. */
+export type OIDCConfig = ConnectorOIDCConfig;
+export type { ConnectorCredentials } from '@lobechat/types';
 
 export const ConnectorSourceType = {
   builtin: 'builtin',
@@ -98,6 +56,8 @@ export const ConnectorMcpConnectionType = {
 export type ConnectorMcpConnectionType =
   (typeof ConnectorMcpConnectionType)[keyof typeof ConnectorMcpConnectionType];
 
+export type { ComposioConnectorMetadata, ConnectorMetadata } from '@lobechat/types';
+
 // ─────────────────────────────────────────────────────────────────────────────
 // user_connectors
 // ─────────────────────────────────────────────────────────────────────────────
@@ -123,6 +83,16 @@ export const userConnectors = pgTable(
       .notNull(),
     workspaceId: text('workspace_id').references(() => workspaces.id, { onDelete: 'cascade' }),
 
+    /**
+     * Agent-scoped connector. When set, this connector belongs to a specific
+     * agent and takes priority over the workspace/personal connector of the
+     * same identifier at resolution time (Agent > Workspace > Personal). Null
+     * for personal/workspace connectors. Composio agent-specific accounts live
+     * on this row's `metadata`, so the whole agent dimension stays on this
+     * table (no `agent_id` on `user_installed_plugins`).
+     */
+    agentId: text('agent_id').references(() => agents.id, { onDelete: 'cascade' }),
+
     // ── Connector identity ────────────────────────────────────────────────
     /** Fixed slug for built-ins (e.g. "linear"); nanoid for custom ones */
     identifier: varchar('identifier', { length: 255 }).notNull(),
@@ -147,23 +117,50 @@ export const userConnectors = pgTable(
     isEnabled: boolean('is_enabled').notNull().default(true),
 
     // ── OIDC/OAuth config (plaintext — non-sensitive) ─────────────────────
-    oidcConfig: jsonb('oidc_config').$type<OIDCConfig>(),
+    oidcConfig: jsonb('oidc_config').$type<ConnectorOIDCConfig>(),
 
     // ── Encrypted credentials ─────────────────────────────────────────────
+    /**
+     * Static credentials, or every OAuth account of the connector together
+     * (`ConnectorOAuthAccounts`). Accounts are read and changed through
+     * `ConnectorLinkModel` only, which locks this row for each change.
+     */
     credentials: text('credentials'),
+    /** Earliest expiry among the stored OAuth tokens. */
     tokenExpiresAt: timestamptz('token_expires_at'),
 
     /** Safe non-sensitive metadata for display and future extensibility */
-    metadata: jsonb('metadata').$type<Record<string, unknown>>(),
+    metadata: jsonb('metadata').$type<ConnectorMetadata>(),
+
+    /**
+     * Visibility WITHIN a workspace (same contract as devices / agents, filtered
+     * by `buildWorkspaceWhere`):
+     * - 'public'  → shared with the workspace; every member sees it and every
+     *   agent in the workspace may load it.
+     * - 'private' → the creator's own; only `user_id` sees it, and only that
+     *   member's private agents load it.
+     * Defaults to 'public' so rows that predate the column keep their shared
+     * behaviour. Ignored for personal rows (`workspace_id IS NULL`).
+     */
+    visibility: text('visibility').$type<ConnectorVisibility>().default('public').notNull(),
 
     ...timestamps,
   },
   (t) => [
-    uniqueIndex('user_connectors_user_identifier_unique').on(t.userId, t.identifier),
+    index('user_connectors_personal_identifier_idx')
+      .on(t.userId, t.identifier)
+      .where(sql`${t.workspaceId} IS NULL AND ${t.agentId} IS NULL`),
+    index('user_connectors_workspace_identifier_idx')
+      .on(t.userId, t.workspaceId, t.identifier)
+      .where(sql`${t.workspaceId} IS NOT NULL AND ${t.agentId} IS NULL`),
+    index('user_connectors_agent_identifier_idx')
+      .on(t.agentId, t.identifier)
+      .where(sql`${t.agentId} IS NOT NULL`),
     index('user_connectors_user_id_idx').on(t.userId),
     /** Scanned by background token-refresh worker */
     index('user_connectors_token_expires_at_idx').on(t.tokenExpiresAt),
     index('user_connectors_workspace_id_idx').on(t.workspaceId),
+    index('user_connectors_agent_id_idx').on(t.agentId),
   ],
 );
 
@@ -201,7 +198,7 @@ export type ConnectorToolPermission =
  *
  * Rows are batch-upserted when a connector is connected or its manifest is
  * refreshed. On upsert, only manifest-derived fields (displayName, description,
- * inputSchema, outputSchema, crudType, renderConfig) are overwritten;
+ * inputSchema, outputSchema, crudType, renderConfig, metadata) are overwritten;
  * user-controlled fields (permission, isWorkArtifact, workArtifactConfig,
  * limitConfig) are never overwritten so that user preferences survive
  * manifest refreshes.
@@ -275,7 +272,12 @@ export const userConnectorTools = pgTable(
      */
     limitConfig: jsonb('limit_config').$type<Record<string, unknown>>(),
 
-    /** Safe non-sensitive metadata for display and future extensibility */
+    /**
+     * Safe non-sensitive metadata synced from the manifest, rewritten on every
+     * sync. `visibility` holds an MCP tool's `_meta.ui.visibility` (MCP Apps):
+     * a tool without "model" stays callable by its view but is left out of
+     * the model's tool list.
+     */
     metadata: jsonb('metadata').$type<Record<string, unknown>>(),
 
     ...timestamps,

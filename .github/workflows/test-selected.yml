@@ -1,9 +1,10 @@
 name: Test Selected Files
-
-# 手动触发的定点测试：只跑指定测试文件，不做 shard 全量。
-# 用途：fork 自有补丁（设备 run 环境注入等）在 release/* 分支上验证，
-# 而 test.yml 只监听 main/canary/PR，覆盖不到这些分支。
 on:
+  push:
+    branches:
+      - 'release/**'
+    paths:
+      - '.ci/test-selected'
   workflow_dispatch:
     inputs:
       paths:
@@ -31,4 +32,14 @@ jobs:
         run: pnpm install
 
       - name: Run selected tests
-        run: bunx vitest run --reporter=default --project "${{ inputs.project }}" ${{ inputs.paths }}
+        env:
+          TEST_PATHS: ${{ inputs.paths }}
+          TEST_PROJECT: ${{ inputs.project || 'server' }}
+        run: |
+          if [[ -z "$TEST_PATHS" ]]; then
+            TEST_PATHS=$(grep -v '^#' .ci/test-selected | tr '\n' ' ')
+          fi
+          read -r -a targets <<< "$TEST_PATHS"
+          (( ${#targets[@]} > 0 )) || exit 1
+          for target in "${targets[@]}"; do [[ "$target" != -* ]] || exit 1; done
+          bunx vitest run --reporter=default --project "$TEST_PROJECT" "${targets[@]}"

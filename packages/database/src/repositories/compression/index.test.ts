@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { MessageGroupType } from '@lobechat/types';
+import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { getTestDB } from '../../core/getTestDB';
@@ -59,6 +60,34 @@ describe('CompressionRepository', () => {
       expect(groups[0].metadata).toEqual(metadata);
     });
 
+    it('copies resources and withheld reads into the metadata column the group node exposes', async () => {
+      const resources = { modifiedFiles: ['/repo/a.ts'], urls: ['https://example.com'] };
+      const groupId = await compressionRepo.createCompressionGroup({
+        content: 'summary',
+        messageIds: [],
+        metadata: { originalMessageCount: 2, resources, withheldDocumentReads: ['doc-1'] },
+        topicId,
+      });
+
+      const [row] = await serverDB
+        .select({ metadata: messageGroups.metadata })
+        .from(messageGroups)
+        .where(eq(messageGroups.id, groupId));
+      expect(row.metadata).toEqual({ resources, withheldDocumentReads: ['doc-1'] });
+
+      const plainId = await compressionRepo.createCompressionGroup({
+        content: 'summary',
+        messageIds: [],
+        metadata: { originalMessageCount: 1 },
+        topicId,
+      });
+      const [plain] = await serverDB
+        .select({ metadata: messageGroups.metadata })
+        .from(messageGroups)
+        .where(eq(messageGroups.id, plainId));
+      expect(plain.metadata).toBeNull();
+    });
+
     it('should create compression group and mark messages as compressed', async () => {
       // Create test messages
       await serverDB.insert(messages).values([
@@ -81,6 +110,91 @@ describe('CompressionRepository', () => {
       // Verify messages are marked as compressed
       const compressedMessages = await compressionRepo.getCompressedMessages(groupId);
       expect(compressedMessages).toHaveLength(3);
+    });
+
+    it('dates the group at its newest member so newer kept rows stay after it', async () => {
+      await serverDB.insert(messages).values([
+        {
+          content: 'old question',
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          id: 'msg-old',
+          role: 'user',
+          topicId,
+          userId,
+        },
+        {
+          content: 'old answer',
+          createdAt: new Date('2026-01-01T00:00:05.000Z'),
+          id: 'msg-old-answer',
+          role: 'assistant',
+          topicId,
+          userId,
+        },
+        {
+          content: 'recent step kept verbatim',
+          createdAt: new Date('2026-01-01T00:00:09.000Z'),
+          id: 'msg-recent',
+          role: 'assistant',
+          topicId,
+          userId,
+        },
+      ]);
+
+      const groupId = await compressionRepo.createCompressionGroup({
+        content: '...',
+        messageIds: ['msg-old', 'msg-old-answer'],
+        metadata: { originalMessageCount: 2 },
+        topicId,
+      });
+
+      const [group] = await compressionRepo.getCompressionGroups(topicId);
+      expect(group.id).toBe(groupId);
+      expect(group.createdAt.toISOString()).toBe('2026-01-01T00:00:05.000Z');
+    });
+
+    it('dates a merge of earlier summaries at their newest member', async () => {
+      await serverDB.insert(messages).values([
+        {
+          content: 'summarized earlier',
+          createdAt: new Date('2026-01-01T00:00:03.000Z'),
+          id: 'msg-in-source',
+          role: 'assistant',
+          topicId,
+          userId,
+        },
+      ]);
+      const sourceGroupId = await compressionRepo.createCompressionGroup({
+        content: 'earlier summary',
+        messageIds: ['msg-in-source'],
+        metadata: {},
+        topicId,
+      });
+
+      const mergedId = await compressionRepo.createCompressionGroup({
+        content: '...',
+        messageIds: [],
+        metadata: {},
+        sourceGroupIds: [sourceGroupId],
+        topicId,
+      });
+
+      const merged = (await compressionRepo.getCompressionGroups(topicId)).find(
+        (group) => group.id === mergedId,
+      );
+      expect(merged?.createdAt.toISOString()).toBe('2026-01-01T00:00:03.000Z');
+    });
+
+    it('keeps the creation time for a group without members', async () => {
+      const before = Date.now();
+      await compressionRepo.createCompressionGroup({
+        content: 'merged summaries',
+        messageIds: [],
+        metadata: {},
+        topicId,
+      });
+
+      const [group] = await compressionRepo.getCompressionGroups(topicId);
+      expect(group.createdAt.getTime()).toBeGreaterThanOrEqual(before - 1000);
     });
   });
 
@@ -173,6 +287,89 @@ describe('CompressionRepository', () => {
 
       const groups = await compressionRepo.getCompressionGroups(topicId);
       expect(groups[0].content).toBe('Updated summary');
+    });
+  });
+
+  describe('finalizeCompressionGroup', () => {
+    it('should supersede prior groups without deleting their messages', async () => {
+      await serverDB.insert(messages).values([
+        { content: 'Old question', id: 'msg-old-user', role: 'user', topicId, userId },
+        { content: 'Old answer', id: 'msg-old-assistant', role: 'assistant', topicId, userId },
+        { content: 'Recent question', id: 'msg-new-user', role: 'user', topicId, userId },
+        { content: 'Recent answer', id: 'msg-new-assistant', role: 'assistant', topicId, userId },
+      ]);
+      const oldGroupId = await compressionRepo.createCompressionGroup({
+        content: 'Old summary',
+        messageIds: ['msg-old-user', 'msg-old-assistant'],
+        metadata: { originalMessageCount: 2 },
+        topicId,
+      });
+      const newGroupId = await compressionRepo.createCompressionGroup({
+        content: '...',
+        messageIds: ['msg-new-user', 'msg-new-assistant'],
+        metadata: { originalMessageCount: 2 },
+        topicId,
+      });
+
+      await compressionRepo.finalizeCompressionGroup({
+        content: 'Combined summary',
+        groupId: newGroupId,
+        sourceGroupIds: [oldGroupId],
+        topicId,
+      });
+
+      const groups = await compressionRepo.getCompressionGroups(topicId);
+      expect(groups).toHaveLength(1);
+      expect(groups[0]).toMatchObject({ content: 'Combined summary', id: newGroupId });
+
+      const compressedMessages = await compressionRepo.getCompressedMessages(newGroupId);
+      expect(compressedMessages.map((message) => message.id)).toEqual(
+        expect.arrayContaining([
+          'msg-old-user',
+          'msg-old-assistant',
+          'msg-new-user',
+          'msg-new-assistant',
+        ]),
+      );
+      expect(compressedMessages).toHaveLength(4);
+    });
+
+    it('should not supersede groups outside the target topic', async () => {
+      await serverDB.insert(topics).values({ id: 'other-topic', userId });
+      await serverDB.insert(messages).values([
+        { content: 'Target', id: 'msg-target', role: 'user', topicId, userId },
+        {
+          content: 'Other topic',
+          id: 'msg-other-topic',
+          role: 'user',
+          topicId: 'other-topic',
+          userId,
+        },
+      ]);
+      const otherGroupId = await compressionRepo.createCompressionGroup({
+        content: 'Other summary',
+        messageIds: ['msg-other-topic'],
+        metadata: { originalMessageCount: 1 },
+        topicId: 'other-topic',
+      });
+      const targetGroupId = await compressionRepo.createCompressionGroup({
+        content: '...',
+        messageIds: ['msg-target'],
+        metadata: { originalMessageCount: 1 },
+        topicId,
+      });
+
+      await expect(
+        compressionRepo.finalizeCompressionGroup({
+          content: 'Target summary',
+          groupId: targetGroupId,
+          sourceGroupIds: [otherGroupId],
+          topicId,
+        }),
+      ).rejects.toThrow();
+
+      expect(await compressionRepo.getCompressionGroups('other-topic')).toHaveLength(1);
+      expect(await compressionRepo.getCompressedMessages(otherGroupId)).toHaveLength(1);
     });
   });
 
@@ -714,10 +911,33 @@ describe('CompressionRepository', () => {
 
       it('should order compression groups by createdAt for trajectory', async () => {
         // Create messages and compression groups with specific timing
+        // A group is dated at its newest member, so the members carry distinct times.
+        const at = (second: number) => new Date(`2026-01-01T00:00:0${second}.000Z`);
         await serverDB.insert(messages).values([
-          { id: 'msg-order-1', content: 'Early message', role: 'user', topicId, userId },
-          { id: 'msg-order-2', content: 'Middle message', role: 'assistant', topicId, userId },
-          { id: 'msg-order-3', content: 'Late message', role: 'user', topicId, userId },
+          {
+            createdAt: at(1),
+            id: 'msg-order-1',
+            content: 'Early message',
+            role: 'user',
+            topicId,
+            userId,
+          },
+          {
+            createdAt: at(2),
+            id: 'msg-order-2',
+            content: 'Middle message',
+            role: 'assistant',
+            topicId,
+            userId,
+          },
+          {
+            createdAt: at(3),
+            id: 'msg-order-3',
+            content: 'Late message',
+            role: 'user',
+            topicId,
+            userId,
+          },
         ]);
 
         // Create first compression group
@@ -727,9 +947,6 @@ describe('CompressionRepository', () => {
           metadata: { originalMessageCount: 1 },
           topicId,
         });
-
-        // Small delay to ensure different createdAt
-        await new Promise((resolve) => setTimeout(resolve, 10));
 
         // Create second compression group
         await compressionRepo.createCompressionGroup({

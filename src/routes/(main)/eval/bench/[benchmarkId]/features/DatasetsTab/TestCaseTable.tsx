@@ -1,26 +1,41 @@
-import { Button, DropdownMenu, Flexbox, Input } from '@lobehub/ui';
-import { Pagination, Table } from 'antd';
-import { type ColumnsType } from 'antd/es/table';
-import { createStaticStyles, cssVar } from 'antd-style';
-import { Ellipsis, FileUp, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import {
+  ActionIcon,
+  Button,
+  createStaticStyles,
+  cssVar,
+  DropdownMenu,
+  Flexbox,
+  Input,
+  Pagination,
+  Table,
+  type TableColumn,
+  Text,
+} from '@lobehub/ui';
+import { Ellipsis, ExternalLink, FileUp, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { memo, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
-const styles = createStaticStyles(({ css, cssVar }) => ({
+import { densityVars } from '@/styles/densityVars';
+
+import SegmentBar from '../../../../features/SegmentBar';
+
+const styles = createStaticStyles(({ css }) => ({
   filterButton: css`
     cursor: pointer;
 
     padding-block: 4px;
-    padding-inline: 10px;
+    padding-inline: 8px;
     border: none;
 
-    font-size: 11px;
+    font-size: ${cssVar.fontSizeSM};
     font-weight: 500;
     text-transform: capitalize;
 
     background: transparent;
 
-    transition: all 0.2s;
+    transition:
+      color 0.15s ease,
+      background 0.15s ease;
 
     &[data-active='true'] {
       color: ${cssVar.colorText};
@@ -38,47 +53,63 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
     &:not(:first-child) {
       border-inline-start: 1px solid ${cssVar.colorBorderSecondary};
     }
+
+    &:focus-visible {
+      outline: 2px solid ${cssVar.colorPrimary};
+      outline-offset: -1px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
   `,
   filterContainer: css`
     overflow: hidden;
     display: flex;
     border: 1px solid ${cssVar.colorBorderSecondary};
-    border-radius: 6px;
+    border-radius: ${cssVar.borderRadiusSM};
   `,
   filtersRow: css`
     display: flex;
     align-items: center;
     justify-content: space-between;
 
-    padding-block: 12px;
-    padding-inline: 16px;
+    padding-block: ${densityVars.contentGap};
+    padding-inline: ${densityVars.cardPadding};
     border-block-end: 1px solid ${cssVar.colorBorderSecondary};
   `,
+  // Summary strip — leads the table with the case total as a mono figure plus a
+  // proportional read of the difficulty mix across the loaded cases.
+  summaryDot: css`
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+  `,
+  summaryRow: css`
+    display: flex;
+    gap: ${densityVars.sectionGap};
+    align-items: center;
+
+    padding-block: ${densityVars.contentGap};
+    padding-inline: ${densityVars.cardPadding};
+    border-block-end: 1px solid ${cssVar.colorBorderSecondary};
+  `,
+  summaryValue: css`
+    font-family: ${cssVar.fontFamilyCode};
+    font-size: ${cssVar.fontSizeLG};
+    font-weight: 600;
+    line-height: 1;
+    color: ${cssVar.colorText};
+  `,
   table: css`
-    .ant-table {
-      font-size: 14px;
+    .row-selected > td,
+    .row-selected:hover > td {
+      background: ${cssVar.colorPrimaryBg};
     }
-
-    .ant-table-thead > tr > th {
-      font-size: 12px;
-      font-weight: 500;
-      color: ${cssVar.colorTextTertiary};
-      background: ${cssVar.colorFillQuaternary};
-    }
-
-    .ant-table-tbody > tr {
-      &.row-clickable {
-        cursor: pointer;
-      }
-
-      &:hover {
-        background: ${cssVar.colorFillQuaternary};
-      }
-
-      &.row-selected {
-        background: ${cssVar.colorPrimaryBg};
-      }
-    }
+  `,
+  tableHeader: css`
+    font-size: ${cssVar.fontSizeSM};
+    color: ${cssVar.colorTextTertiary};
   `,
 }));
 
@@ -90,6 +121,8 @@ interface TestCaseTableProps {
   onDiffFilterChange: (filter: 'all' | 'easy' | 'medium' | 'hard') => void;
   onEdit?: (testCase: any) => void;
   onImport?: () => void;
+  /** Navigate to the case definition page. */
+  onOpen?: (testCase: any) => void;
   onPageChange: (page: number, pageSize: number) => void;
   onPreview?: (testCase: any) => void;
   onSearchChange: (value: string) => void;
@@ -114,6 +147,7 @@ const TestCaseTable = memo<TestCaseTableProps>(
     onPageChange,
     onPreview,
     onEdit,
+    onOpen,
     onDelete,
     onAddCase,
     onImport,
@@ -122,16 +156,36 @@ const TestCaseTable = memo<TestCaseTableProps>(
   }) => {
     const { t } = useTranslation('eval');
 
-    const columns: ColumnsType<any> = useMemo(() => {
-      const base: ColumnsType<any> = [
+    // Difficulty mix across the loaded cases — fuels the summary strip's
+    // proportional bar and labeled counts. Cases without a difficulty are ignored.
+    const difficulty = useMemo(() => {
+      const counts = { easy: 0, hard: 0, medium: 0 };
+      for (const c of testCases) {
+        const d = c?.metadata?.difficulty as 'easy' | 'hard' | 'medium' | undefined;
+        if (d === 'easy' || d === 'medium' || d === 'hard') counts[d] += 1;
+      }
+      const tagged = counts.easy + counts.medium + counts.hard;
+      return {
+        counts,
+        segments: [
+          { color: cssVar.colorSuccess, value: counts.easy },
+          { color: cssVar.colorWarning, value: counts.medium },
+          { color: cssVar.colorError, value: counts.hard },
+        ],
+        tagged,
+      };
+    }, [testCases]);
+
+    const columns: TableColumn<any>[] = useMemo(() => {
+      const base: TableColumn<any>[] = [
         {
           dataIndex: 'id',
           key: 'index',
           render: (_: any, __: any, index: number) => (
             <span
               style={{
-                color: 'var(--ant-color-text-tertiary)',
-                fontFamily: 'monospace',
+                color: cssVar.colorTextTertiary,
+                fontFamily: cssVar.fontFamilyCode,
                 fontSize: 12,
               }}
             >
@@ -142,28 +196,28 @@ const TestCaseTable = memo<TestCaseTableProps>(
           width: 48,
         },
         {
-          dataIndex: ['content', 'input'],
           key: 'input',
-          render: (text: string) => (
+          render: (_: any, record: any) => (
             <p
               style={{
-                color: 'var(--ant-color-text)',
+                color: cssVar.colorText,
                 margin: 0,
                 whiteSpace: 'pre-wrap',
                 wordBreak: 'break-word',
               }}
             >
-              {text}
+              {record.content?.input}
             </p>
           ),
           title: t('table.columns.input'),
         },
         {
-          dataIndex: ['content', 'expected'],
           ellipsis: true,
           key: 'expected',
-          render: (text: string) => (
-            <span style={{ color: 'var(--ant-color-text-secondary)' }}>{text || '-'}</span>
+          render: (_: any, record: any) => (
+            <span style={{ color: cssVar.colorTextSecondary }}>
+              {record.content?.expected || '-'}
+            </span>
           ),
           title: t('table.columns.expected'),
           width: 200,
@@ -191,11 +245,10 @@ const TestCaseTable = memo<TestCaseTableProps>(
           width: 120,
         },
         {
-          dataIndex: ['content', 'category'],
           key: 'category',
-          render: (text: string) => (
-            <span style={{ color: 'var(--ant-color-text-tertiary)', fontSize: 12 }}>
-              {text || '-'}
+          render: (_: any, record: any) => (
+            <span style={{ color: cssVar.colorTextTertiary, fontSize: 12 }}>
+              {record.content?.category || '-'}
             </span>
           ),
           title: t('table.columns.category'),
@@ -211,8 +264,19 @@ const TestCaseTable = memo<TestCaseTableProps>(
               <DropdownMenu
                 trigger={['click']}
                 items={[
+                  ...(onOpen
+                    ? [
+                        {
+                          icon: <ExternalLink size="1em" />,
+                          key: 'open',
+                          label: t('testCaseDetail.open'),
+                          onClick: () => onOpen(record),
+                        },
+                        { type: 'divider' as const },
+                      ]
+                    : []),
                   {
-                    icon: <Pencil size={14} />,
+                    icon: <Pencil size="1em" />,
                     key: 'edit',
                     label: t('common.edit'),
                     onClick: () => onEdit?.(record),
@@ -220,24 +284,14 @@ const TestCaseTable = memo<TestCaseTableProps>(
                   { type: 'divider' as const },
                   {
                     danger: true,
-                    icon: <Trash2 size={14} />,
+                    icon: <Trash2 size="1em" />,
                     key: 'delete',
                     label: t('common.delete'),
                     onClick: () => onDelete?.(record),
                   },
                 ]}
               >
-                <Button
-                  icon={Ellipsis}
-                  size="small"
-                  variant="text"
-                  style={{
-                    color: cssVar.colorTextTertiary,
-                    height: 28,
-                    padding: 0,
-                    width: 28,
-                  }}
-                />
+                <ActionIcon icon={Ellipsis} size="small" />
               </DropdownMenu>
             </div>
           ),
@@ -246,37 +300,55 @@ const TestCaseTable = memo<TestCaseTableProps>(
       }
 
       return base;
-    }, [pagination, readOnly, onEdit, onDelete, t, datasetEvalMode]);
+    }, [pagination, readOnly, onEdit, onOpen, onDelete, t, datasetEvalMode]);
 
     return (
       <>
+        <div className={styles.summaryRow}>
+          <Flexbox gap={2}>
+            <span className={styles.summaryValue}>{total}</span>
+            <Text color={cssVar.colorTextTertiary} fontSize={12}>
+              {t('benchmark.detail.stats.cases')}
+            </Text>
+          </Flexbox>
+          {difficulty.tagged > 0 && (
+            <Flexbox flex={1} gap={6} style={{ maxWidth: 320, minWidth: 0 }}>
+              <SegmentBar segments={difficulty.segments} />
+              <Flexbox horizontal gap={12} style={{ flexWrap: 'wrap' }}>
+                {(['easy', 'medium', 'hard'] as const).map((d) => (
+                  <Flexbox horizontal align="center" gap={6} key={d}>
+                    <span
+                      className={styles.summaryDot}
+                      style={{
+                        background:
+                          d === 'easy'
+                            ? cssVar.colorSuccess
+                            : d === 'medium'
+                              ? cssVar.colorWarning
+                              : cssVar.colorError,
+                      }}
+                    />
+                    <Text color={cssVar.colorTextTertiary} fontSize={12}>
+                      {t(`difficulty.${d}`)} {difficulty.counts[d]}
+                    </Text>
+                  </Flexbox>
+                ))}
+              </Flexbox>
+            </Flexbox>
+          )}
+        </div>
         <div className={styles.filtersRow}>
           <Flexbox horizontal align="center" gap={8}>
-            <div style={{ position: 'relative' }}>
-              <Search
-                size={14}
-                style={{
-                  color: 'var(--ant-color-text-tertiary)',
-                  left: 10,
-                  position: 'absolute',
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                }}
-              />
-              <Input
-                placeholder={t('testCase.search.placeholder')}
-                size="small"
-                value={search}
-                style={{
-                  fontSize: 12,
-                  paddingLeft: 32,
-                  width: 192,
-                }}
-                onChange={(e) => {
-                  onSearchChange(e.target.value);
-                }}
-              />
-            </div>
+            <Input
+              placeholder={t('testCase.search.placeholder')}
+              prefix={<Search size="1em" />}
+              size="small"
+              style={{ fontSize: 12, width: 192 }}
+              value={search}
+              onChange={(e) => {
+                onSearchChange(e.target.value);
+              }}
+            />
             <div className={styles.filterContainer}>
               {(['all', 'easy', 'medium', 'hard'] as const).map((f) => (
                 <button
@@ -297,7 +369,7 @@ const TestCaseTable = memo<TestCaseTableProps>(
               <Button icon={FileUp} size="small" onClick={onImport}>
                 {t('testCase.actions.import')}
               </Button>
-              <Button icon={Plus} size="small" type="primary" onClick={onAddCase}>
+              <Button icon={Plus} size="small" variant="primary" onClick={onAddCase}>
                 {t('testCase.actions.add')}
               </Button>
             </Flexbox>
@@ -305,17 +377,13 @@ const TestCaseTable = memo<TestCaseTableProps>(
         </div>
         <div className={styles.table}>
           <Table
+            classNames={{ header: { cell: styles.tableHeader } }}
             columns={columns}
             dataSource={testCases}
             pagination={false}
+            rowClassName={(record) => (record.id === selectedId ? 'row-selected' : '')}
             rowKey="id"
             size="small"
-            rowClassName={(record) => {
-              const classes: string[] = [];
-              if (!readOnly) classes.push('row-clickable');
-              if (record.id === selectedId) classes.push('row-selected');
-              return classes.join(' ');
-            }}
             onRow={
               readOnly
                 ? undefined
@@ -333,7 +401,6 @@ const TestCaseTable = memo<TestCaseTableProps>(
             style={{ paddingBlock: 12, paddingInline: 16 }}
           >
             <Pagination
-              simple
               current={pagination.current}
               pageSize={pagination.pageSize}
               size="small"

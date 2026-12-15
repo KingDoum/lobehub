@@ -1,6 +1,5 @@
 import { AGENT_CHAT_TOPIC_URL } from '@lobechat/const';
-import { Button, Icon, Text } from '@lobehub/ui';
-import { cssVar } from 'antd-style';
+import { Button, cssVar, Icon, Text } from '@lobehub/ui';
 import { Link2 } from 'lucide-react';
 import { memo } from 'react';
 
@@ -25,7 +24,7 @@ const SourceLink = memo<{ source?: MemorySource | null }>(({ source }) => {
         icon={<Icon icon={Link2} />}
         size={'small'}
         title={title}
-        type={'text'}
+        variant={'ghost'}
         style={{
           flex: 1,
           maxWidth: '100%',

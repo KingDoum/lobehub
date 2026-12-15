@@ -9,14 +9,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executeToolCall } from './index';
 import * as isolatedWorker from './isolatedWorker';
 
-vi.mock('../utils/logger', () => ({
-  log: {
-    debug: vi.fn(),
-    error: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-  },
+const { uploadLocalFileMock } = vi.hoisted(() => ({ uploadLocalFileMock: vi.fn() }));
+
+vi.mock('../utils/uploadLocalFile', () => ({ uploadLocalFile: uploadLocalFileMock }));
+vi.mock('@lobechat/heterogeneous-agents/heteroExecProcess', () => ({
+  findOperationProcessGroups: vi.fn(async () => []),
 }));
+
+const auth = { serverUrl: 'https://lobehub.example.com', token: 'jwt', tokenType: 'jwt' as const };
 
 describe('executeToolCall', () => {
   const tmpDir = path.join(os.tmpdir(), 'cli-tool-dispatch-test-' + process.pid);
@@ -26,6 +26,7 @@ describe('executeToolCall', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     fs.rmSync(tmpDir, { force: true, recursive: true });
   });
 
@@ -40,6 +41,70 @@ describe('executeToolCall', () => {
     expect(result.content).toContain('hello world');
     // structured payload travels in `state` for client renders
     expect((result.state as { content: string }).content).toContain('hello world');
+  });
+
+  describe('readFile on images', () => {
+    const jpgBytes = Buffer.from('ffd8ffe000104a464946', 'hex');
+
+    beforeEach(() => {
+      uploadLocalFileMock.mockReset();
+    });
+
+    it('uploads the image so vision models can see it instead of refusing it as binary', async () => {
+      uploadLocalFileMock.mockResolvedValue({
+        id: 'file-1',
+        url: 'https://files.example.com/a.jpg',
+      });
+      const filePath = path.join(tmpDir, 'test1.jpg');
+      await writeFile(filePath, jpgBytes);
+
+      const result = await executeToolCall(
+        'readFile',
+        JSON.stringify({ path: filePath }),
+        undefined,
+        auth,
+      );
+
+      expect(uploadLocalFileMock).toHaveBeenCalledWith(expect.anything(), filePath);
+      expect(result.success).toBe(true);
+      expect(result.content).toBe('[Image: test1.jpg]');
+      expect(result.state).toMatchObject({
+        images: [
+          { fileId: 'file-1', mediaType: 'image/jpeg', url: 'https://files.example.com/a.jpg' },
+        ],
+      });
+    });
+
+    it('tells the model why it cannot see the image when the upload fails', async () => {
+      uploadLocalFileMock.mockRejectedValue(new Error('Not authenticated'));
+      const filePath = path.join(tmpDir, 'test1.jpg');
+      await writeFile(filePath, jpgBytes);
+
+      const result = await executeToolCall(
+        'readFile',
+        JSON.stringify({ path: filePath }),
+        undefined,
+        auth,
+      );
+
+      expect(result.content).toContain('[Image: test1.jpg]');
+      expect(result.content).toContain('Not authenticated');
+      expect(result.content).not.toContain('Unsupported binary file type');
+    });
+
+    it('degrades to a placeholder without credentials instead of uploading', async () => {
+      const filePath = path.join(tmpDir, 'test1.jpg');
+      await writeFile(filePath, jpgBytes);
+
+      const result = await executeToolCall('readFile', JSON.stringify({ path: filePath }));
+
+      expect(uploadLocalFileMock).not.toHaveBeenCalled();
+      expect(result.content).toContain('upload unavailable');
+      // A managed device never has tool credentials: name that, so the model
+      // stops re-reading the same image.
+      expect(result.content).toContain('this device cannot upload image previews');
+      expect(result.content).toContain('Retrying will not help');
+    });
   });
 
   it('should dispatch writeFile', async () => {
@@ -73,8 +138,8 @@ describe('executeToolCall', () => {
 
     expect(result.success).toBe(true);
     expect(result.content).toContain('dispatched');
-    const state = result.state as { output?: string; stdout?: string };
-    expect(state.stdout ?? state.output).toContain('dispatched');
+    const state = result.state as { stdout?: string };
+    expect(state.stdout).toContain('dispatched');
   });
 
   it('should dispatch listFiles', async () => {
@@ -133,6 +198,16 @@ describe('executeToolCall', () => {
     expect(result.error).toContain('Unknown tool API');
   });
 
+  it('should confirm the stop of an operation no process on the device belongs to', async () => {
+    const result = await executeToolCall(
+      'cancelHeteroTask',
+      JSON.stringify({ heteroType: 'claude-code', taskId: 'missing-operation' }),
+    );
+
+    const state = { exited: true, reason: 'not_found', success: true, taskId: 'missing-operation' };
+    expect(result).toEqual({ content: JSON.stringify(state), state, success: true });
+  });
+
   it('should carry structured state on file reads', async () => {
     const filePath = path.join(tmpDir, 'str.txt');
     await writeFile(filePath, 'content');
@@ -152,26 +227,19 @@ describe('executeToolCall', () => {
   });
 
   it('should dispatch grepContent', async () => {
-    const workerResult = {
-      content: 'grep result',
-      state: { matches: [{ type: 'match' }] },
-      success: true,
-    };
-    const spy = vi
-      .spyOn(isolatedWorker, 'executeToolCallInWorker')
-      .mockResolvedValueOnce(workerResult);
+    const pattern = `findme-${process.pid}`;
+    await writeFile(path.join(tmpDir, 'grep.txt'), `${pattern} here`);
 
+    vi.stubEnv('LOBEHUB_CLI_TOOL_WORKER', '1');
     const result = await executeToolCall(
       'grepContent',
-      JSON.stringify({ cwd: tmpDir, pattern: 'findme' }),
+      // Use the manifest-facing `scope` field. `directory` is a runtime-only
+      // normalized shape and would hide scope->cwd forwarding regressions.
+      JSON.stringify({ glob: '*.txt', output_mode: 'files_with_matches', pattern, scope: tmpDir }),
     );
 
-    expect(result).toEqual(workerResult);
-    expect(spy).toHaveBeenCalledWith(
-      'grepContent',
-      JSON.stringify({ cwd: tmpDir, pattern: 'findme' }),
-      undefined,
-    );
+    expect(result.success).toBe(true);
+    expect((result.state as { totalMatches: number }).totalMatches).toBe(1);
   });
 
   it('should dispatch searchFiles', async () => {
@@ -203,8 +271,9 @@ describe('executeToolCall', () => {
       JSON.stringify({ shell_id: 'nonexistent' }),
     );
 
-    // The runtime envelopes a failed lookup as success:true with the failure in state
-    expect(result.success).toBe(true);
+    // A lookup against an unknown shell is a failed call, and `success` is what
+    // the tool_end event and `usage.tools.byTool[].errors` read.
+    expect(result.success).toBe(false);
     expect((result.state as { success: boolean }).success).toBe(false);
   });
 
@@ -226,7 +295,7 @@ describe('executeToolCall', () => {
       JSON.stringify({ shell_id: 'nonexistent' }),
     );
 
-    expect(result.success).toBe(true);
+    expect(result.success).toBe(false);
     expect((result.state as { success: boolean }).success).toBe(false);
   });
 });

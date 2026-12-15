@@ -1,19 +1,19 @@
 'use client';
 
-import { Center } from '@lobehub/ui';
-import { App } from 'antd';
-import { createStaticStyles, cssVar, cx } from 'antd-style';
+import { Center, createStaticStyles, cssVar, cx, toast } from '@lobehub/ui';
 import { Image as ImageIcon, X } from 'lucide-react';
-import { type FC } from 'react';
 import React, { memo, useEffect, useRef, useState } from 'react';
+import { type FC } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { ICON_DISPLAY_SIZE, ICON_SIZE } from '@/const/iconSize';
 import Image from '@/libs/next/Image';
 import { useDragAndDrop } from '@/routes/(main)/(create)/image/features/ConfigPanel/hooks/useDragAndDrop';
 import { useUploadFilesValidation } from '@/routes/(main)/(create)/image/features/ConfigPanel/hooks/useUploadFilesValidation';
 import { configPanelStyles } from '@/routes/(main)/(create)/image/features/ConfigPanel/style';
 import { type ImageConstraints } from '@/routes/(main)/(create)/image/features/ConfigPanel/utils/imageValidation';
 import { useFileStore } from '@/store/file';
+import { densityVars } from '@/styles/densityVars';
 import { type FileUploadStatus } from '@/types/files/upload';
 
 // ======== Business Types ======== //
@@ -54,7 +54,7 @@ const styles = createStaticStyles(({ css }) => {
       cursor: pointer;
 
       padding-block: 8px;
-      padding-inline: 16px;
+      padding-inline: ${densityVars.cardPadding};
       border: 1px solid ${cssVar.colorBorder};
       border-radius: ${cssVar.borderRadius};
 
@@ -327,7 +327,7 @@ const Placeholder: FC<PlaceholderProps> = memo(({ isDragOver, onClick, height })
       )}
       onClick={onClick}
     >
-      <ImageIcon className={styles.placeholderIcon} size={48} strokeWidth={1.5} />
+      <ImageIcon className={styles.placeholderIcon} size={ICON_DISPLAY_SIZE.lg} strokeWidth={1.5} />
       <div className={styles.placeholderText}>
         {t('ImageUpload.placeholder.primary')}
         <br />
@@ -410,7 +410,7 @@ const SuccessDisplay: FC<SuccessDisplayProps> = memo(
 
         {/* Delete button */}
         <div className={cx(styles.deleteIcon, 'delete-icon')} onClick={handleDelete}>
-          <X size={14} />
+          <X size={ICON_SIZE.sm} />
         </div>
 
         {/* Change image overlay */}
@@ -434,7 +434,7 @@ const ImageUpload: FC<ImageUploadProps> = memo(
     const uploadWithProgress = useFileStore((s) => s.uploadWithProgress);
     const [uploadState, setUploadState] = useState<UploadState | null>(null);
     const { t } = useTranslation('components');
-    const { message } = App.useApp();
+
     const { validateFiles, validateDimensions } = useUploadFilesValidation(
       undefined,
       maxFileSize,
@@ -539,7 +539,7 @@ const ImageUpload: FC<ImageUploadProps> = memo(
     const handleDrop = async (files: File[]) => {
       // Show warning if multiple files detected
       if (files.length > 1) {
-        message.warning(t('ImageUpload.actions.dropMultipleFiles'));
+        toast.warning(t('ImageUpload.actions.dropMultipleFiles'));
       }
 
       // Take the first image file

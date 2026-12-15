@@ -6,9 +6,30 @@
   "exports": {
     ".": "./src/index.ts",
     "./askUser": "./src/askUser/index.ts",
-    "./client": "./src/client/index.ts",
+    "./builtinMcp": "./src/builtinMcp/index.ts",
+    "./claudeCodePermission": "./src/adapters/claudeCode/permission/index.ts",
+    "./claudeCodePermission/shared": "./src/adapters/claudeCode/permission/shared.ts",
+    "./errors": "./src/errors/index.ts",
+    "./externalAgentRegistry": "./src/external/registry.ts",
+    "./heteroExecProcess": "./src/spawn/heteroExecProcess.ts",
+    "./codexAppServerArgs": "./src/adapters/codex/appServer/args.ts",
+    "./codexAppServerParams": "./src/adapters/codex/appServer/params.ts",
+    "./codexPlanMode": "./src/adapters/codex/planMode.ts",
+    "./connectAgent": "./src/connectAgent.ts",
+    "./models": "./src/models/index.ts",
+    "./processFailure": "./src/spawn/classifyProcessFailure.ts",
     "./protocol": "./src/protocol/index.ts",
-    "./spawn": "./src/spawn/index.ts"
+    "./quota": "./src/quota/index.ts",
+    "./quota-sampler": "./src/quota-sampler/index.ts",
+    "./resolveCliCommand": "./src/spawn/resolveCliCommand.ts",
+    "./rpc": "./src/adapters/pi/rpc/index.ts",
+    "./runtimeProbeCache": "./src/runtimeProbeCache.ts",
+    "./scanHost": "./src/scan/scanHost.ts",
+    "./startedPid": "./src/external/startedPid.ts",
+    "./spawn": "./src/spawn/index.ts",
+    "./textSnapshot": "./src/textSnapshot.ts",
+    "./transcript": "./src/transcript/index.ts",
+    "./workingDirectory": "./src/spawn/workingDirectory.ts"
   },
   "main": "./src/index.ts",
   "scripts": {
@@ -16,13 +37,21 @@
     "test:coverage": "vitest --coverage --silent='passed-only'"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.204",
+    "@anthropic-ai/sdk": "^0.93.0",
     "@lobechat/agent-gateway-client": "workspace:*",
-    "@lobehub/icons": "^5.4.0",
-    "@modelcontextprotocol/sdk": "^1.26.0",
+    "@lobechat/types": "workspace:*",
+    "@lobechat/utils": "workspace:*",
+    "@lobehub/icons": "^6.0.0",
+    "@modelcontextprotocol/node": "~2.1.2",
+    "@modelcontextprotocol/server": "~2.4.0",
     "diff": "^8.0.4",
-    "zod": "^3.25.76"
+    "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@lobechat/types": "workspace:*"
+    "@modelcontextprotocol/client": "~2.4.0"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0"
   }
 }

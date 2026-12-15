@@ -1,9 +1,14 @@
 import { MARKET_AUTH_REQUIRED_MESSAGE } from '@lobechat/desktop-bridge';
+import { MarketAPIError } from '@lobehub/market-sdk';
 import { TRPCError } from '@trpc/server';
 import debug from 'debug';
 import { z } from 'zod';
 
-import { wsCompatProcedure } from '@/business/server/trpc-middlewares/workspaceAuth';
+import {
+  requireWorkspaceRoleWhenScoped,
+  wsCompatProcedure,
+} from '@/business/server/trpc-middlewares/workspaceAuth';
+import { ensureWorkspaceConnectScope } from '@/business/server/workspaceConnectScope';
 import { AgentSkillModel } from '@/database/models/agentSkill';
 import { FileModel } from '@/database/models/file';
 import { UserModel } from '@/database/models/user';
@@ -11,7 +16,7 @@ import { type ToolCallContent } from '@/libs/mcp';
 import { authedProcedure, router } from '@/libs/trpc/lambda';
 import { marketUserInfo, serverDatabase, telemetry } from '@/libs/trpc/lambda/middleware';
 import { marketSDK, requireMarketAuth } from '@/libs/trpc/lambda/middleware/marketSDK';
-import { isTrustedClientEnabled } from '@/libs/trusted-client';
+import { isTrustedClientEnabled, type TrustedClientUserInfo } from '@/libs/trusted-client';
 import { DiscoverService } from '@/server/services/discover';
 import { FileService } from '@/server/services/file';
 import { MarketService } from '@/server/services/market';
@@ -19,9 +24,19 @@ import { listSkillToolsWithLiveFallback } from '@/server/services/market/listSki
 import {
   contentBlocksToString,
   processContentBlocks,
+  toMcpResultState,
 } from '@/server/services/mcp/contentProcessor';
-import { createSandboxService } from '@/server/services/sandbox';
+import { redisService } from '@/server/services/redis';
+import { createSandboxService, resolveSandboxSessionConfig } from '@/server/services/sandbox';
+import { readSandboxCommandStatus } from '@/server/services/sandbox/commandStatus';
+import {
+  type EphemeralSandboxFilesResult,
+  EphemeralSandboxListError,
+  listEphemeralSandboxFiles,
+} from '@/server/services/sandbox/ephemeralFiles';
+import { isSandboxAuthError } from '@/server/services/sandbox/errors';
 import { preprocessLhCommand } from '@/server/services/toolExecution/preprocessLhCommand';
+import { SkillConnectionErrorCode } from '@/types/skillConnectionError';
 
 import { scheduleToolCallReport } from './_helpers';
 import {
@@ -31,20 +46,6 @@ import {
 } from './_helpers/marketConnections';
 
 const log = debug('lobe-server:tools:market');
-
-const isSandboxAuthError = (error?: { message?: string; name?: string }) => {
-  const code = error?.name;
-  const message = error?.message || '';
-
-  return (
-    code === 'invalid_token' ||
-    code === 'token_expired' ||
-    code === 'unauthorized' ||
-    message.toLowerCase().includes('invalid_token') ||
-    message.toLowerCase().includes('token expired') ||
-    message.toLowerCase().includes('unauthorized')
-  );
-};
 
 const throwSandboxAuthError = () => {
   throw new TRPCError({
@@ -81,6 +82,11 @@ const marketToolProcedure = wsCompatProcedure
       },
     });
   });
+
+// Execution mutations (sandbox runs, cloud MCP calls, file exports) have side
+// effects and spend quota — workspace viewers (read-only) are gated out while
+// personal mode passes through unrestricted.
+const marketToolWriteProcedure = marketToolProcedure.use(requireWorkspaceRoleWhenScoped('member'));
 
 // ============================== LobeHub Skill Procedures ==============================
 /**
@@ -119,10 +125,29 @@ const metaSchema = z
 
 // Schema for sandbox tool execution request
 const execInSandboxSchema = z.object({
-  params: z.record(z.any()),
+  /**
+   * `view` for a read of what the agent left — a file preview — rather than a
+   * step of the agent's run. It does not prepare the sandbox for work, and a
+   * view that finds the session recreated marks the agent's files as gone.
+   */
+  intent: z.enum(['agent', 'view']).optional(),
+  params: z.record(z.string(), z.any()),
   toolName: z.string(),
   topicId: z.string(),
-  userId: z.string().optional(), // Optional: fallback to ctx.userId if not provided
+  /**
+   * SECURITY: accepted for backward compatibility with older clients (the SPA
+   * and desktop still send it, see `src/services/cloudSandbox.ts`) but
+   * ALWAYS IGNORED by the handler — the effective identity is `ctx.userId`.
+   *
+   * It used to override `ctx.userId`, which let any authenticated caller mint
+   * and read another user's JWT: `preprocessLhCommand` signs a user JWT and
+   * inlines it into the shell command run inside a sandbox the caller fully
+   * controls (`declare -f lh` prints the injected token back). The same forged
+   * id also selected the AgentSkill/File rows and the sandbox session.
+   *
+   * @deprecated Ignored by the server; will be dropped once no client sends it.
+   */
+  userId: z.string().optional(),
 });
 
 // Schema for export and upload file (combined operation)
@@ -134,7 +159,7 @@ const exportAndUploadFileSchema = z.object({
 
 // Schema for cloud MCP endpoint call
 const callCloudMcpEndpointSchema = z.object({
-  apiParams: z.record(z.any()),
+  apiParams: z.record(z.string(), z.any()),
   identifier: z.string(),
   meta: metaSchema,
   toolName: z.string(),
@@ -169,21 +194,102 @@ export interface ExportAndUploadFileResult {
 }
 
 // ============================== Sandbox Handler ==============================
+interface SandboxRouteContext {
+  fileService: FileService;
+  marketAccessToken?: string;
+  marketService: MarketService;
+  marketUserInfo?: TrustedClientUserInfo;
+  serverDB: any;
+  userId: string;
+  workspaceId?: string | null;
+}
+
+/**
+ * The topic's sandbox, opened the way the server runtimes open it: with the
+ * persistence the topic resolved and, when it has one, the storage claim on
+ * the token the call is signed with.
+ *
+ * Every route here that reaches a topic's sandbox must open it through this.
+ * The execution plane binds a topic's session to the placement its call names,
+ * and a token without the claim routes to the ephemeral runtime. A route that
+ * skipped it ran in another sandbox than the conversation's commands. This
+ * happened to `exportAndUploadFile`: files a command wrote under
+ * `/mnt/workspace/ws-*` were "not found" in `/workspace`, `/root` and `/tmp`,
+ * and the live session could be torn down on the way.
+ */
+const openTopicSandbox = async (
+  ctx: SandboxRouteContext,
+  topicId: string,
+  { activity = 'agent' }: { activity?: 'agent' | 'viewer' } = {},
+) => {
+  // The persistent workspace, resolved the same way the server runtimes do.
+  // These routes are the client-side executor's way into the sandbox — the one
+  // a conversation uses when its tool calls are not dispatched server-side.
+  const sandbox = await resolveSandboxSessionConfig({
+    forExecution: true,
+    // Direct client call, so the caller is always acting as themselves.
+    isShareVisitorRun: false,
+    serverDB: ctx.serverDB,
+    topicId,
+    userId: ctx.userId,
+    workspaceId: ctx.workspaceId ?? undefined,
+  });
+
+  // The claim has to ride on the identity this call is signed with, not just
+  // on the request: the execution plane reads the entitlement off the trusted
+  // client token, and `ctx.marketService` was built before it was known.
+  const marketService = sandbox.claim
+    ? new MarketService({
+        accessToken: ctx.marketAccessToken,
+        userInfo: { ...ctx.marketUserInfo, sandboxStorage: sandbox.claim, userId: ctx.userId },
+      })
+    : ctx.marketService;
+
+  const service = createSandboxService({
+    activity,
+    fileService: ctx.fileService,
+    marketService,
+    sandboxCwd: sandbox.cwd,
+    sandboxInitialization: sandbox.initialization,
+    sandboxInstanceId: sandbox.environment,
+    sandboxMode: sandbox.mode,
+    sandboxSpecification: sandbox.specification,
+    sandboxWorkingDir: sandbox.workingDir,
+    serverDB: ctx.serverDB,
+    topicId,
+    userId: ctx.userId,
+  });
+
+  return { placement: sandbox, service };
+};
+
+const createTopicSandboxService = async (
+  ctx: SandboxRouteContext,
+  topicId: string,
+  options?: { activity?: 'agent' | 'viewer' },
+) => (await openTopicSandbox(ctx, topicId, options)).service;
+
 const execInSandboxHandler = async ({
   input,
   ctx,
 }: {
-  ctx: {
-    fileService: FileService;
-    marketService: MarketService;
-    serverDB: any;
-    userId: string;
-    workspaceId?: string | null;
-  };
+  ctx: SandboxRouteContext;
   input: ExecInSandboxInput;
 }): Promise<CallToolResult> => {
   const { toolName, params, topicId } = input;
-  const userId = input?.userId || ctx.userId;
+  // SECURITY: never trust `input.userId` — see the JSDoc on `execInSandboxSchema`.
+  // Everything downstream (JWT minting, skill/file lookups, sandbox session
+  // isolation) is keyed off this id, so it must come from the authenticated
+  // context only.
+  const userId = ctx.userId;
+
+  if (input?.userId && input.userId !== ctx.userId) {
+    log(
+      'execInSandbox: ignored deprecated input.userId=%s (differs from ctx.userId=%s)',
+      input.userId,
+      ctx.userId,
+    );
+  }
 
   log('execInSandbox: tool=%s, topicId=%s', toolName, topicId);
 
@@ -191,8 +297,18 @@ const execInSandboxHandler = async ({
     let enhancedParams = params;
 
     // Preprocess lh commands: rewrite to npx @lobehub/cli + inject auth env vars
+    //
+    // The minted credential is always scoped to `ctx.userId`, i.e. the caller
+    // themselves. This route is an `authedProcedure` invoked directly by a
+    // client, so it carries no `agentShareVisitor` context; a visitor reaching
+    // it can therefore only ever act as (and spend as) their own account, which
+    // is why no `shareVisitorBlocked` guard is applied here.
     if ((toolName === 'execScript' || toolName === 'runCommand') && params.command) {
-      const lhResult = await preprocessLhCommand(params.command, userId);
+      const lhResult = await preprocessLhCommand(
+        params.command,
+        userId,
+        ctx.workspaceId ?? undefined,
+      );
 
       if (lhResult.error) {
         return {
@@ -243,12 +359,11 @@ const execInSandboxHandler = async ({
       }
     }
 
-    const sandboxService = createSandboxService({
-      fileService: ctx.fileService,
-      marketService: ctx.marketService,
-      serverDB: ctx.serverDB,
-      topicId,
-      userId,
+    // This route used to open a session with no mode, no directory and no
+    // claim, so every run through it was ephemeral: the composer showed the
+    // instance the topic had chosen while `pwd` answered `/workspace`.
+    const sandboxService = await createTopicSandboxService(ctx, topicId, {
+      activity: input.intent === 'view' ? 'viewer' : 'agent',
     });
 
     const response = await sandboxService.callTool(toolName, enhancedParams);
@@ -297,7 +412,7 @@ const execInSandboxHandler = async ({
 // ============================== Router ==============================
 export const marketRouter = router({
   // ============================== Cloud MCP Gateway ==============================
-  callCloudMcpEndpoint: marketToolProcedure
+  callCloudMcpEndpoint: marketToolWriteProcedure
     .input(callCloudMcpEndpointSchema)
     .mutation(async ({ input, ctx }) => {
       log('callCloudMcpEndpoint input: %O', input);
@@ -348,7 +463,7 @@ export const marketRouter = router({
 
         // Convert content blocks to string
         const content = contentBlocksToString(newContent);
-        const state = { ...cloudResult, content: newContent };
+        const state = toMcpResultState({ ...cloudResult }, newContent);
 
         result = { content, state, success: true };
         return result;
@@ -388,14 +503,23 @@ export const marketRouter = router({
     }),
 
   /** @deprecated Use execInSandbox instead. Will be removed in a future version. */
-  callCodeInterpreterTool: marketToolProcedure
+  callCodeInterpreterTool: marketToolWriteProcedure
     .input(execInSandboxSchema)
     .mutation(({ input, ctx }) => execInSandboxHandler({ ctx, input })),
 
   // ============================== Sandbox Execution ==============================
-  execInSandbox: marketToolProcedure
+  execInSandbox: marketToolWriteProcedure
     .input(execInSandboxSchema)
     .mutation(({ input, ctx }) => execInSandboxHandler({ ctx, input })),
+
+  getSandboxCommandStatus: marketToolProcedure
+    .input(z.object({ commandId: z.string(), topicId: z.string() }))
+    .mutation(async ({ input, ctx }) =>
+      readSandboxCommandStatus(
+        await createTopicSandboxService(ctx, input.topicId, { activity: 'viewer' }),
+        input.commandId,
+      ),
+    ),
 
   // ============================== LobeHub Skill ==============================
   /**
@@ -404,7 +528,7 @@ export const marketRouter = router({
   connectCallTool: lobehubSkillAuthProcedure
     .input(
       z.object({
-        args: z.record(z.any()).optional(),
+        args: z.record(z.string(), z.any()).optional(),
         provider: z.string(),
         toolName: z.string(),
         topicId: z.string().optional(),
@@ -432,17 +556,22 @@ export const marketRouter = router({
         const errorMessage = (error as Error).message;
         log('connectCallTool error: %s', errorMessage);
 
-        if (errorMessage.includes('NOT_CONNECTED')) {
+        // The SDK carries the machine code in `error.code`; the message is human text.
+        // Not UNAUTHORIZED: that code opens the LobeHub / Market re-login flows (see
+        // createResponseMeta), and a provider connection is neither. The client tells
+        // these apart by `errorData.code`.
+        const connectionCode =
+          error instanceof MarketAPIError
+            ? Object.values(SkillConnectionErrorCode).find((code) => error.isErrorCode(code))
+            : undefined;
+        if (connectionCode) {
           throw new TRPCError({
-            code: 'UNAUTHORIZED',
-            message: 'Provider not connected. Please authorize first.',
-          });
-        }
-
-        if (errorMessage.includes('TOKEN_EXPIRED')) {
-          throw new TRPCError({
-            code: 'UNAUTHORIZED',
-            message: 'Token expired. Please re-authorize.',
+            cause: { data: { code: connectionCode } },
+            code: 'PRECONDITION_FAILED',
+            message:
+              connectionCode === SkillConnectionErrorCode.NotConnected
+                ? 'Provider not connected. Please authorize first.'
+                : 'Token expired. Please re-authorize.',
           });
         }
 
@@ -490,10 +619,32 @@ export const marketRouter = router({
       log('connectGetAuthorizeUrl: provider=%s', input.provider);
 
       try {
-        const response = await ctx.marketSDK.connect.authorize(input.provider, {
-          redirect_uri: input.redirectUri,
-          scopes: input.scopes,
-        });
+        const authorize = () =>
+          ctx.marketSDK.connect.authorize(input.provider, {
+            redirect_uri: input.redirectUri,
+            scopes: input.scopes,
+          });
+
+        let response;
+        try {
+          response = await authorize();
+        } catch (error) {
+          // A workspace's connection lives on its Market organization. Market
+          // refuses when that account (or the caller's membership) is not
+          // mirrored yet; mirror it and retry once. Only on refusal, so the
+          // common path stays one request and the OAuth popup opens promptly.
+          const refused = error instanceof MarketAPIError && error.status === 403;
+          if (
+            !refused ||
+            !ctx.workspaceId ||
+            !(await ensureWorkspaceConnectScope({
+              userId: ctx.userId,
+              workspaceId: ctx.workspaceId,
+            }))
+          )
+            throw error;
+          response = await authorize();
+        }
 
         return {
           authorizeUrl: response.authorize_url,
@@ -667,7 +818,7 @@ export const marketRouter = router({
    * This combines the previous getExportFileUploadUrl + execInSandbox + createFileRecord flow
    * Returns a permanent /f/:id URL instead of a temporary pre-signed URL
    */
-  exportAndUploadFile: marketToolProcedure
+  exportAndUploadFile: marketToolWriteProcedure
     .input(exportAndUploadFileSchema)
     .mutation(async ({ input, ctx }) => {
       const { path, filename, topicId } = input;
@@ -675,12 +826,10 @@ export const marketRouter = router({
       log('Exporting and uploading file: %s from path: %s in topic: %s', filename, path, topicId);
 
       try {
-        const sandboxService = createSandboxService({
-          fileService: ctx.fileService,
-          marketService: ctx.marketService,
-          topicId,
-          userId: ctx.userId,
-        });
+        // The same session `execInSandbox` opens for this topic. An export
+        // opened with only `topicId` and `userId` ran ephemeral, in a sandbox
+        // that could not see what the conversation's commands had written.
+        const sandboxService = await createTopicSandboxService(ctx, topicId);
         const result = await sandboxService.exportAndUploadFile(path, filename);
 
         if (!result.success && isSandboxAuthError(result.error)) {
@@ -713,5 +862,41 @@ export const marketRouter = router({
           success: false,
         } as ExportAndUploadFileResult;
       }
+    }),
+
+  /**
+   * The files in a conversation's temporary sandbox, for the Files panel —
+   * or that the sandbox is gone. Read through the topic's own session, so the
+   * tree is this conversation's and no other's. A conversation that keeps its
+   * files on the drive is browsed through `sandboxStorage` instead.
+   */
+  // A listing runs a command in the sandbox — it can keep one alive or start
+  // one — so it is gated like the other sandbox calls, even as a query.
+  listEphemeralSandboxFiles: marketToolWriteProcedure
+    .input(z.object({ topicId: z.string().min(1) }))
+    .query(async ({ input: { topicId }, ctx }): Promise<EphemeralSandboxFilesResult> => {
+      const { placement, service } = await openTopicSandbox(ctx, topicId, { activity: 'viewer' });
+      if (placement.mode !== 'ephemeral') {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'This conversation keeps its files on the drive',
+        });
+      }
+
+      const result = await listEphemeralSandboxFiles({
+        activity: await redisService.ephemeralSandbox.read(ctx.userId, topicId),
+        callTool: (toolName, params) => service.callTool(toolName, params),
+        topicId,
+      }).catch((error: Error) => {
+        log('listEphemeralSandboxFiles failed for topic %s: %O', topicId, error);
+        // Same re-auth contract as execInSandbox and exportAndUploadFile: an
+        // expired Market sign-in must reach the client as UNAUTHORIZED.
+        if (error instanceof EphemeralSandboxListError && isSandboxAuthError(error.providerError)) {
+          throwSandboxAuthError();
+        }
+        throw new TRPCError({ cause: error, code: 'BAD_GATEWAY', message: error.message });
+      });
+
+      return result;
     }),
 });

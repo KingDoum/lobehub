@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { sql } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CompletionLifecycle } from '@/server/services/agentRuntime/CompletionLifecycle';
@@ -9,7 +10,10 @@ import { createCompletionSkillSynthesisSourceHandler } from '../completionSkillS
 import type { PendingSkillSynthesis, RecordedSkillIntent } from '../skillIntentRecord';
 
 /**
- * LOBE-10802 — deferred skill synthesis on `agent.execution.completed`.
+ * Deferred skill synthesis on `agent.execution.completed` — skill synthesis
+ * moved from user-message-inbound to turn-completion so the evidence carries the
+ * full trajectory (tool sequence + final product) instead of just the user
+ * prompt.
  *
  * These tests pin the completion-stage handler in isolation: the parked
  * candidate is read, the turn trajectory (tool sequence + final product) is
@@ -94,7 +98,12 @@ const USER_ROW = {
 const createDb = () => {
   const findFirst = vi.fn().mockResolvedValueOnce(ASSISTANT_ROW).mockResolvedValueOnce(USER_ROW);
   const findMany = vi.fn().mockResolvedValue(trajectoryRows);
-  return { db: { query: { messages: { findFirst, findMany } } } as never, findFirst, findMany };
+  const db = {
+    query: { messages: { findFirst, findMany } },
+    select: () => ({ from: () => ({ where: () => sql`select 1` }) }),
+  } as never;
+
+  return { db, findFirst, findMany };
 };
 
 const createContext = (applied = false): RuntimeProcessorContext =>
@@ -261,10 +270,11 @@ describe('createCompletionSkillSynthesisSourceHandler', () => {
 });
 
 /**
- * End-to-end across the seam the LOBE-10802 bug lived in: emit the completion
- * event from a *server execAgent* state whose operation metadata carries NO
- * per-turn `assistantMessageId` (DB shape: `{}` + agentId/topicId/userId), then
- * feed the emitted payload straight into the completion-skill-synthesis handler.
+ * End-to-end across the seam the deferred skill synthesis bug lived in: emit the
+ * completion event from a *server execAgent* state whose operation metadata
+ * carries NO per-turn `assistantMessageId` (DB shape: `{}` + agentId/topicId/
+ * userId), then feed the emitted payload straight into the completion-skill-
+ * synthesis handler.
  *
  * The whole logic chain runs in-process — no QStash, no HTTP. The earlier
  * handler tests hardcoded `assistantMessageId` in `createSource()`, which masked
@@ -294,7 +304,7 @@ describe('completion skill synthesis end-to-end (emit -> handler, no operation-m
         messages,
         // Operation-level metadata only — no per-turn assistantMessageId, exactly
         // as a server execAgent turn persists it.
-        metadata: { agentId: 'agent_1', topicId: TOPIC_ID, userId: 'user_1' },
+        origin: { agentId: 'agent_1', topicId: TOPIC_ID, userId: 'user_1' },
         stepCount: 3,
         status: 'done',
       },

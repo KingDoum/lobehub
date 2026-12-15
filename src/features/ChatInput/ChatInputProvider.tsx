@@ -1,10 +1,11 @@
 import { useEditor } from '@lobehub/editor/react';
-import { type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { memo, useRef } from 'react';
 
+import ReasoningConfigLoader from './ReasoningConfigLoader';
 import { createStore, Provider } from './store';
 import { DEFAULT_CHAT_INPUT_FEATURE } from './store/initialState';
-import { type StoreUpdaterProps } from './StoreUpdater';
+import type { StoreUpdaterProps } from './StoreUpdater';
 import StoreUpdater from './StoreUpdater';
 
 interface ChatInputProviderProps extends StoreUpdaterProps {
@@ -14,8 +15,10 @@ interface ChatInputProviderProps extends StoreUpdaterProps {
 export const ChatInputProvider = memo<ChatInputProviderProps>(
   ({
     agentId,
+    canRecordVoiceMessage,
     children,
-    contextWindowMessages,
+    contextSelectionKey,
+    contextWindow,
     draftKey,
     feature = DEFAULT_CHAT_INPUT_FEATURE,
     leftActions,
@@ -23,13 +26,18 @@ export const ChatInputProvider = memo<ChatInputProviderProps>(
     mobile,
     sendButtonProps,
     onSend,
-    sendMenu,
+    onVoiceMessageSend,
     chatInputEditorRef,
     onMarkdownContentChange,
     mentionItems,
     allowExpand = true,
     slashPlacement,
     getMessages,
+    queueSendWhileUploading,
+    resolveAlternateSend,
+    resolveSendBlocked,
+    topicId,
+    uploadContextKey,
   }) => {
     const editor = useEditor();
     const slashMenuRef = useRef<HTMLDivElement>(null);
@@ -39,7 +47,9 @@ export const ChatInputProvider = memo<ChatInputProviderProps>(
         createStore={() =>
           createStore({
             allowExpand,
-            contextWindowMessages,
+            canRecordVoiceMessage,
+            contextSelectionKey,
+            contextWindow,
             draftKey,
             editor,
             feature,
@@ -47,31 +57,41 @@ export const ChatInputProvider = memo<ChatInputProviderProps>(
             mentionItems,
             mobile,
             rightActions,
+            onVoiceMessageSend,
             sendButtonProps,
-            sendMenu,
             slashMenuRef,
             slashPlacement,
+            topicId,
+            uploadContextKey,
           })
         }
       >
         <StoreUpdater
           agentId={agentId}
           allowExpand={allowExpand}
+          canRecordVoiceMessage={canRecordVoiceMessage}
           chatInputEditorRef={chatInputEditorRef}
-          contextWindowMessages={contextWindowMessages}
+          contextSelectionKey={contextSelectionKey}
+          contextWindow={contextWindow}
           draftKey={draftKey}
           feature={feature}
           getMessages={getMessages}
           leftActions={leftActions}
           mentionItems={mentionItems}
           mobile={mobile}
+          queueSendWhileUploading={queueSendWhileUploading}
+          resolveAlternateSend={resolveAlternateSend}
+          resolveSendBlocked={resolveSendBlocked}
           rightActions={rightActions}
           sendButtonProps={sendButtonProps}
-          sendMenu={sendMenu}
           slashPlacement={slashPlacement}
+          topicId={topicId}
+          uploadContextKey={uploadContextKey}
           onMarkdownContentChange={onMarkdownContentChange}
           onSend={onSend}
+          onVoiceMessageSend={onVoiceMessageSend}
         />
+        <ReasoningConfigLoader />
         {children}
       </Provider>
     );

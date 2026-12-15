@@ -2,7 +2,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { AgentSignalProcedureInspector, createProcedurePolicyOptions } from '../../../procedure';
-import { createRuntimeProcessorContext } from '../../../runtime/context';
 import type { AgentSignalPolicyStateStore } from '../../../store/types';
 import type {
   ActionUserMemoryHandle,
@@ -13,18 +12,9 @@ import type {
 } from '../../types';
 import { createAnalyzeIntentPolicy } from '..';
 import { createFeedbackActionPlannerSignalHandler } from '../feedbackAction';
+import { createFeedbackTestContext } from './testUtils';
 
-const context = createRuntimeProcessorContext({
-  backend: {
-    async getGuardState() {
-      return {};
-    },
-    async touchGuardState() {
-      return {};
-    },
-  },
-  scopeKey: 'topic:thread_1',
-});
+const context = createFeedbackTestContext();
 
 const createStore = (): AgentSignalPolicyStateStore => {
   const state = new Map<string, Record<string, string>>();
@@ -54,10 +44,7 @@ type DomainSignalInput<TTarget extends SupportedTask4DomainTarget> = {
   skillActionIntent?: 'consolidate' | 'create' | 'maintain' | 'noop' | 'refine';
   skillIntentConfidence?: number;
   skillIntentExplicitness?:
-    | 'explicit_action'
-    | 'implicit_strong_learning'
-    | 'non_skill_preference'
-    | 'weak_positive';
+    'explicit_action' | 'implicit_strong_learning' | 'non_skill_preference' | 'weak_positive';
   skillIntentReason?: string;
   skillRoute?: 'accumulate' | 'direct_decision' | 'non_skill';
   signalId: string;
@@ -431,11 +418,11 @@ describe('feedbackActionPlanner', () => {
   });
 
   /**
-   * @example
-   * LOBE-10802: a server execAgent inbound skill candidate (trigger is neither
+   * A server execAgent inbound skill candidate (trigger is neither
    * `client.runtime.*` nor an agent-signal self-iteration run) is parked WITH a
    * synthesis payload and NOT dispatched on the user prompt alone — the deferred
-   * completion-stage handler synthesizes it off the full trajectory instead.
+   * completion-stage handler synthesizes it off the full trajectory instead of
+   * just the user prompt.
    */
   it('parks a server-inbound skill candidate until agent.execution.completed', async () => {
     const store = createStore();

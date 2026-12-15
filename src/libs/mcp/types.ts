@@ -1,3 +1,6 @@
+import type { MCPErrorType } from '@lobechat/types';
+import type { McpDeviceBinding } from '@lobechat/utils/mcpEndpoint';
+
 interface InputSchema {
   [k: string]: unknown;
 
@@ -6,6 +9,8 @@ interface InputSchema {
 }
 
 export interface McpTool {
+  /** Server metadata, e.g. MCP Apps `ui.resourceUri` / `ui.visibility` */
+  _meta?: Record<string, unknown>;
   description: string;
   inputSchema: InputSchema;
   name: string;
@@ -82,11 +87,7 @@ export interface ResourceLinkContent {
 }
 
 export type ToolCallContent =
-  | TextContent
-  | ImageContent
-  | AudioContent
-  | ResourceContent
-  | ResourceLinkContent;
+  TextContent | ImageContent | AudioContent | ResourceContent | ResourceLinkContent;
 
 export interface ToolCallResult {
   content: ToolCallContent[];
@@ -96,6 +97,8 @@ export interface ToolCallResult {
 
 export interface MCPToolCallResult {
   content: string;
+  /** Set by the LobeHub durable client transport after host-side archive finalization. */
+  contentFinalized?: boolean;
   error?: any;
   state: ToolCallResult;
   success: boolean;
@@ -120,6 +123,7 @@ export interface AuthConfig {
 
   // B. Authorization server metadata obtained through server discovery mechanism
   serverMetadata?: {
+    issuer?: string;
     authorization_endpoint?: string;
     registration_endpoint?: string;
     token_endpoint?: string;
@@ -133,8 +137,21 @@ export interface AuthConfig {
   type: 'none' | 'bearer' | 'oauth2'; // Expiration timestamp of accessToken
 }
 
-interface HttpMCPClientParams {
+export interface HttpMCPClientParams {
   auth?: AuthConfig;
+  /**
+   * The device this server is pinned to (`connectorDeviceBinding`): a server
+   * with a device gateway tunnels every call there, and fails when it is
+   * offline. Routing only, never read by the MCP client itself. Absent: the
+   * device is picked automatically.
+   */
+  boundDevice?: McpDeviceBinding;
+  /**
+   * `device`: the user chose to reach this server from their device; a server
+   * with a device gateway tunnels it there (`shouldConnectViaDevice`). Never
+   * read by the MCP client itself. Absent means `auto`.
+   */
+  connectVia?: 'device';
   headers?: Record<string, string>;
   name: string;
   type: 'http';
@@ -143,6 +160,8 @@ interface HttpMCPClientParams {
 
 export interface StdioMCPParams {
   args: string[];
+  /** The device this server is pinned to, as on {@link HttpMCPClientParams}. */
+  boundDevice?: McpDeviceBinding;
   command: string;
   env?: Record<string, string>;
   name: string;
@@ -159,13 +178,8 @@ export interface CloudMCPParams {
 
 export type MCPClientParams = HttpMCPClientParams | StdioMCPParams;
 
-export type MCPErrorType =
-  | 'CONNECTION_FAILED'
-  | 'PROCESS_SPAWN_ERROR'
-  | 'INITIALIZATION_TIMEOUT'
-  | 'VALIDATION_ERROR'
-  | 'UNKNOWN_ERROR'
-  | 'AUTHORIZATION_ERROR';
+// canonical definition lives with the shared MCP plugin types
+export type { MCPErrorType };
 export interface MCPErrorData {
   message: string;
   /**

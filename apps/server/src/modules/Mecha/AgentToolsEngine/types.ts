@@ -5,6 +5,7 @@ import {
   type LobeBuiltinTool,
   type LobeTool,
 } from '@lobechat/types';
+import type { ModelAbilities } from 'model-bank';
 
 import type { ExecutionPlan } from '@/helpers/executionTarget';
 
@@ -87,6 +88,8 @@ export interface ServerCreateAgentToolsEngineParams {
     /** Plugin IDs enabled for this agent */
     plugins?: string[];
   };
+  /** Configured connectors a custom toolset can load after explicit activation. */
+  allowedConnectorIds?: ReadonlySet<string>;
   /**
    * Whether device tools (local-system / remote-device) are allowed this turn.
    * Computed by `resolveDeviceAccessPolicy` from the caller identity:
@@ -98,12 +101,15 @@ export interface ServerCreateAgentToolsEngineParams {
   canUseDevice?: boolean;
   /** Device gateway context for remote tool calling */
   deviceContext?: {
+    supportedTools?: readonly string[];
     /** When true, a device has been auto-activated — Remote Device tool is unnecessary */
     autoActivated?: boolean;
     boundDeviceId?: string;
     deviceOnline?: boolean;
     gatewayConfigured: boolean;
   };
+  /** Plugin and builtin identifiers explicitly disabled in the agent configuration. */
+  disabledPluginIds?: string[];
   /** Whether to suppress the local-system builtin while preserving other tools. */
   disableLocalSystem?: boolean;
   /**
@@ -116,6 +122,17 @@ export interface ServerCreateAgentToolsEngineParams {
   globalMemoryEnabled?: boolean;
   /** Whether agent has enabled knowledge bases */
   hasEnabledKnowledgeBases?: boolean;
+  /** An available enabled HTTP connector supports events and the webhook flag is on. */
+  hasEventConnector?: boolean;
+  /**
+   * Whether the executing agent owns an identity account (e.g. a mail
+   * address). Gates
+   * the agent-account tool: the addresses are injected as context, so the tool
+   * only ships when there is something for it to act on.
+   */
+  hasIdentityAccount?: boolean;
+  /** Whether an attached or agent-assigned file is previewed because it is too long to inline */
+  hasOversizedFiles?: boolean;
   /** Whether the request originates from a bot conversation (auto-enables message tool) */
   isBotConversation?: boolean;
   /**
@@ -135,6 +152,10 @@ export interface ServerCreateAgentToolsEngineParams {
   manifestContext?: BuiltinToolResolveContext;
   /** Model name for function calling compatibility check */
   model: string;
+  /** Active chat model abilities for mode-specific builtin tool gates */
+  modelAbilities?: ModelAbilities;
   /** Provider name for function calling compatibility check */
   provider: string;
+  /** Final search-routing decision resolved by the caller. */
+  useApplicationBuiltinSearchTool?: boolean;
 }

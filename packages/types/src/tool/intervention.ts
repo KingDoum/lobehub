@@ -142,12 +142,78 @@ export interface UserInterventionConfig {
    *             security blacklist tools are skipped (not blocked)
    */
   approvalMode: 'auto-run' | 'allow-list' | 'manual' | 'headless';
+  /** Return a blocked tool result when approval is needed and nobody can respond. */
+  unattended?: boolean;
 }
 
 export const UserInterventionConfigSchema = z.object({
   allowList: z.array(z.string()).optional(),
   approvalMode: z.enum(['auto-run', 'allow-list', 'manual', 'headless']),
+  unattended: z.boolean().optional(),
 });
+
+/**
+ * Provider-neutral presentation class for a pending human intervention.
+ *
+ * Keep this helper in the shared tool contract so the runtime notification
+ * producer and the Web batch-action gate cannot drift: an inline form must
+ * never be treated as a binary approve/reject card merely because both happen
+ * to use `plugin.intervention.status = pending` in message storage.
+ */
+export type ToolInterventionPresentation = {
+  interactionKind: 'custom' | 'question' | 'tool_approval';
+  surface: 'binary' | 'form';
+};
+
+const ASK_USER_QUESTION_IDENTIFIERS = new Set([
+  'antigravity',
+  'claude-code',
+  'codex',
+  'copilot',
+  'cursor',
+  'devin',
+  'droid',
+  'lobe-agent',
+  'lobe-user-interaction',
+  'qoder',
+]);
+
+const HETEROGENEOUS_CUSTOM_INTERACTION_IDENTIFIERS = new Set([
+  'claude-code',
+  'codex',
+  'copilot',
+  'cursor',
+  'devin',
+  'droid',
+  'qoder',
+]);
+
+export const classifyToolInterventionPresentation = (
+  identifier: string,
+  apiName?: string,
+): ToolInterventionPresentation => {
+  if (apiName === 'askUserQuestion' && ASK_USER_QUESTION_IDENTIFIERS.has(identifier)) {
+    return { interactionKind: 'question', surface: 'form' };
+  }
+
+  // Keep ordinary approval semantics, but require the card: a batch or push
+  // action would skip secret entry or the review of the exact device grant.
+  if (
+    identifier === 'lobe-creds' &&
+    (apiName === 'requestCredsInput' || apiName === 'authorizeDeviceCredential')
+  ) {
+    return { interactionKind: 'tool_approval', surface: 'form' };
+  }
+
+  // Claude Code / Cursor ACP / Devin ACP / Droid ACP / Qoder expose provider-specific intervention
+  // forms (permission, plan, bespoke prompts). They are intentionally kept
+  // non-binary even when a newly added API name is not yet known to Web.
+  if (HETEROGENEOUS_CUSTOM_INTERACTION_IDENTIFIERS.has(identifier)) {
+    return { interactionKind: 'custom', surface: 'form' };
+  }
+
+  return { interactionKind: 'tool_approval', surface: 'binary' };
+};
 
 /**
  * Security Blacklist Rule

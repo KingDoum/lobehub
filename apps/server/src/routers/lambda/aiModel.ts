@@ -1,15 +1,25 @@
 import { TRPCError } from '@trpc/server';
-import { type AiProviderModelListItem } from 'model-bank';
 import {
+  AiModelReasoningConfigWriteSchema,
+  type AiModelSettingsWrite,
+  AiModelSettingsWriteSchema,
   AiModelTypeSchema,
+  type AiProviderModelListItem,
   CreateAiModelSchema,
+  migrateModelSettings,
+  providerCardDeclaresEffort,
   ToggleAiModelEnableSchema,
+  translateLegacyModelSettings,
+  translateLegacyReasoningConfig,
   UpdateAiModelSchema,
 } from 'model-bank';
 import { z } from 'zod';
 
 import { withScopedPermission } from '@/business/server/trpc-middlewares/rbacPermission';
-import { wsCompatProcedure } from '@/business/server/trpc-middlewares/workspaceAuth';
+import {
+  requireWorkspaceRoleWhenScoped,
+  wsCompatProcedure,
+} from '@/business/server/trpc-middlewares/workspaceAuth';
 import { AiModelModel } from '@/database/models/aiModel';
 import { UserModel } from '@/database/models/user';
 import { AiInfraRepos } from '@/database/repositories/aiInfra';
@@ -17,7 +27,31 @@ import { router } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { getServerGlobalConfig } from '@/server/globalConfig';
 import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
+import { getUserScopedAiProviderModelList } from '@/server/services/aiProviderAccess';
 import { type ProviderConfig } from '@/types/user/settings';
+
+/**
+ * Released clients still send the legacy effort extend params in model
+ * settings; these schemas accept them and the procedures move them to
+ * `settings.reasoningEffort` before saving.
+ */
+const CreateAiModelWriteSchema = CreateAiModelSchema.extend({
+  settings: AiModelSettingsWriteSchema.optional(),
+});
+const UpdateAiModelWriteSchema = UpdateAiModelSchema.extend({
+  settings: AiModelSettingsWriteSchema.optional(),
+});
+
+/** Moves legacy effort extend params of a written `settings` to the new spec. */
+const withCurrentSettings = <T extends { settings?: AiModelSettingsWrite }>(
+  { settings, ...rest }: T,
+  providerId: string,
+  id: string,
+) => {
+  if (!settings) return rest;
+  const cardDeclaresEffort = providerCardDeclaresEffort(providerId, id);
+  return { ...rest, settings: translateLegacyModelSettings(settings, { cardDeclaresEffort }) };
+};
 
 const AI_MODEL_UNIQUE_CONSTRAINT = 'ai_models_id_provider_id_user_id_pk';
 
@@ -56,8 +90,9 @@ const aiModelProcedure = wsCompatProcedure.use(serverDatabase).use(async (opts) 
         ctx.serverDB,
         ctx.userId,
         aiProvider as Record<string, ProviderConfig>,
+        wsId,
       ),
-      aiModelModel: new AiModelModel(ctx.serverDB, ctx.userId),
+      aiModelModel: new AiModelModel(ctx.serverDB, ctx.userId, wsId),
       gateKeeper,
       userModel: new UserModel(ctx.serverDB, ctx.userId),
     },
@@ -87,17 +122,28 @@ export const aiModelRouter = router({
       }),
     )
     .mutation(async ({ input, ctx }) => {
-      return ctx.aiModelModel.batchUpdateAiModels(input.id, input.models);
+      const models = input.models.map((model) => {
+        const settings = migrateModelSettings(model?.settings, {
+          cardDeclaresEffort: providerCardDeclaresEffort(input.id, model.id),
+        });
+        return settings ? { ...model, settings } : model;
+      });
+      return ctx.aiModelModel.batchUpdateAiModels(input.id, models);
     }),
 
+  // Model deletes are workspace-wide at the model layer (no per-user narrowing),
+  // so they are Admin-or-higher in workspace mode, matching the provider
+  // settings UI. Per-caller upserts (toggle/update/order) stay member-accessible.
   clearModelsByProvider: aiModelProcedure
     .use(withScopedPermission('ai_model:delete'))
+    .use(requireWorkspaceRoleWhenScoped('admin'))
     .input(z.object({ providerId: z.string() }))
     .mutation(async ({ input, ctx }) => {
       return ctx.aiModelModel.clearModelsByProvider(input.providerId);
     }),
   clearRemoteModels: aiModelProcedure
     .use(withScopedPermission('ai_model:delete'))
+    .use(requireWorkspaceRoleWhenScoped('admin'))
     .input(z.object({ providerId: z.string() }))
     .mutation(async ({ input, ctx }) => {
       return ctx.aiModelModel.clearRemoteModels(input.providerId);
@@ -105,10 +151,28 @@ export const aiModelRouter = router({
 
   createAiModel: aiModelProcedure
     .use(withScopedPermission('ai_model:create'))
-    .input(CreateAiModelSchema)
-    .mutation(async ({ input, ctx }) => {
+    .input(CreateAiModelWriteSchema)
+    .mutation(async ({ input: rawInput, ctx }) => {
+      const input = withCurrentSettings(rawInput, rawInput.providerId, rawInput.id);
       const existingModel = await ctx.aiModelModel.findByIdAndProvider(input.id, input.providerId);
-      if (existingModel) throwDuplicateAiModelError(input.id);
+      if (existingModel) {
+        // A preference-only shell (just a saved reasoning config, hidden from
+        // lists — e.g. left after clearing remote models) is not a real
+        // duplicate: promote it into the custom model being created. `update`
+        // upserts and shallow-merges `config`, preserving the chatConfig.
+        if (!AiModelModel.isPreferenceOnlyRow(existingModel)) {
+          throwDuplicateAiModelError(input.id);
+        }
+
+        // enabled defaults to true, matching the plain create() path
+        // (CreateAiModelSchema carries no enabled field)
+        await ctx.aiModelModel.update(input.id, input.providerId, {
+          ...input,
+          enabled: true,
+          source: 'custom',
+        });
+        return input.id;
+      }
 
       try {
         const data = await ctx.aiModelModel.create(input);
@@ -128,6 +192,15 @@ export const aiModelRouter = router({
       return ctx.aiModelModel.findById(input.id);
     }),
 
+  // Personal-scope by design (workspaceId ignored): the user's default reasoning
+  // params for a model instance are keyed by userId + providerId + modelId and
+  // shared across workspaces. See AiModelModel.getModelReasoningConfig.
+  getAiModelReasoningConfig: aiModelProcedure
+    .input(z.object({ id: z.string(), providerId: z.string() }))
+    .query(async ({ input, ctx }) => {
+      return await ctx.aiModelModel.getModelReasoningConfig(input.id, input.providerId);
+    }),
+
   getAiProviderModelList: aiModelProcedure
     .input(
       z.object({
@@ -139,16 +212,21 @@ export const aiModelRouter = router({
       }),
     )
     .query(async ({ ctx, input }): Promise<AiProviderModelListItem[]> => {
-      return ctx.aiInfraRepos.getAiProviderModelList(input.id, {
+      const options = {
         enabled: input.enabled,
         limit: input.limit,
         offset: input.offset,
         type: input.type,
-      });
+      };
+
+      return getUserScopedAiProviderModelList(ctx.userId, input.id, options, (scopedOptions) =>
+        ctx.aiInfraRepos.getAiProviderModelList(input.id, scopedOptions),
+      );
     }),
 
   removeAiModel: aiModelProcedure
     .use(withScopedPermission('ai_model:delete'))
+    .use(requireWorkspaceRoleWhenScoped('admin'))
     .input(z.object({ id: z.string(), providerId: z.string() }))
     .mutation(async ({ input, ctx }) => {
       return ctx.aiModelModel.delete(input.id, input.providerId);
@@ -167,11 +245,33 @@ export const aiModelRouter = router({
       z.object({
         id: z.string(),
         providerId: z.string(),
-        value: UpdateAiModelSchema,
+        value: UpdateAiModelWriteSchema,
       }),
     )
     .mutation(async ({ input, ctx }) => {
-      return ctx.aiModelModel.update(input.id, input.providerId, input.value);
+      const value = withCurrentSettings(input.value, input.providerId, input.id);
+      return ctx.aiModelModel.update(input.id, input.providerId, value);
+    }),
+
+  // Intentionally NOT gated by `ai_model:update`: this writes a personal
+  // preference (scoped by userId with workspaceId NULL, see
+  // AiModelModel.updateModelReasoningConfig), so workspace members without the
+  // shared model-management permission must still be able to save it. Matches
+  // the ungated getAiModelReasoningConfig read above.
+  updateAiModelReasoningConfig: aiModelProcedure
+    .input(
+      z.object({
+        id: z.string(),
+        providerId: z.string(),
+        value: AiModelReasoningConfigWriteSchema,
+      }),
+    )
+    .mutation(async ({ input, ctx }) => {
+      const value = translateLegacyReasoningConfig(input.value, {
+        model: input.id,
+        provider: input.providerId,
+      });
+      return ctx.aiModelModel.updateModelReasoningConfig(input.id, input.providerId, value);
     }),
 
   updateAiModelOrder: aiModelProcedure

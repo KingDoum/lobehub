@@ -1,25 +1,86 @@
 import type { ChildProcess } from 'node:child_process';
-import { spawn } from 'node:child_process';
+import { platform } from 'node:os';
+import { PassThrough, pipeline as pipeStreams } from 'node:stream';
+import { finished } from 'node:stream/promises';
 
 import type { AgentStreamEvent } from '@lobechat/agent-gateway-client';
+import type { CodexCollaborationMode, HeteroPermissionMode } from '@lobechat/types';
+import { isHeteroPermissionMode } from '@lobechat/types';
+import { spawnManaged } from '@lobechat/utils/managedProcess';
 
-import { AgentStreamPipeline } from './agentStreamPipeline';
+import { ClaudeCodeAdapter } from '../adapters/claudeCode/adapter';
+import {
+  type ClaudeCodeControlRequest,
+  type ClaudeCodeControlRequestHandle,
+  ClaudeCodeLiveInput,
+  resolveClaudeCodeLiveRuntimeEnd,
+} from '../adapters/claudeCode/liveInput';
+import {
+  askThroughBridge,
+  attachClaudeCodePermissionResponder,
+  denyToolPermissions,
+  isRunningAsRoot,
+  PermissionModeReporter,
+  resolveClaudeCodePermissionMode,
+} from '../adapters/claudeCode/permission';
+import { readClaudeCodeSessionCost } from '../adapters/claudeCode/sessionCost';
+import { prepareClaudeCodeSystemPrompt } from '../adapters/claudeCode/systemPrompt';
+import { readCodexSessionModel, resolveCodexInitialModel } from '../adapters/codex/modelResolution';
+import {
+  buildCodexLobeHubContextArgs,
+  type CodexJwtFile,
+  createCodexJwtFile,
+} from '../adapters/codex/shellEnv';
+import { getHarnessArgsBuilder, getHarnessRuntime } from '../adapters/runtimes';
+import type { AskUserBridge } from '../askUser/AskUserBridge';
+import { resolveHeterogeneousAgentCommand } from '../config';
+import {
+  spawnAntigravityAcpAgent,
+  spawnCopilotAcpAgent,
+  spawnCursorAcpAgent,
+  spawnDevinAcpAgent,
+  spawnDroidAcpAgent,
+  spawnGrokAcpAgent,
+  spawnTraeAcpAgent,
+} from '../core/acp/spawnAgent';
+import { AgentStreamPipeline, type UploadHeterogeneousImage } from './agentStreamPipeline';
 import { resolveCliSpawnPlan } from './cliSpawn';
-import { readCodexSessionModel, resolveCodexInitialModel } from './codexModel';
 import type { AgentPromptInput, BuildAgentInputOptions } from './input';
 import { buildAgentInput } from './input';
+import { getHeterogeneousAgentSpawnEnv } from './presetEnv';
+import { assertSpawnableWorkingDirectory } from './workingDirectory';
 
 export interface SpawnAgentOptions {
-  /** Agent type key (`'claude-code'` | `'codex'`). */
+  /** Registered local heterogeneous-agent type key. */
   agentType: string;
+  /** Bridge for bidirectional question requests emitted by ACP agents. */
+  askUserBridge?: AskUserBridge;
   /**
-   * Override the CLI binary name. Defaults to `'claude'` for `claude-code`,
-   * `'codex'` for `codex`. Use this when the binary lives at a non-default
+   * (native Codex app-server only; `spawnAgent` ignores it) The Codex Plan
+   * switch: the collaboration mode every turn sends.
+   */
+  collaborationMode?: CodexCollaborationMode;
+  /**
+   * Override the CLI binary name. Defaults to the agent's standard executable.
+   * Use this when the binary lives at a non-default
    * path or is wrapped by a launcher.
    */
   command?: string;
+  /**
+   * Version of the CLI being spawned, when the caller detected it. Claude Code
+   * gets the `lh` guide as a skill only on a version known to load one.
+   */
+  commandVersion?: string;
   /** Working directory for the spawned child. Defaults to `process.cwd()`. */
   cwd?: string;
+  /**
+   * (Claude Code, with `permissionMode` prompts) Deny every tool permission
+   * request with a reason instead of raising a card: nobody may approve for
+   * the run, as in a share visitor's run on the agent owner's machine.
+   */
+  denyToolPermissions?: boolean;
+  /** Create a dedicated Unix process group. Disable beneath a detached wrapper. */
+  detached?: boolean;
   /** Extra environment variables merged on top of `process.env`. */
   env?: Record<string, string>;
   /** Extra CLI arguments appended after the agent's preset flags. */
@@ -31,12 +92,20 @@ export interface SpawnAgentOptions {
    * connected client renders live token streaming.
    */
   includePartialMessages?: boolean;
+  /** Initial model selected through the agent protocol after session setup (Droid/TRAE ACP). */
+  initialModel?: string;
   /**
    * Image normalization options (URL fetch + on-disk cache + path
    * materialization). Forwarded to `buildAgentInput`. When `prompt` is a
    * plain string this is unused.
    */
   inputOptions?: BuildAgentInputOptions;
+  /**
+   * (Claude Code only) Keep stdin open while the session can still use input,
+   * exposing `sendUserMessage` / `interruptTurn` on the handle. Runtime end is
+   * then reported once at process exit instead of at every `result`.
+   */
+  liveInput?: boolean;
   /**
    * Optional tee for the child's RAW stdout bytes, invoked synchronously for
    * every chunk BEFORE the adapter sees it. The pipeline still consumes stdout
@@ -54,6 +123,14 @@ export interface SpawnAgentOptions {
    */
   operationId: string;
   /**
+   * (Claude Code `liveInput` with an `askUserBridge`) The permission mode the
+   * topic picked. Claude Code then asks the host before acting as the mode
+   * requires, the bridge raises a card per request, and the mode Claude Code
+   * reports is emitted as `step_complete { phase: 'permission_mode' }`.
+   * Absent: every action is allowed.
+   */
+  permissionMode?: HeteroPermissionMode;
+  /**
    * User prompt. A plain string is sugar for a single text block; the array
    * form supports mixed text + image content blocks (URL / path / base64).
    * Translated to per-agent stdin + CLI flags via `buildAgentInput`.
@@ -61,6 +138,29 @@ export interface SpawnAgentOptions {
   prompt: AgentPromptInput;
   /** Resume an existing agent session by its native session id (CC) / thread id (Codex). */
   resumeSessionId?: string;
+  /**
+   * Cancels the start-up: image downloads stop, and a Claude Code process
+   * already started while they ran is stopped without its prompt being written.
+   * Once the returned promise resolves it has no effect; use `kill` then.
+   */
+  signal?: AbortSignal;
+  /**
+   * (Claude Code only) Text appended to the agent's own system prompt on every
+   * launch, resumed ones included: the LobeHub agent's core instruction and the
+   * platform rules the dispatcher adds to it. Unlike the prompt's system
+   * context it never shows as words the user said. Ignored by a Claude Code
+   * too old to take it; see `prepareClaudeCodeSystemPrompt`.
+   */
+  systemPrompt?: string;
+  /**
+   * Runtime uploader for tool_result images (CC `Read` on an image file). The
+   * adapter emits the raw base64 on `pluginState.images`; the pipeline calls
+   * this to swap each entry for an uploaded `{ fileId, url }` reference before
+   * the event is persisted, so heavy base64 never reaches the ingest sinks.
+   * Omit in standalone/offline runs — the pipeline then drops the image and
+   * leaves the `[Image: …]` text placeholder as the fallback.
+   */
+  uploadImage?: UploadHeterogeneousImage;
 }
 
 export interface SpawnAgentHandle {
@@ -71,21 +171,50 @@ export interface SpawnAgentHandle {
    */
   events: AsyncIterable<AgentStreamEvent>;
   /**
-   * Resolves once the child process exits. Note: this resolves on the
-   * underlying `'exit'` event, which Node may fire before stdio is fully
-   * closed — `events` already gates on `stdout` end internally, so consumers
-   * should iterate `events` to completion BEFORE awaiting `exit` if they
-   * care about ordering.
+   * Resolves after process exit, which can precede stdio closure. OpenCode
+   * exit 1 also waits for stdout to determine the outcome. Drain `events`
+   * before awaiting `exit` when event ordering matters.
    */
   exit: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
   /**
-   * Send a signal to the child. On Unix, the child is spawned with
-   * `detached: true` so the whole process group can be signaled via
-   * `process.kill(-pid, signal)`; this helper does that automatically.
+   * Notify a session transport of host-initiated cancellation at the protocol
+   * level (ACP `session/cancel`, RPC abort). Present only on session
+   * transports — absent on one-shot CLI spawns where `kill` is the only
+   * cancel channel. ACP SIGTERM closes the session without resending the
+   * already-delivered signal; SIGINT retains protocol cancellation and its
+   * grace timeout. SIGKILL remains a host-requested force-kill escalation.
+   */
+  interrupt?: (signal?: NodeJS.Signals) => void;
+  /**
+   * (Claude Code `liveInput` only) Stop the current turn without ending the
+   * process, so background tasks keep running. False once input has closed.
+   */
+  interruptTurn?: () => boolean;
+  /**
+   * Send a signal to the child. A dedicated Unix process group is signaled as
+   * a tree; inherited-group children receive a direct signal because their
+   * outer wrapper owns group-level cancellation.
    */
   kill: (signal?: NodeJS.Signals) => void;
   /** Spawned child PID, undefined if spawn failed pre-PID. */
   pid: number | undefined;
+  /**
+   * (Claude Code `liveInput` only) Write a stream-json `control_request` into
+   * the running session; `undefined` once input has closed.
+   */
+  sendControlRequest?: (
+    request: ClaudeCodeControlRequest,
+  ) => ClaudeCodeControlRequestHandle | undefined;
+  /**
+   * (Claude Code `liveInput`, native Codex, Antigravity) Deliver a user message
+   * into the running session; Claude Code reads it at its next tool boundary,
+   * or starts a turn for it when idle; Codex adds it to the active turn
+   * (`turn/steer`); Antigravity takes it into the running turn (another ACP
+   * `session/prompt`).
+   * Resolves false once the session takes no input — the caller then runs the
+   * message as a new turn instead.
+   */
+  sendUserMessage?: (prompt: AgentPromptInput, options?: { uuid?: string }) => Promise<boolean>;
   /**
    * The agent's native session id, extracted from the `system:init` event.
    * Available after the `events` async iterable has been fully consumed.
@@ -94,125 +223,32 @@ export interface SpawnAgentHandle {
    */
   readonly sessionId: string | undefined;
   /**
+   * (native Codex) The Codex Plan switch flipped mid-run: the thread takes the
+   * collaboration mode from its next turn (`thread/settings/update`).
+   */
+  setCollaborationMode?: (mode: CodexCollaborationMode) => Promise<void>;
+  /**
    * The child's stderr stream — caller can pipe to its own stderr or
    * collect for error reporting. The pipeline does not consume stderr.
    */
   stderr: NodeJS.ReadableStream;
+  /** The live session accepts uploaded images with their follow-up message. */
+  supportsSteerImageAttachments?: true;
 }
 
-/**
- * Invariant Claude Code CLI flags shared by every spawn site (desktop driver,
- * `lh hetero exec`). Permission mode and `--include-partial-messages` vary by
- * caller — the desktop UI wants live deltas + user-mode bypassPermissions, the
- * sandbox CLI may run as root and skip partials — so they're composed on top
- * of this base.
- *
- * `AskUserQuestion` is disabled because CC's CLI self-injects an
- * `is_error: "Answer questions?"` tool_result in `-p` mode before the host
- * can surface the questions, so the model falls back to plain-text prompting
- * anyway. Remove this once a local MCP-backed replacement is wired to
- * LobeHub's intervention UI.
- */
-export const CLAUDE_CODE_BASE_ARGS = [
-  '-p',
-  '--input-format',
-  'stream-json',
-  '--output-format',
-  'stream-json',
-  '--verbose',
-  '--disallowedTools',
-  'AskUserQuestion',
-] as const;
-
-// bypassPermissions is blocked when running as root (e.g. cloud sandbox).
-// Fall back to acceptEdits + pre-approved tools so the agent can still run
-// headlessly without interactive permission prompts.
-const isRunningAsRoot = () => process.getuid?.() === 0;
-
-const CLAUDE_CODE_PERMISSION_ARGS = (): string[] =>
-  isRunningAsRoot()
-    ? [
-        '--permission-mode',
-        'acceptEdits',
-        '--allowed-tools',
-        'Bash,Read,Write,Edit,MultiEdit,WebSearch,mcp__*',
-      ]
-    : ['--permission-mode', 'bypassPermissions'];
-
-export const CODEX_REQUIRED_ARGS = ['--json', '--skip-git-repo-check'] as const;
-export const CODEX_BYPASS_APPROVALS_AND_SANDBOX_ARG = '--dangerously-bypass-approvals-and-sandbox';
-export const CODEX_DEFAULT_EXECUTION_ARGS = [CODEX_BYPASS_APPROVALS_AND_SANDBOX_ARG] as const;
-export const CODEX_EXECUTION_MODE_FLAGS = [
-  '--full-auto',
-  CODEX_BYPASS_APPROVALS_AND_SANDBOX_ARG,
-  '--sandbox',
-  '-s',
-] as const;
-
-const hasAnyFlag = (args: string[], flags: readonly string[]) =>
-  args.some((arg) => flags.includes(arg as (typeof flags)[number]));
-
-interface BuildSpawnArgsParams {
-  agentType: string;
-  /** Extra CLI arguments appended after the agent's preset flags. */
-  extraArgs: string[];
-  /** (Claude Code only) Stream `--include-partial-messages` deltas. */
-  includePartialMessages: boolean;
-  /** Per-agent input args produced by `buildAgentInput` (e.g. Codex `--image`). */
-  inputArgs: string[];
-  /** Native session id for resume; undefined for fresh runs. */
-  resumeSessionId: string | undefined;
-}
-
-const buildClaudeCodeArgs = ({
-  extraArgs,
-  includePartialMessages,
-  inputArgs,
-  resumeSessionId,
-}: BuildSpawnArgsParams) => [
-  ...CLAUDE_CODE_BASE_ARGS,
-  ...(includePartialMessages ? ['--include-partial-messages'] : []),
-  ...CLAUDE_CODE_PERMISSION_ARGS(),
-  ...(resumeSessionId ? ['--resume', resumeSessionId] : []),
-  ...inputArgs,
-  ...extraArgs,
-];
-
-const buildCodexArgs = ({ extraArgs, inputArgs, resumeSessionId }: BuildSpawnArgsParams) => {
-  const executionModeArgs = hasAnyFlag(extraArgs, CODEX_EXECUTION_MODE_FLAGS)
-    ? []
-    : [...CODEX_DEFAULT_EXECUTION_ARGS];
-  const optionArgs = [...CODEX_REQUIRED_ARGS, ...executionModeArgs, ...inputArgs, ...extraArgs];
-
-  return resumeSessionId
-    ? ['exec', 'resume', ...optionArgs, resumeSessionId, '-']
-    : ['exec', ...optionArgs];
-};
-
-const buildSpawnArgs = (params: BuildSpawnArgsParams): string[] => {
-  switch (params.agentType) {
-    case 'claude-code': {
-      return buildClaudeCodeArgs(params);
-    }
-    case 'codex': {
-      return buildCodexArgs(params);
-    }
-    default: {
-      throw new Error(`spawnAgent: unsupported agent type "${params.agentType}"`);
-    }
-  }
-};
-
-const defaultCommand = (agentType: string): string => (agentType === 'codex' ? 'codex' : 'claude');
-
-const killProcessTree = (proc: ChildProcess, signal: NodeJS.Signals): void => {
-  if (!proc.pid || proc.killed) return;
+const killProcessTree = (proc: ChildProcess, signal: NodeJS.Signals, detached: boolean): void => {
+  if (!proc.pid) return;
+  // `proc.killed` turns true as soon as `proc.kill()` delivers any signal, so it
+  // cannot be the guard: it would swallow a SIGKILL sent to a process still
+  // ignoring the SIGTERM before it.
+  const leaderExited = proc.exitCode != null || proc.signalCode != null;
 
   // On Windows the spawn `detached` flag has different semantics; fall back
   // to a direct signal. Tree-kill via `taskkill` is what the desktop
   // controller does for end-user CC, but the CLI's primary use case is
   // sandbox + Unix dev terminals, so keep this minimal.
-  if (process.platform === 'win32') {
+  if (platform() === 'win32') {
+    if (leaderExited) return;
     try {
       proc.kill(signal);
     } catch {
@@ -221,20 +257,83 @@ const killProcessTree = (proc: ChildProcess, signal: NodeJS.Signals): void => {
     return;
   }
 
-  try {
-    process.kill(-proc.pid, signal);
-  } catch {
+  if (detached) {
+    // The detached leader is the process-group leader, and the group outlives
+    // it: Claude Code can exit on its own while its MCP servers or Bash tool
+    // children keep running. Signal the group even after the leader exited so
+    // a later kill or startup abort still reaches them. ESRCH means the group
+    // is already gone.
     try {
-      proc.kill(signal);
+      process.kill(-proc.pid, signal);
+      return;
     } catch {
-      // already gone
+      // Fall through to a direct signal when the process group is gone.
     }
+  }
+
+  if (leaderExited) return;
+
+  try {
+    proc.kill(signal);
+  } catch {
+    // already gone
   }
 };
 
+/** How long a process started for an input that then failed gets to honor SIGTERM. */
+const STARTUP_ABORT_GRACE_MS = 5000;
+
+/** Poll interval while waiting for a process group to drain after its leader exited. */
+const GROUP_POLL_MS = 100;
+
+/** True while any member of the detached group `pid` is alive (`kill(-pid, 0)` throws ESRCH once gone). */
+const isGroupAlive = (pid: number): boolean => {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** SIGTERM a process whose input never arrived; SIGKILL it if it outlives the grace. */
+const stopStartedProcess = async (
+  proc: ChildProcess,
+  exit: Promise<unknown>,
+  detached: boolean,
+): Promise<void> => {
+  const deadline = Date.now() + STARTUP_ABORT_GRACE_MS;
+  killProcessTree(proc, 'SIGTERM', detached);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const exited = await Promise.race([
+    exit.then(
+      () => true,
+      () => true,
+    ),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), STARTUP_ABORT_GRACE_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (!exited) {
+    killProcessTree(proc, 'SIGKILL', detached);
+    return;
+  }
+  // The leader exiting does not mean cleanup is complete: its MCP servers or
+  // hook children share the detached group and may ignore SIGTERM. The startup
+  // path rejects without returning a handle, so nothing can stop them later.
+  // Give the group the rest of the grace period to drain, then SIGKILL it.
+  if (!detached || !proc.pid || platform() === 'win32') return;
+  while (isGroupAlive(proc.pid) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, GROUP_POLL_MS));
+  }
+  if (isGroupAlive(proc.pid)) killProcessTree(proc, 'SIGKILL', detached);
+};
+
 /**
- * Spawn an external agent CLI (Claude Code or Codex) and yield its stream as
- * unified `AgentStreamEvent`s. Used by `lh hetero exec` for both standalone
+ * Spawn an external agent CLI (Amp, Claude Code, CodeBuddy, Codex, Cursor,
+ * Factory Droid, Kimi Code, OpenCode, Pi, Qoder, or TRAE) and yield its stream as unified
+ * `AgentStreamEvent`s. Used by `lh hetero exec` for both standalone
  * terminal runs and (later) sandbox-driven runs that ingest into the server.
  *
  * Stays minimal on purpose — no on-disk tracing, no proxy env composition,
@@ -243,21 +342,134 @@ const killProcessTree = (proc: ChildProcess, signal: NodeJS.Signals): void => {
  * a smaller environment where the minimal surface is correct.
  *
  * Returns a Promise because image normalization (URL fetch / file read) is
- * async; the spawn itself happens after the input plan is resolved so a
- * failed image fetch surfaces before the child starts.
+ * async. Claude Code starts while its images download (its argv never
+ * depends on them); every other agent spawns once the input plan resolves.
+ * Either way a failed image fetch rejects this Promise, after stopping a
+ * child already started for it.
  */
 export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgentHandle> => {
-  const command = options.command || defaultCommand(options.agentType);
-  const inputPlan = await buildAgentInput(options.agentType, options.prompt, options.inputOptions);
-  const args = buildSpawnArgs({
-    agentType: options.agentType,
+  if (options.agentType === 'trae') return spawnTraeAcpAgent(options);
+
+  const command = resolveHeterogeneousAgentCommand(options.agentType, options.command);
+  const cwd = options.cwd || process.cwd();
+  assertSpawnableWorkingDirectory(cwd);
+  if (options.agentType === 'antigravity') {
+    return spawnAntigravityAcpAgent(options, command, cwd);
+  }
+  if (options.agentType === 'copilot') {
+    return spawnCopilotAcpAgent(options, command, cwd);
+  }
+  if (options.agentType === 'devin') {
+    return spawnDevinAcpAgent(options, command, cwd);
+  }
+  if (options.agentType === 'grok-build') {
+    return spawnGrokAcpAgent(options, command, cwd);
+  }
+  if (options.agentType === 'cursor') {
+    return spawnCursorAcpAgent(options, command, cwd);
+  }
+  if (options.agentType === 'droid') {
+    return spawnDroidAcpAgent(options, command, cwd);
+  }
+
+  // A run answering a LobeHub conversation (`lh hetero exec --topic`) gets the
+  // `lh` guide as a Claude Code skill rather than in the user's turn. The
+  // caller's env, not the inherited one: a standalone run nested inside some
+  // other conversation is not answering it.
+  const runtime = getHarnessRuntime(options.agentType);
+  const lobeHubCli =
+    runtime.prepareConversationInput && options.env?.LOBEHUB_TOPIC_ID
+      ? await runtime.prepareConversationInput(options.prompt, {
+          extraArgs: options.extraArgs ?? [],
+          resumed: Boolean(options.resumeSessionId),
+          version: options.commandVersion,
+        })
+      : { args: [], prompt: options.prompt };
+  // Before the image downloads start, so a failed write leaves nothing running.
+  const systemPrompt =
+    options.agentType === 'claude-code'
+      ? await prepareClaudeCodeSystemPrompt(options.systemPrompt, options.extraArgs, {
+          version: options.commandVersion,
+        })
+      : undefined;
+  const pendingInput = buildAgentInput(options.agentType, lobeHubCli.prompt, {
+    ...options.inputOptions,
+    signal: options.signal ?? options.inputOptions?.signal,
+  });
+  // Claude Code reads images inline from its stream-json stdin, so its argv
+  // never depends on them (`buildClaudeCompatibleStdin` returns no args).
+  // Start it while they download: it runs its SessionStart hooks and loads
+  // its config meanwhile, and prints `system:init` only once it has read the
+  // first message anyway. On a dispatched run, fetching one screenshot (~2s)
+  // used to finish before a ~2.5s Claude Code boot could start.
+  const promptPlan: CliInputPlan =
+    options.agentType === 'claude-code'
+      ? { args: [], stdin: pendingInput.then((plan) => plan.stdin) }
+      : await pendingInput;
+  // Mark it handled now: it can settle before `spawnCliAgent` awaits it.
+  void Promise.resolve(promptPlan.stdin).catch(() => {});
+  const inputPlan = {
+    ...promptPlan,
+    args: [...lobeHubCli.args, ...(systemPrompt?.args ?? []), ...promptPlan.args],
+  };
+  const childEnv: NodeJS.ProcessEnv = getHeterogeneousAgentSpawnEnv(
+    options.agentType,
+    options.env,
+    process.env,
+  );
+  // Codex builds each shell command's env from `[shell_environment_policy]`,
+  // not from its own process env, so a user's `inherit = "core"` strips the
+  // run context `lh` needs. Forward it as `shell_environment_policy.set.*`
+  // overrides; the JWT travels as a 0600 file path, never in argv.
+  let codexJwtFile: CodexJwtFile | undefined;
+  try {
+    codexJwtFile =
+      options.agentType === 'codex' && childEnv.LOBEHUB_JWT
+        ? await createCodexJwtFile(childEnv.LOBEHUB_JWT)
+        : undefined;
+    const handle = await spawnCliAgent(options, command, cwd, inputPlan, childEnv, codexJwtFile);
+    if (systemPrompt) void handle.exit.then(systemPrompt.cleanup, systemPrompt.cleanup);
+    return handle;
+  } catch (error) {
+    await Promise.all([codexJwtFile?.cleanup(), systemPrompt?.cleanup()]);
+    throw error;
+  }
+};
+
+/** {@link AgentInputPlan} whose stdin may still be downloading its images. */
+interface CliInputPlan {
+  args: string[];
+  stdin: Promise<string> | string;
+}
+
+/** One-shot JSONL CLI spawn; `spawnAgent` owns the Codex JWT file around it. */
+const spawnCliAgent = async (
+  options: SpawnAgentOptions,
+  command: string,
+  cwd: string,
+  inputPlan: CliInputPlan,
+  childEnv: NodeJS.ProcessEnv,
+  codexJwtFile: CodexJwtFile | undefined,
+): Promise<SpawnAgentHandle> => {
+  const claudeLiveInput =
+    getHarnessRuntime(options.agentType).supportsLiveInput === true && options.liveInput === true;
+  // Prompts need someone to answer them: the live stdin and a card bridge.
+  // Without, a picked mode still applies and fails closed (never bypass).
+  const permissionMode = options.agentType === 'claude-code' ? options.permissionMode : undefined;
+  const permissionPrompts = claudeLiveInput && !!options.askUserBridge;
+  const args = getHarnessArgsBuilder(options.agentType)({
+    configArgs:
+      options.agentType === 'codex'
+        ? [...buildCodexLobeHubContextArgs(childEnv), ...(codexJwtFile?.args ?? [])]
+        : undefined,
     extraArgs: options.extraArgs ?? [],
     includePartialMessages: options.includePartialMessages ?? false,
     inputArgs: inputPlan.args,
+    liveInput: claudeLiveInput,
+    permissionMode,
+    permissionPrompts,
     resumeSessionId: options.resumeSessionId,
   });
-  const cwd = options.cwd || process.cwd();
-  const childEnv = { ...process.env, ...options.env };
   const initialModel =
     options.agentType === 'codex'
       ? (await resolveCodexInitialModel({ args, env: childEnv }))?.model
@@ -267,43 +479,66 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
       ? await readCodexSessionModel(options.resumeSessionId, { env: childEnv })
       : undefined;
   const initialCumulativeUsage = resumedCodexSession?.cumulativeUsage;
+  const initialSessionCostUsd =
+    options.agentType === 'claude-code' && options.resumeSessionId
+      ? await readClaudeCodeSessionCost({
+          configDir: childEnv.CLAUDE_CONFIG_DIR,
+          cwd,
+          // Resolve from the child's environment: an overridden HOME moves the
+          // transcript the CLI resumes from.
+          home: childEnv.HOME,
+          sessionId: options.resumeSessionId,
+        })
+      : undefined;
 
-  const cliSpawnPlan = await resolveCliSpawnPlan(command, args);
-  const proc = spawn(cliSpawnPlan.command, cliSpawnPlan.args, {
+  const cliSpawnPlan = await resolveCliSpawnPlan(command, args, childEnv);
+  const detached = platform() !== 'win32' && (options.detached ?? true);
+  const startedAt = Date.now();
+  const proc = spawnManaged(cliSpawnPlan.command, cliSpawnPlan.args, {
     cwd,
-    detached: process.platform !== 'win32',
-    env: childEnv,
+    detached,
+    env: cliSpawnPlan.env ?? childEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 
-  const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-    (resolve, reject) => {
-      proc.on('exit', (code, signal) => resolve({ code, signal }));
-      proc.on('error', (err) => reject(err));
-    },
-  );
-
-  if (proc.stdin) {
-    proc.stdin.write(inputPlan.stdin, () => {
-      proc.stdin?.end();
-    });
-  }
+  const claudeLive =
+    claudeLiveInput && proc.stdin ? new ClaudeCodeLiveInput(proc.stdin) : undefined;
 
   const pipeline = new AgentStreamPipeline({
+    // A live session can run more turns after its first `result`, so the
+    // runtime ends once, at process exit.
+    adapter: claudeLive
+      ? new ClaudeCodeAdapter({
+          runtimeEndStrategy: 'on-transport-close',
+          signalBackgroundTaskCompletion: true,
+        })
+      : undefined,
     agentType: options.agentType,
     cwd,
+    env: childEnv,
     initialCumulativeUsage,
     initialModel,
+    initialSessionCostUsd,
     operationId: options.operationId,
+    startedAt,
+    uploadImage: options.uploadImage,
   });
   const stdout = proc.stdout!;
-  const stderr = proc.stderr!;
+  // The caller only gets stderr once the images are in (see the wait below),
+  // and Node drains a child's unread stdio when it exits. Read it into a
+  // buffer from the start, so a process that exits first still reports why
+  // and still ends the stream the caller waits on.
+  const stderr = pipeStreams(proc.stderr!, new PassThrough(), () => {
+    // A read error reaches the caller as an `error` on the returned stream.
+  });
 
   // Buffer of events ready to be consumed by the AsyncIterable below. The
   // generator and the stdout listeners coordinate through this single queue +
   // wakeup promise — keeps backpressure simple and avoids a third-party
   // dependency.
   const queue: AgentStreamEvent[] = [];
+  let killedByUs = false;
+  let sawErrorEvent = false;
   let streamEnded = false;
   let streamError: Error | undefined;
   let wakeup: (() => void) | undefined;
@@ -316,6 +551,53 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
     }
   };
 
+  const failStream = (err: Error) => {
+    streamError = err;
+    streamEnded = true;
+    wake();
+  };
+
+  const exit = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+    (resolve, reject) => {
+      proc.on('exit', (code, signal) => resolve({ code, signal }));
+      proc.on('error', (err) => {
+        failStream(err);
+        reject(err);
+      });
+    },
+  );
+  if (codexJwtFile) {
+    const removeJwtFile = () => codexJwtFile.cleanup();
+    void exit.then(removeJwtFile, removeJwtFile);
+  }
+
+  if (claudeLive && permissionMode && permissionPrompts && options.askUserBridge) {
+    const bridge = options.askUserBridge;
+    const isRoot = isRunningAsRoot();
+    const ask = askThroughBridge(bridge);
+    attachClaudeCodePermissionResponder(claudeLive, {
+      ask: options.denyToolPermissions ? denyToolPermissions(ask) : ask,
+      cancel: (toolCallId) => bridge.cancel(toolCallId, 'session_ended'),
+      isRoot,
+    });
+    const reporter = new PermissionModeReporter(
+      options.operationId,
+      resolveClaudeCodePermissionMode(permissionMode, isRoot).fallback,
+    );
+    // A mid-run switch: report against the pick (root takes acceptEdits for bypass).
+    claudeLive.onControlRequestSent((request, meta) => {
+      const requestedMode = meta?.requestedMode;
+      if (request.subtype === 'set_permission_mode' && isHeteroPermissionMode(requestedMode)) {
+        reporter.requested(requestedMode, isRoot);
+      }
+    });
+    claudeLive.subscribe((message) => {
+      const event = reporter.observe(message);
+      if (!event) return;
+      queue.push(event);
+      wake();
+    });
+  }
   // ALL pipeline work — push / flush — runs through this single chain so:
   //   1. multiple `'data'` chunks process in arrival order, even when an
   //      earlier `pipeline.push()` is still awaiting the Codex tracker's FS
@@ -331,6 +613,7 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
     pipelineQueue = pipelineQueue.then(async () => {
       try {
         const events = await pipeline.push(chunk);
+        sawErrorEvent ||= events.some((event) => event.type === 'error');
         for (const event of events) queue.push(event);
         wake();
       } catch (err) {
@@ -345,7 +628,26 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
     pipelineQueue = pipelineQueue.then(async () => {
       try {
         const events = await pipeline.flush();
+        claudeLive?.finish();
+        const { code, signal } = await exit;
+        if (code === 0 && !killedByUs) events.push(...pipeline.validateCompletion());
+        sawErrorEvent ||= events.some((event) => event.type === 'error');
         for (const event of events) queue.push(event);
+        const liveEnd = claudeLive
+          ? resolveClaudeCodeLiveRuntimeEnd(claudeLive.lastTurn, {
+              code,
+              killedByHost: killedByUs,
+              sawError: sawErrorEvent,
+              signal,
+            })
+          : undefined;
+        if (liveEnd) for (const event of pipeline.completeRuntime(liveEnd)) queue.push(event);
+        // Kimi Code reports usage only via its on-disk session wire log, so
+        // it can only be collected now that the process has exited. The hook
+        // is a no-op for every other agent type.
+        for (const event of await pipeline.collectPostRunUsage({ env: childEnv })) {
+          queue.push(event);
+        }
       } catch (err) {
         streamError = err instanceof Error ? err : new Error(String(err));
       } finally {
@@ -366,6 +668,7 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
         // raw dump is diagnostic-only; never let it disrupt the run
       }
     }
+    claudeLive?.observe(chunk);
     enqueuePush(chunk);
   });
   stdout.on('end', enqueueFlush);
@@ -379,6 +682,53 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
       wake();
     });
   });
+
+  // Wait for the images only now that stdout is read: when the child exits,
+  // Node drains its unread stdio, so output (and the `end` that finishes
+  // `events`) the listeners above were not there for is gone.
+  let stdinPayload: string | undefined;
+  try {
+    // Stop waiting for the images once the process is gone: on a connected
+    // device the wrapper's process group delivers a cancel straight to it,
+    // and the caller must see that exit now, not when the download ends.
+    stdinPayload = await Promise.race([
+      inputPlan.stdin,
+      exit.then(
+        () => undefined,
+        () => undefined,
+      ),
+      // A cancel must not wait for a stuck download: it fails this start-up.
+      new Promise<never>((_, reject) => {
+        const { signal } = options;
+        if (!signal) return;
+        const fail = () => reject(signal.reason ?? new Error('Agent start-up aborted'));
+        if (signal.aborted) fail();
+        else signal.addEventListener('abort', fail, { once: true });
+      }),
+    ]);
+    // The prompt can land in the same tick as the cancel; the race above
+    // would then have picked the prompt.
+    if (options.signal?.aborted) throw options.signal.reason ?? new Error('Agent start-up aborted');
+  } catch (error) {
+    // An image never downloaded: stop the process started for it, then fail
+    // from `spawnAgent` exactly as when the download ran before the spawn.
+    killedByUs = true;
+    claudeLive?.close();
+    await stopStartedProcess(proc, exit, detached);
+    throw error;
+  }
+  if (stdinPayload === undefined) {
+    // Exited before its input was ready; the handle reports how.
+  } else if (claudeLive) {
+    claudeLive.send(stdinPayload);
+  } else if (proc.stdin) {
+    const { stdin } = proc;
+    // The child may close its stdin before reading the prompt (it crashed, or
+    // was killed by the process group); an unhandled EPIPE `error` event would
+    // take the whole wrapper down. The exit status already tells the story.
+    stdin.on('error', () => {});
+    if (!stdin.destroyed && !stdin.writableEnded) stdin.write(stdinPayload, () => stdin.end());
+  }
 
   const events: AsyncIterable<AgentStreamEvent> = {
     [Symbol.asyncIterator]() {
@@ -401,8 +751,39 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
 
   return {
     events,
-    exit,
-    kill: (signal: NodeJS.Signals = 'SIGINT') => killProcessTree(proc, signal),
+    exit:
+      options.agentType === 'opencode'
+        ? exit.then(async (status) => {
+            if (status.code !== 1 || status.signal || killedByUs) return status;
+            try {
+              await finished(stdout, { cleanup: true, writable: false });
+              await pipelineQueue;
+              if (!streamError && !killedByUs) {
+                return { ...status, code: pipeline.resolveExitCode(status.code) };
+              }
+            } catch {
+              // A broken stdout stream cannot establish a completed reply.
+            }
+            return status;
+          })
+        : exit,
+    ...(claudeLive && {
+      interruptTurn: () => claudeLive.interrupt(),
+      sendControlRequest: (request: ClaudeCodeControlRequest) =>
+        claudeLive.sendControlRequest(request),
+      sendUserMessage: async (prompt: AgentPromptInput, sendOptions?: { uuid?: string }) => {
+        if (!claudeLive.isOpen) return false;
+        const plan = await buildAgentInput('claude-code', prompt, options.inputOptions);
+        return claudeLive.send(plan.stdin, sendOptions?.uuid);
+      },
+      // Uploaded images go in as image blocks of the same stream-json message.
+      supportsSteerImageAttachments: true as const,
+    }),
+    kill: (signal: NodeJS.Signals = 'SIGINT') => {
+      killedByUs = true;
+      claudeLive?.close();
+      killProcessTree(proc, signal, detached);
+    },
     pid: proc.pid,
     get sessionId() {
       return pipeline.sessionId;
@@ -410,3 +791,5 @@ export const spawnAgent = async (options: SpawnAgentOptions): Promise<SpawnAgent
     stderr,
   };
 };
+
+export { spawnTraeAcpAgent } from '../core/acp/spawnAgent';

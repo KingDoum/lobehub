@@ -1,73 +1,215 @@
+import type { AssistantGroupSegment } from '@lobechat/conversation-flow';
+import { splitAssistantGroupFinalAnswer } from '@lobechat/conversation-flow';
+
+import { LOADING_FLAT } from '@/const/message';
+
+import { isDeliverableTool, isMcpAppTool, isViewTool } from '../toolRenderRules';
 import type { RenderableAssistantContentBlock } from './types';
+import type { WorkflowExpandLevel, WorkflowExpandLevelDefault } from './WorkflowCollapse';
 
-export interface AnswerSegment {
-  block: RenderableAssistantContentBlock;
-  kind: 'answer';
-}
+export type GroupRenderSegment = AssistantGroupSegment<RenderableAssistantContentBlock>;
 
-export interface WorkflowSegment {
-  blocks: RenderableAssistantContentBlock[];
-  kind: 'workflow';
-}
+export const countAssistantLlmCalls = (segments: GroupRenderSegment[]): number => {
+  const assistantBlockIds = new Set<string>();
 
-export type GroupRenderSegment = AnswerSegment | WorkflowSegment;
+  for (const segment of segments) {
+    if (segment.kind === 'answer') {
+      assistantBlockIds.add(segment.block.id);
+      continue;
+    }
 
-/**
- * Split a turn's render segments into its process and its final answer.
- *
- * The final answer is the *last run* of `answer` segments — even when one or
- * more bookkeeping tool calls (e.g. "mark task done", "update issue") trail it.
- * Those trailing workflow segments fold into the process alongside the leading
- * reasoning/tools so the answer text stays visible, rather than disappearing
- * inside the fold whenever a turn happens to end on a tool call. Everything that
- * is not the final answer — leading tools/reasoning/intermediate prose and any
- * trailing bookkeeping tools — folds under the Codex-style "已处理 {duration}"
- * header. A turn with no answer segment at all has no final answer to surface.
- */
-export const splitFinalAnswer = (
-  segments: GroupRenderSegment[],
-): { finalSegments: GroupRenderSegment[]; processSegments: GroupRenderSegment[] } => {
-  let lastAnswerIndex = -1;
-  for (let i = segments.length - 1; i >= 0; i--) {
-    if (segments[i].kind === 'answer') {
-      lastAnswerIndex = i;
-      break;
+    for (const block of segment.blocks) {
+      assistantBlockIds.add(block.id);
     }
   }
 
-  if (lastAnswerIndex === -1) {
-    return { finalSegments: [], processSegments: segments };
-  }
-
-  let runStart = lastAnswerIndex;
-  while (runStart > 0 && segments[runStart - 1].kind === 'answer') {
-    runStart -= 1;
-  }
-
-  return {
-    finalSegments: segments.slice(runStart, lastAnswerIndex + 1),
-    processSegments: [...segments.slice(0, runStart), ...segments.slice(lastAnswerIndex + 1)],
-  };
+  return assistantBlockIds.size;
 };
+
+export const hasRenderableFinalAnswer = (segments: GroupRenderSegment[]): boolean =>
+  segments.some((segment) => {
+    if (segment.kind !== 'answer') return false;
+
+    const block = segment.block;
+    const content = (block.contentOverride ?? block.content)?.trim();
+
+    return (
+      (!!content && content !== LOADING_FLAT) ||
+      !!block.council?.length ||
+      !!block.error ||
+      !!block.reasoning?.content?.trim() ||
+      // Settled list reads project reasoning text away (`contentOmitted`); the
+      // block still has reasoning to render on expand.
+      !!block.reasoning?.contentOmitted
+    );
+  });
 
 /**
  * Whether a turn folds its process under the "已处理" header. Gated by the
- * `enabled` lab flag, then: only a finished (not generating), non-latest turn
- * that actually has a workflow to fold. The latest / still-generating turn
- * always renders in full.
+ * `enabled` lab flag, then: only after the associated operation has ended and
+ * the message is not generating. The latest turn is eligible only once its final
+ * answer is visible, so a tool-only latest turn does not collapse into a lone
+ * header.
+ *
+ * A turn whose process carries a PRODUCED image never folds — that image is
+ * the deliverable. An MCP App view is lifted out of the fold instead (see
+ * {@link liftMcpAppSegments}), so the rest of the process still folds. A tool
+ * that merely READ an image no longer blocks folding: the read is one ordinary
+ * step, and it surfaces (with its preview) once the fold is expanded instead of
+ * holding the whole process open.
  */
 export const shouldFoldProcess = ({
   enabled,
+  hasFinalAnswer,
   isGenerating,
   isLatestItem,
+  operationEnded,
   processSegments,
 }: {
   enabled?: boolean;
+  hasFinalAnswer?: boolean;
   isGenerating: boolean;
   isLatestItem?: boolean;
+  operationEnded: boolean;
   processSegments: GroupRenderSegment[];
 }): boolean =>
   !!enabled &&
-  !isLatestItem &&
+  operationEnded &&
+  (!isLatestItem || !!hasFinalAnswer) &&
   !isGenerating &&
-  processSegments.some((segment) => segment.kind === 'workflow');
+  processSegments.some((segment) => segment.kind === 'workflow') &&
+  !processSegments.some((segment) =>
+    (segment.kind === 'answer' ? [segment.block] : segment.blocks).some((block) =>
+      block.tools?.some(isDeliverableTool),
+    ),
+  );
+
+type ToolPredicate = (
+  tool: NonNullable<RenderableAssistantContentBlock['tools']>[number],
+) => boolean;
+
+const hasProse = (block: RenderableAssistantContentBlock): boolean => {
+  const content = block.content?.trim();
+  return !!content && content !== LOADING_FLAT;
+};
+
+const isViewBlock = (block: RenderableAssistantContentBlock, isView: ToolPredicate): boolean =>
+  !!block.tools?.length && block.tools.every(isView);
+
+/**
+ * Take the views (MCP App views, drawn cards, boards) out of a turn's folded process. Like an image the turn
+ * produced, the view is what the user came for, so it stays on screen between
+ * the fold and the answer while the other steps fold as usual. A block of view
+ * tools alone is lifted: the workflow partition already breaks each view
+ * out of a multi-tool run (`isBreakoutTool`). A lone view may share its segment
+ * with tool-less neighbours (the answer's reasoning after it), which stay in
+ * the fold, in their order.
+ */
+export const liftViewSegments = (
+  processSegments: GroupRenderSegment[],
+  isView: ToolPredicate,
+): { folded: GroupRenderSegment[]; lifted: GroupRenderSegment[] } => {
+  const folded: GroupRenderSegment[] = [];
+  const lifted: GroupRenderSegment[] = [];
+  let boundary = 0;
+
+  const takeLeadIn = (): GroupRenderSegment | undefined => {
+    for (let s = folded.length - 1; s >= boundary; s--) {
+      const segment = folded[s]!;
+      const blocks = segment.kind === 'workflow' ? segment.blocks : [segment.block];
+      for (let b = blocks.length - 1; b >= 0; b--) {
+        const block = blocks[b]!;
+        if (!hasProse(block)) continue;
+        const kept = { ...block, content: '' };
+        folded[s] =
+          segment.kind === 'workflow'
+            ? { ...segment, blocks: blocks.map((item, i) => (i === b ? kept : item)) }
+            : { ...segment, block: kept };
+        return {
+          blocks: [
+            {
+              ...block,
+              reasoning: undefined,
+              renderKey: `${block.renderKey ?? block.id}.lead`,
+              tools: undefined,
+            },
+          ],
+          kind: 'workflow',
+          standalone: true,
+        };
+      }
+    }
+  };
+
+  const lift = (segment: GroupRenderSegment) => {
+    const blocks = segment.kind === 'workflow' ? segment.blocks : [segment.block];
+    const leadIn = blocks.some(hasProse) ? undefined : takeLeadIn();
+    if (leadIn) lifted.push(leadIn);
+    lifted.push(segment);
+    boundary = folded.length;
+  };
+
+  for (const segment of processSegments) {
+    if (segment.kind !== 'workflow' || !segment.blocks.some((b) => isViewBlock(b, isView))) {
+      folded.push(segment);
+      continue;
+    }
+    if (segment.blocks.every((b) => isViewBlock(b, isView))) {
+      lift(segment);
+      continue;
+    }
+
+    // Each run of views is lifted, each run of other blocks folds
+    let run: RenderableAssistantContentBlock[] = [];
+    let runIsView = false;
+    const flush = () => {
+      if (run.length === 0) return;
+      if (runIsView) lift({ ...segment, blocks: run });
+      else folded.push({ ...segment, blocks: run });
+      run = [];
+    };
+    for (const block of segment.blocks) {
+      const blockIsView = isViewBlock(block, isView);
+      if (blockIsView !== runIsView) flush();
+      runIsView = blockIsView;
+      run.push(block);
+    }
+    flush();
+  }
+
+  return { folded, lifted };
+};
+
+/**
+ * Merge the per-surface expand override with the user's streaming preference.
+ * An explicit override always wins; the setting only fills a streaming phase
+ * nobody asked for.
+ */
+export const resolveWorkflowExpandLevel = (
+  override: WorkflowExpandLevelDefault | undefined,
+  streamingSetting: WorkflowExpandLevel,
+): WorkflowExpandLevelDefault => {
+  const explicit =
+    typeof override === 'string' ? { completion: override, streaming: override } : override;
+
+  return { ...explicit, streaming: explicit?.streaming ?? streamingSetting };
+};
+
+/**
+ * One turn's segments as the group lays them out once its process may fold:
+ * the final answer, the process steps that fold, and the views lifted out
+ * between the fold and the answer. With the `mcp_apps` flag off, an MCP App
+ * view folds with the rest of the process; drawn cards and boards still lift.
+ */
+export const splitProcessForFold = (
+  segments: GroupRenderSegment[],
+  { enableMcpApps }: { enableMcpApps: boolean },
+) => {
+  const split = splitAssistantGroupFinalAnswer(segments);
+  const { folded, lifted } = liftViewSegments(
+    split.processSegments,
+    enableMcpApps ? (tool) => isViewTool(tool) || isMcpAppTool(tool) : isViewTool,
+  );
+
+  return { ...split, liftedSegments: lifted, processSegments: folded };
+};

@@ -5,6 +5,9 @@ import path from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { log } from '../../utils/logger';
+import { registerOpenClawMigration } from './openclaw';
+
 // ── Mocks ──────────────────────────────────────────────
 
 const { mockTrpcClient } = vi.hoisted(() => ({
@@ -49,11 +52,6 @@ vi.mock('../../utils/logger', () => ({
   },
   setVerbose: vi.fn(),
 }));
-
-// eslint-disable-next-line import-x/first
-import { log } from '../../utils/logger';
-// eslint-disable-next-line import-x/first
-import { registerOpenClawMigration } from './openclaw';
 
 // ── Helpers ────────────────────────────────────────────
 
@@ -562,7 +560,7 @@ describe('migrate openclaw', () => {
       ]);
 
       const allOutput = consoleSpy.mock.calls.map((c: any[]) => c[0]).join('\n');
-      expect(allOutput).toContain('https://app.lobehub.com/agent/agt_abc123');
+      expect(allOutput).toContain('https://lobehub.com/agent/agt_abc123');
     });
 
     it('should show friendly completion message on success', async () => {

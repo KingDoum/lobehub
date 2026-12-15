@@ -1,14 +1,27 @@
 import dayjs from 'dayjs';
 import debug from 'debug';
-import { desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 
-import { messages } from '@/database/schemas';
+import { agentOperations, agents, messages } from '@/database/schemas';
 import { type LobeChatDatabase } from '@/database/type';
+import { notCopiedTranscript } from '@/database/utils/copiedTranscript';
 import { genRangeWhere, genWhere } from '@/database/utils/genWhere';
+import { hasLiveParentTopic } from '@/database/utils/topicVisibility';
 import { buildWorkspaceWhere } from '@/database/utils/workspace';
 import { type MessageMetadata } from '@/types/message';
-import { type UsageLog, type UsageRecordItem } from '@/types/usage/usageRecord';
+import {
+  type AgentUsageGranularity,
+  type AgentUsageStats,
+  type UsageLog,
+  type UsageRecordItem,
+} from '@/types/usage/usageRecord';
 import { formatDate } from '@/utils/format';
+
+import {
+  aggregateAgentUsage,
+  isHeterogeneousUsageRow,
+  mayBeHeterogeneousUsageRow,
+} from './agentUsage';
 
 const log = debug('lobe-usage:service');
 
@@ -22,10 +35,32 @@ export class UsageRecordService {
     this.db = db;
   }
 
+  /** Operation rows visible under the same personal / workspace scope as {@link messageScope}. */
+  private operationScope = () =>
+    buildWorkspaceWhere({ userId: this.userId, workspaceId: this.workspaceId }, agentOperations);
+
+  private messageScope = () =>
+    genWhere([
+      buildWorkspaceWhere(
+        { userId: this.userId, workspaceId: this.workspaceId },
+        {
+          isDeleted: messages.isDeleted,
+          userId: messages.userId,
+          workspaceId: messages.workspaceId,
+        },
+      ),
+      hasLiveParentTopic(messages.topicId),
+    ]);
+
   /**
    * @description Find usage records by date range.
+   * @param agentId Optional agent id to attribute usage to a single agent.
    */
-  findByDateRange = async (startAt: string, endAt: string): Promise<UsageRecordItem[]> => {
+  findByDateRange = async (
+    startAt: string,
+    endAt: string,
+    agentId?: string,
+  ): Promise<UsageRecordItem[]> => {
     const spends = await this.db
       .select({
         createdAt: messages.createdAt,
@@ -41,11 +76,10 @@ export class UsageRecordService {
       .from(messages)
       .where(
         genWhere([
-          buildWorkspaceWhere(
-            { userId: this.userId, workspaceId: this.workspaceId },
-            { userId: messages.userId, workspaceId: messages.workspaceId },
-          ),
+          this.messageScope(),
           eq(messages.role, 'assistant'),
+          notCopiedTranscript(),
+          agentId ? eq(messages.agentId, agentId) : undefined,
           genRangeWhere([startAt, endAt], messages.createdAt, (date) => date.toDate()),
         ]),
       )
@@ -61,6 +95,7 @@ export class UsageRecordService {
       const totalOutputTokens = usage?.totalOutputTokens ?? metadata?.totalOutputTokens ?? 0;
       return {
         createdAt: spend.createdAt,
+        credits: usage?.credits ?? 0,
         id: spend.id,
         metadata: spend.metadata,
         model: spend.model,
@@ -81,9 +116,10 @@ export class UsageRecordService {
   /**
    * @description Find usage records by month.
    * @param mo Month
+   * @param agentId When provided, only count messages produced by this agent.
    * @returns UsageRecordItem[]
    */
-  findByMonth = async (mo?: string): Promise<UsageRecordItem[]> => {
+  findByMonth = async (mo?: string, agentId?: string): Promise<UsageRecordItem[]> => {
     let startAt: string;
     let endAt: string;
     if (mo && dayjs(mo, 'YYYY-MM', true).isValid()) {
@@ -93,7 +129,7 @@ export class UsageRecordService {
       startAt = dayjs().startOf('month').format('YYYY-MM-DD');
       endAt = dayjs().endOf('month').format('YYYY-MM-DD');
     }
-    return this.findByDateRange(startAt, endAt);
+    return this.findByDateRange(startAt, endAt, agentId);
   };
 
   /**
@@ -170,7 +206,7 @@ export class UsageRecordService {
     return paddedUsageLogs;
   };
 
-  findAndGroupByDay = async (mo?: string): Promise<UsageLog[]> => {
+  findAndGroupByDay = async (mo?: string, agentId?: string): Promise<UsageLog[]> => {
     let startAt: string;
     let endAt: string;
     if (mo && dayjs(mo, 'YYYY-MM', true).isValid()) {
@@ -180,16 +216,170 @@ export class UsageRecordService {
       startAt = dayjs().startOf('month').format('YYYY-MM-DD');
       endAt = dayjs().endOf('month').format('YYYY-MM-DD');
     }
-    const spends = await this.findByDateRange(startAt, endAt);
+    const spends = await this.findByDateRange(startAt, endAt, agentId);
     return this.groupByDay(spends, startAt, endAt);
   };
 
   /**
    * @description Find usage grouped by day for a custom date range (e.g. past 12 months).
    * Does not pad missing days for large ranges.
+   * @param agentId When provided, only count messages produced by this agent.
    */
-  findAndGroupByDateRange = async (startAt: string, endAt: string): Promise<UsageLog[]> => {
-    const spends = await this.findByDateRange(startAt, endAt);
+  findAndGroupByDateRange = async (
+    startAt: string,
+    endAt: string,
+    agentId?: string,
+  ): Promise<UsageLog[]> => {
+    const spends = await this.findByDateRange(startAt, endAt, agentId);
     return this.groupByDay(spends, startAt, endAt, false);
+  };
+
+  /**
+   * @description Rich per-agent usage stats: cost (with cache savings), token
+   * totals, and per-bucket input/output/cache-write split for a trend chart,
+   * plus a per-model breakdown. Bucketed by day or week across [startAt, endAt].
+   */
+  getAgentUsageStats = async (
+    agentId: string,
+    startAt: string,
+    endAt: string,
+    granularity: AgentUsageGranularity = 'day',
+  ): Promise<AgentUsageStats> => {
+    const selection = {
+      createdAt: messages.createdAt,
+      id: messages.id,
+      metadata: messages.metadata,
+      model: messages.model,
+      provider: messages.provider,
+      usage: messages.usage,
+    };
+    const scope = [
+      this.messageScope(),
+      eq(messages.role, 'assistant'),
+      notCopiedTranscript(),
+      eq(messages.agentId, agentId),
+    ];
+    const [rows, [agent]] = await Promise.all([
+      this.db
+        .select(selection)
+        .from(messages)
+        .where(
+          genWhere([
+            ...scope,
+            genRangeWhere([startAt, endAt], messages.createdAt, (date) => date.toDate()),
+          ]),
+        )
+        .orderBy(asc(messages.createdAt), asc(messages.id)),
+      this.db
+        .select({ agencyConfig: agents.agencyConfig })
+        .from(agents)
+        .where(
+          and(
+            eq(agents.id, agentId),
+            buildWorkspaceWhere({ userId: this.userId, workspaceId: this.workspaceId }, agents),
+          ),
+        ),
+    ]);
+    const heterogeneous = !!agent?.agencyConfig?.heterogeneousProvider?.type;
+
+    // Only heterogeneous runs need their full run; decided per message and its
+    // operation, so a driver switch does not change how past usage is billed.
+    const operationIdOf = (row: { metadata: unknown }) =>
+      (row.metadata as MessageMetadata | null)?.operationId;
+    const candidateIds = [
+      ...new Set(
+        rows.flatMap((row) => {
+          const operationId = operationIdOf(row);
+          return operationId && mayBeHeterogeneousUsageRow(row, heterogeneous) ? [operationId] : [];
+        }),
+      ),
+    ];
+    const [operations, relayOperations] = await Promise.all([
+      candidateIds.length > 0
+        ? this.db
+            .select({ id: agentOperations.id, metadata: agentOperations.metadata })
+            .from(agentOperations)
+            .where(and(this.operationScope(), inArray(agentOperations.id, candidateIds)))
+        : [],
+      // Relay runs stay counted after the agent is switched back to a native driver.
+      this.db
+        .select({
+          createdAt: agentOperations.createdAt,
+          id: agentOperations.id,
+          metadata: agentOperations.metadata,
+          model: agentOperations.model,
+          provider: agentOperations.provider,
+        })
+        .from(agentOperations)
+        .where(
+          genWhere([
+            this.operationScope(),
+            // Same recycle-bin boundary as the messages: a trashed run is not counted.
+            hasLiveParentTopic(agentOperations.topicId),
+            eq(agentOperations.agentId, agentId),
+            sql`${agentOperations.metadata}->>'serverDefaultHeterogeneous' = 'true'`,
+            sql`jsonb_exists(${agentOperations.metadata}, 'serverDefaultRelayUsage')`,
+            genRangeWhere([startAt, endAt], agentOperations.createdAt, (date) => date.toDate()),
+          ]),
+        ),
+    ]);
+
+    const operationsById = new Map(operations.map((operation) => [operation.id, operation]));
+    const operationIds = [
+      ...new Set(
+        rows.flatMap((row) => {
+          const operationId = operationIdOf(row);
+          return operationId &&
+            isHeterogeneousUsageRow(row, heterogeneous, operationsById.get(operationId))
+            ? [operationId]
+            : [];
+        }),
+      ),
+    ];
+    // Full runs, so filtering by date cannot charge a run twice.
+    const runRows =
+      operationIds.length > 0
+        ? await this.db
+            .select(selection)
+            .from(messages)
+            .where(
+              genWhere([
+                ...scope,
+                inArray(sql<string>`${messages.metadata}->>'operationId'`, operationIds),
+              ]),
+            )
+            .orderBy(asc(messages.createdAt), asc(messages.id))
+        : [];
+
+    // A relay charge counts through its messages wherever they fall in time; only
+    // runs that never got an attributed message are counted on their own.
+    const operationIdSet = new Set(operationIds);
+    const unattributed = relayOperations
+      .map(({ id }) => id)
+      .filter((id) => !operationIdSet.has(id));
+    const attributedElsewhere =
+      unattributed.length > 0
+        ? await this.db
+            .selectDistinct({ operationId: sql<string>`${messages.metadata}->>'operationId'` })
+            .from(messages)
+            .where(
+              genWhere([
+                ...scope,
+                inArray(sql<string>`${messages.metadata}->>'operationId'`, unattributed),
+              ]),
+            )
+        : [];
+    const attributedIds = new Set(attributedElsewhere.map(({ operationId }) => operationId));
+
+    return aggregateAgentUsage({
+      endAt,
+      granularity,
+      heterogeneous,
+      operations,
+      relayOperations: relayOperations.filter(({ id }) => !attributedIds.has(id)),
+      rows,
+      runRows,
+      startAt,
+    });
   };
 }

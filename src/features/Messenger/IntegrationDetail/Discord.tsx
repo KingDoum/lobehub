@@ -5,10 +5,12 @@ import { LinkIcon, ServerIcon, Trash2Icon, UserIcon } from 'lucide-react';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import AsyncError from '@/components/AsyncError';
 import { usePermission } from '@/hooks/usePermission';
 
 import { buildDiscordOpenBotUrl } from '../constants';
 import { createMessengerLinkModal } from '../LinkModal';
+import { MessengerPushSection } from './MessengerPush';
 import {
   ConnectionRow,
   DetailLayout,
@@ -24,7 +26,7 @@ interface DiscordDetailProps {
   appId?: string;
   botUsername?: string;
   name: string;
-  onBack: () => void;
+  onBack?: () => void;
 }
 
 // Discord: a single global user link (Discord uses an env-side bot token, so
@@ -39,15 +41,10 @@ const DiscordDetail = memo<DiscordDetailProps>(({ appId, botUsername, name, onBa
 
   const data = useMessengerData('discord');
   const { handleSetActive, handleUnlink } = useLinkActions({
-    installationsMutate: data.installationsMutate,
-    linksMutate: data.linksMutate,
     name,
     platform: 'discord',
   });
-  const disconnectInstallation = useDisconnectInstallation({
-    installationsMutate: data.installationsMutate,
-    linksMutate: data.linksMutate,
-  });
+  const disconnectInstallation = useDisconnectInstallation();
 
   const handleDisconnectInstallation = (id: string) =>
     canEdit &&
@@ -58,7 +55,10 @@ const DiscordDetail = memo<DiscordDetailProps>(({ appId, botUsername, name, onBa
       title: t('messenger.discord.connections.disconnectTitle'),
     });
 
-  if (data.isInitialLoading) return <IntegrationDetailSkeleton withNestedContent />;
+  if (data.error && data.isInitialLoading)
+    return <AsyncError error={data.error} variant={'block'} onRetry={data.mutate} />;
+  if (data.isInitialLoading)
+    return <IntegrationDetailSkeleton withNestedContent platform={'discord'} />;
 
   const { installations, links } = data;
   const hasInstallations = installations.length > 0;
@@ -72,7 +72,7 @@ const DiscordDetail = memo<DiscordDetailProps>(({ appId, botUsername, name, onBa
     <Button
       disabled={!canCreate || !canEdit}
       icon={<Icon icon={LinkIcon} />}
-      type={hasInstallations ? 'default' : 'primary'}
+      variant={hasInstallations ? 'outline' : 'primary'}
       onClick={handleOpenLink}
     >
       {hasInstallations ? t('messenger.detail.addServer') : t('messenger.linkCta')}
@@ -81,6 +81,7 @@ const DiscordDetail = memo<DiscordDetailProps>(({ appId, botUsername, name, onBa
 
   return (
     <DetailLayout
+      extraSections={link ? <MessengerPushSection name={name} platform="discord" /> : undefined}
       hasConnections={hasInstallations || hasLinks}
       headerAction={headerAction}
       name={name}
@@ -127,7 +128,7 @@ const DiscordDetail = memo<DiscordDetailProps>(({ appId, botUsername, name, onBa
                 icon={<Icon icon={LinkIcon} />}
                 size="small"
                 target="_blank"
-                type="primary"
+                variant="primary"
               >
                 {t('messenger.discord.userPending.cta')}
               </Button>

@@ -30,14 +30,20 @@ process.env.OPENAI_API_KEY = 'sk-test-fake-api-key-for-testing';
 // Mock getServerDB to return our test database instance
 let testDB: LobeChatDatabase;
 vi.mock('@/database/core/db-adaptor', () => ({
-  getServerDB: vi.fn(() => testDB),
+  getServerDB: vi.fn(function () {
+    return testDB;
+  }),
 }));
 
 // Mock FileService to avoid S3 environment variable requirements
 vi.mock('@/server/services/file', () => ({
-  FileService: vi.fn().mockImplementation(() => ({
-    getFullFileUrl: vi.fn().mockImplementation((path: string) => (path ? `/files${path}` : null)),
-  })),
+  FileService: vi.fn().mockImplementation(function () {
+    return {
+      getFullFileUrl: vi.fn().mockImplementation(function (path: string) {
+        return path ? `/files${path}` : null;
+      }),
+    };
+  }),
 }));
 
 let mockResponsesCreate: any;
@@ -168,10 +174,34 @@ describe('execAgent', () => {
         .insert(topics)
         .values({ agentId: testAgentId, title: 'Existing Topic', userId })
         .returning();
+      const [seedUserMessage] = (await serverDB
+        .insert(messages)
+        .values({
+          agentId: testAgentId,
+          content: 'Initial question',
+          createdAt: new Date('2024-01-01T00:00:00Z'),
+          role: 'user',
+          topicId: existingTopic.id,
+          userId,
+        })
+        .returning()) as any[];
+      const [latestAssistantMessage] = (await serverDB
+        .insert(messages)
+        .values({
+          agentId: testAgentId,
+          content: 'Initial answer',
+          createdAt: new Date('2024-01-01T00:00:01Z'),
+          parentId: seedUserMessage.id,
+          role: 'assistant',
+          topicId: existingTopic.id,
+          userId,
+        })
+        .returning()) as any[];
 
       const result = await caller.execAgent({
         agentId: testAgentId,
         appContext: { topicId: existingTopic.id },
+        autoStart: false,
         prompt: 'Follow up question',
       });
 
@@ -180,6 +210,20 @@ describe('execAgent', () => {
       const allTopics = await serverDB.select().from(topics).where(eq(topics.agentId, testAgentId));
       expect(allTopics).toHaveLength(1);
       expect(allTopics[0].id).toBe(existingTopic.id);
+
+      const allMessages = await serverDB
+        .select()
+        .from(messages)
+        .where(eq(messages.topicId, existingTopic.id));
+      const followUpUserMessage = allMessages.find(
+        (message) => message.role === 'user' && message.content === 'Follow up question',
+      );
+      expect(followUpUserMessage?.parentId).toBe(latestAssistantMessage.id);
+
+      const followUpAssistantMessage = allMessages.find(
+        (message) => message.role === 'assistant' && message.parentId === followUpUserMessage?.id,
+      );
+      expect(followUpAssistantMessage).toBeDefined();
     });
   });
 
@@ -596,7 +640,8 @@ describe('execAgent', () => {
       const [agentWithTools] = await serverDB
         .insert(agents)
         .values({
-          chatConfig: { searchMode: 'auto' },
+          // The mock calls search on the first turn, as supported in chat mode.
+          chatConfig: { searchMode: 'auto', toolMode: 'chat' },
           model: 'gpt-5-pro',
           plugins: [],
           provider: 'openai',
@@ -610,7 +655,7 @@ describe('execAgent', () => {
 
     it('should execute tool call flow: LLM -> search tool -> LLM -> finish', async () => {
       let callCount = 0;
-      mockResponsesCreate.mockImplementation(() => {
+      mockResponsesCreate.mockImplementation(function () {
         callCount++;
         if (callCount === 1) {
           return Promise.resolve(createMockResponsesAPIStreamWithTools() as any);
@@ -691,7 +736,7 @@ describe('execAgent', () => {
 
     it('should create correct parentId chain: user -> assistant1 -> tool -> assistant2', async () => {
       let callCount = 0;
-      mockResponsesCreate.mockImplementation(() => {
+      mockResponsesCreate.mockImplementation(function () {
         callCount++;
         if (callCount === 1) {
           return Promise.resolve(createMockResponsesAPIStreamWithTools() as any);

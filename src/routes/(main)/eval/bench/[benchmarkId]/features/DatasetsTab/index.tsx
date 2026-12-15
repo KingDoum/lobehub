@@ -1,42 +1,48 @@
 'use client';
 
-import { Button, Flexbox } from '@lobehub/ui';
-import { confirmModal } from '@lobehub/ui/base-ui';
-import { App, Card, Skeleton } from 'antd';
-import { createStaticStyles } from 'antd-style';
+import {
+  Block,
+  Button,
+  confirmModal,
+  createStaticStyles,
+  cssVar,
+  Flexbox,
+  Skeleton,
+  Text,
+  toast,
+} from '@lobehub/ui';
 import { Plus } from 'lucide-react';
 import { memo, useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { agentEvalService } from '@/services/agentEval';
-import { useEvalStore } from '@/store/eval';
+import { testCaseSelectors, useEvalStore } from '@/store/eval';
+import { densityVars } from '@/styles/densityVars';
 
 import { createDatasetCreateModal } from '../../../../features/DatasetCreateModal';
 import { createDatasetEditModal } from '../../../../features/DatasetEditModal';
 import { createDatasetImportModal } from '../../../../features/DatasetImportModal';
 import { createTestCaseCreateModal } from '../../../../features/TestCaseCreateModal';
-import { createRunCreateModal } from '../RunCreateModal';
+import { useCreateRun } from '../RunCreateModal/useCreateRun';
 import DatasetCard from './DatasetCard';
 import EmptyState from './EmptyState';
 
-const loadingStyles = createStaticStyles(({ css, cssVar }) => ({
+const loadingStyles = createStaticStyles(({ css }) => ({
   card: css`
-    .ant-card-body {
-      padding: 0;
-    }
+    border-radius: ${cssVar.borderRadiusLG};
   `,
   header: css`
     display: flex;
-    gap: 12px;
+    gap: ${densityVars.contentGap};
     align-items: center;
-    padding: 16px;
+    padding: ${densityVars.cardPadding};
   `,
   icon: css`
     flex-shrink: 0;
 
     width: 32px;
     height: 32px;
-    border-radius: 8px;
+    border-radius: ${cssVar.borderRadius};
 
     background: ${cssVar.colorFillQuaternary};
   `,
@@ -53,7 +59,7 @@ interface DatasetsTabProps {
 const DatasetsTab = memo<DatasetsTabProps>(
   ({ benchmarkId, datasets, loading: datasetsLoading, onImport, onRefresh }) => {
     const { t } = useTranslation('eval');
-    const { message } = App.useApp();
+
     const [expandedDs, setExpandedDs] = useState<string | null>(null);
     const [pagination, setPagination] = useState({ current: 1, pageSize: 5 });
     const [search, setSearch] = useState('');
@@ -62,27 +68,25 @@ const DatasetsTab = memo<DatasetsTabProps>(
     const useFetchTestCases = useEvalStore((s) => s.useFetchTestCases);
     const refreshTestCases = useEvalStore((s) => s.refreshTestCases);
 
-    // Fetch test cases for expanded dataset - use SWR return value directly
-    const { data: testCaseData, isLoading: loading } = useFetchTestCases(
-      expandedDs
-        ? {
-            datasetId: expandedDs,
-            limit: pagination.pageSize,
-            offset: (pagination.current - 1) * pagination.pageSize,
-          }
-        : { datasetId: '', limit: 0, offset: 0 },
-    );
+    // Fetch the expanded dataset's case page; the rows are read from the replica.
+    // One query for the fetch and the reads: the rows only show for this exact page.
+    const caseQuery = expandedDs
+      ? {
+          datasetId: expandedDs,
+          limit: pagination.pageSize,
+          offset: (pagination.current - 1) * pagination.pageSize,
+        }
+      : null;
+    useFetchTestCases(caseQuery);
 
-    const testCases = testCaseData?.data || [];
-    const total = testCaseData?.total || 0;
+    const testCases = useEvalStore(testCaseSelectors.testCases(caseQuery));
+    const total = useEvalStore(testCaseSelectors.testCaseTotal(caseQuery));
+    const loading = useEvalStore(testCaseSelectors.isLoadingTestCases(caseQuery));
 
-    const handleRefreshTestCases = useCallback(
-      async (datasetId: string) => {
-        await refreshTestCases(datasetId);
-        onRefresh();
-      },
-      [refreshTestCases, onRefresh],
-    );
+    const handleRefreshTestCases = useCallback(async () => {
+      await refreshTestCases();
+      onRefresh();
+    }, [refreshTestCases, onRefresh]);
 
     const filteredCases = testCases.filter((c: any) => {
       if (diffFilter !== 'all' && c.metadata?.difficulty !== diffFilter) return false;
@@ -140,15 +144,10 @@ const DatasetsTab = memo<DatasetsTabProps>(
       [handleRefreshTestCases],
     );
 
+    const { createRun } = useCreateRun(benchmarkId);
     const handleRunDataset = useCallback(
-      (ds: any) => {
-        createRunCreateModal({
-          benchmarkId,
-          datasetId: ds.id,
-          datasetName: ds.name,
-        });
-      },
-      [benchmarkId],
+      (ds: any) => createRun({ id: ds.id, name: ds.name }),
+      [createRun],
     );
 
     const handleDeleteCase = useCallback(
@@ -160,17 +159,17 @@ const DatasetsTab = memo<DatasetsTabProps>(
           onOk: async () => {
             try {
               await agentEvalService.deleteTestCase(testCase.id);
-              message.success(t('testCase.delete.success'));
-              if (expandedDs) await refreshTestCases(expandedDs);
+              toast.success(t('testCase.delete.success'));
+              if (expandedDs) await refreshTestCases();
               onRefresh();
             } catch {
-              message.error(t('testCase.delete.error'));
+              toast.error(t('testCase.delete.error'));
             }
           },
           title: t('common.delete'),
         });
       },
-      [expandedDs, message, onRefresh, refreshTestCases, t],
+      [expandedDs, onRefresh, refreshTestCases, t],
     );
 
     return (
@@ -178,10 +177,10 @@ const DatasetsTab = memo<DatasetsTabProps>(
         <Flexbox gap={16}>
           {datasets.length > 0 && (
             <Flexbox horizontal align="center" justify="space-between">
-              <p style={{ color: 'var(--ant-color-text-tertiary)', fontSize: 14, margin: 0 }}>
+              <Text color={cssVar.colorTextTertiary}>
                 {t('benchmark.detail.datasetCount', { count: datasets.length })}
-              </p>
-              <Button icon={Plus} size="small" type="primary" onClick={handleCreateDataset}>
+              </Text>
+              <Button icon={Plus} size="small" variant="primary" onClick={handleCreateDataset}>
                 {t('dataset.actions.addDataset')}
               </Button>
             </Flexbox>
@@ -190,17 +189,17 @@ const DatasetsTab = memo<DatasetsTabProps>(
           {datasetsLoading && datasets.length === 0 ? (
             <Flexbox gap={12}>
               {[1, 2, 3].map((i) => (
-                <Card className={loadingStyles.card} key={i}>
+                <Block className={loadingStyles.card} key={i} variant={'outlined'}>
                   <div className={loadingStyles.header}>
                     <div className={loadingStyles.icon} />
-                    <Flexbox flex={1} gap={6}>
-                      <Skeleton.Input active size="small" style={{ height: 16, width: 120 }} />
-                      <Skeleton.Input active size="small" style={{ height: 12, width: 200 }} />
+                    <Flexbox flex={1} gap={8}>
+                      <Skeleton height={16} width={120} />
+                      <Skeleton height={12} width={200} />
                     </Flexbox>
-                    <Skeleton.Input active size="small" style={{ height: 14, width: 50 }} />
-                    <Skeleton.Button active size="small" style={{ height: 28, width: 64 }} />
+                    <Skeleton height={36} width={64} />
+                    <Skeleton height={28} width={64} />
                   </div>
-                </Card>
+                </Block>
               ))}
             </Flexbox>
           ) : datasets.length === 0 ? (
@@ -223,6 +222,7 @@ const DatasetsTab = memo<DatasetsTabProps>(
                     total={isExpanded ? total : 0}
                     onDeleteCase={handleDeleteCase}
                     onDiffFilterChange={handleDiffFilterChange}
+                    onEdit={(dataset) => createDatasetEditModal({ dataset, onSuccess: onRefresh })}
                     onExpand={() => handleExpand(ds.id)}
                     onImport={() => handleImportDataset(ds)}
                     onPageChange={(page, pageSize) => setPagination({ current: page, pageSize })}
@@ -235,7 +235,6 @@ const DatasetsTab = memo<DatasetsTabProps>(
                         onSuccess: handleRefreshTestCases,
                       })
                     }
-                    onEdit={(dataset) => createDatasetEditModal({ dataset, onSuccess: onRefresh })}
                   />
                 );
               })}

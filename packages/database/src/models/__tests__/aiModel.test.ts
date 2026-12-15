@@ -1,22 +1,39 @@
 // @vitest-environment node
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import type { AiProviderModelListItem } from 'model-bank';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getTestDB } from '../../core/getTestDB';
 import type { NewAiModelItem } from '../../schemas';
-import { aiModels, users } from '../../schemas';
+import { aiModels, users, workspaces } from '../../schemas';
 import type { LobeChatDatabase } from '../../type';
 import { AiModelModel } from '../aiModel';
+
+vi.mock('@lobechat/business-model-bank/model-config', () => ({
+  loadModels: vi.fn().mockResolvedValue([
+    { id: 'gpt-4', providerId: 'openai', type: 'chat' },
+    { id: 'dall-e-3', providerId: 'openai', type: 'image' },
+    { id: 'gpt-4o', providerId: 'openai', type: 'chat' },
+    { id: 'whisper-1', providerId: 'openai', type: 'asr' },
+  ]),
+}));
 
 const serverDB: LobeChatDatabase = await getTestDB();
 
 const userId = 'ai-model-test-user-id';
+const workspaceId = 'ai-model-test-workspace-id';
 const aiProviderModel = new AiModelModel(serverDB, userId);
+const workspaceAiModelModel = new AiModelModel(serverDB, userId, workspaceId);
 
 beforeEach(async () => {
   await serverDB.delete(users);
   await serverDB.insert(users).values([{ id: userId }, { id: 'user2' }]);
+  await serverDB.insert(workspaces).values({
+    id: workspaceId,
+    name: 'Model Test Workspace',
+    primaryOwnerId: userId,
+    slug: workspaceId,
+  });
 });
 
 afterEach(async () => {
@@ -161,6 +178,23 @@ describe('AiModelModel', () => {
       expect(userGroups[0].id).toBe('aihubmix-2');
       expect(userGroups[1].id).toBe('qvq');
     });
+
+    it('should not include personal models in workspace scope', async () => {
+      await aiProviderModel.create({
+        displayName: 'Personal GPT',
+        id: 'gpt-personal',
+        providerId: 'openai',
+      });
+      await workspaceAiModelModel.create({
+        displayName: 'Workspace GPT',
+        id: 'gpt-workspace',
+        providerId: 'openai',
+      });
+
+      const models = await workspaceAiModelModel.query();
+
+      expect(models.map((item) => item.id)).toEqual(['gpt-workspace']);
+    });
   });
 
   describe('findById', () => {
@@ -203,6 +237,23 @@ describe('AiModelModel', () => {
         displayName: 'Updated Test Group',
         contextWindowTokens: 3000,
         userId,
+      });
+    });
+
+    it('should merge config instead of replacing it, preserving chatConfig', async () => {
+      const { id } = await aiProviderModel.create({ id: 'gpt-5.6-sol', providerId: 'azure' });
+      await aiProviderModel.updateModelReasoningConfig(id, 'azure', {
+        reasoningEffort: 'high',
+      });
+
+      // The old model-config modal only knows deploymentName; saving it must not
+      // wipe the sibling chatConfig namespace.
+      await aiProviderModel.update(id, 'azure', { config: { deploymentName: 'my-deploy' } });
+
+      const row = await aiProviderModel.findByIdAndProvider(id, 'azure');
+      expect(row!.config).toEqual({
+        chatConfig: { reasoningEffort: 'high' },
+        deploymentName: 'my-deploy',
       });
     });
   });
@@ -275,6 +326,64 @@ describe('AiModelModel', () => {
       const updatedModel = await aiProviderModel.findById(model.id);
       expect(updatedModel?.enabled).toBe(false);
       expect(updatedModel?.type).toBe('image');
+    });
+
+    it('keeps the builtin type when a toggle without a type creates the row', async () => {
+      await aiProviderModel.toggleModelEnabled({
+        enabled: true,
+        id: 'whisper-1',
+        providerId: 'openai',
+      });
+
+      const created = await aiProviderModel.findById('whisper-1');
+      expect(created).toMatchObject({ enabled: true, type: 'asr' });
+    });
+
+    it('does not rewrite the type of an existing row on a toggle without a type', async () => {
+      await aiProviderModel.create({ id: 'whisper-1', providerId: 'openai', type: 'chat' });
+
+      await aiProviderModel.toggleModelEnabled({
+        enabled: false,
+        id: 'whisper-1',
+        providerId: 'openai',
+      });
+
+      const updated = await aiProviderModel.findById('whisper-1');
+      expect(updated).toMatchObject({ enabled: false, type: 'chat' });
+    });
+
+    it('should write workspace model toggles without updating personal models', async () => {
+      await aiProviderModel.create({
+        enabled: true,
+        id: 'gpt-4o',
+        providerId: 'openai',
+      });
+
+      await workspaceAiModelModel.toggleModelEnabled({
+        enabled: false,
+        id: 'gpt-4o',
+        providerId: 'openai',
+      });
+
+      const personal = await serverDB.query.aiModels.findFirst({
+        where: and(
+          eq(aiModels.id, 'gpt-4o'),
+          eq(aiModels.providerId, 'openai'),
+          eq(aiModels.userId, userId),
+          isNull(aiModels.workspaceId),
+        ),
+      });
+      const workspace = await serverDB.query.aiModels.findFirst({
+        where: and(
+          eq(aiModels.id, 'gpt-4o'),
+          eq(aiModels.providerId, 'openai'),
+          eq(aiModels.userId, userId),
+          eq(aiModels.workspaceId, workspaceId),
+        ),
+      });
+
+      expect(personal?.enabled).toBe(true);
+      expect(workspace).toMatchObject({ enabled: false, workspaceId });
     });
   });
 
@@ -397,6 +506,35 @@ describe('AiModelModel', () => {
       // Verify no models were created
       const allModels = await aiProviderModel.query();
       expect(allModels).toHaveLength(0);
+    });
+
+    it('should keep the first model when a batch contains duplicate ids', async () => {
+      const models = [
+        {
+          abilities: { functionCall: true },
+          displayName: 'First Model',
+          enabled: true,
+          id: 'duplicate-model',
+          source: 'remote',
+          type: 'chat',
+        },
+        {
+          abilities: { vision: true },
+          displayName: 'Second Model',
+          enabled: false,
+          id: 'duplicate-model',
+          source: 'remote',
+          type: 'chat',
+        },
+      ] as AiProviderModelListItem[];
+
+      const result = await aiProviderModel.batchUpdateAiModels('openai', models);
+
+      expect(result).toHaveLength(1);
+      expect(await aiProviderModel.findById('duplicate-model')).toMatchObject({
+        abilities: { functionCall: true },
+        displayName: 'First Model',
+      });
     });
 
     it('should normalize ISO releasedAt values before inserting remote models', async () => {
@@ -860,6 +998,41 @@ describe('AiModelModel', () => {
       expect(models.find((m) => m.id === 'gpt-4')?.type).toBe('chat');
       expect(models.find((m) => m.id === 'dall-e-3')?.type).toBe('image');
       expect(models.every((m) => !m.enabled)).toBe(true);
+    });
+
+    it('should batch toggle workspace models without updating personal models', async () => {
+      await aiProviderModel.create({
+        enabled: true,
+        id: 'gpt-4o',
+        providerId: 'openai',
+      });
+      await workspaceAiModelModel.create({
+        enabled: true,
+        id: 'gpt-4o',
+        providerId: 'openai',
+      });
+
+      await workspaceAiModelModel.batchToggleAiModels('openai', ['gpt-4o'], false);
+
+      const personal = await serverDB.query.aiModels.findFirst({
+        where: and(
+          eq(aiModels.id, 'gpt-4o'),
+          eq(aiModels.providerId, 'openai'),
+          eq(aiModels.userId, userId),
+          isNull(aiModels.workspaceId),
+        ),
+      });
+      const workspace = await serverDB.query.aiModels.findFirst({
+        where: and(
+          eq(aiModels.id, 'gpt-4o'),
+          eq(aiModels.providerId, 'openai'),
+          eq(aiModels.userId, userId),
+          eq(aiModels.workspaceId, workspaceId),
+        ),
+      });
+
+      expect(personal?.enabled).toBe(true);
+      expect(workspace?.enabled).toBe(false);
     });
   });
 

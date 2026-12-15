@@ -10,6 +10,15 @@ export interface CustomPluginMetadata {
   name?: string;
 }
 
+/**
+ * How an HTTP MCP server is reached: `auto` decides by its address (a
+ * localhost / private-network URL from the user's device, any other from
+ * wherever the call runs); `device` always connects from the user's device, for
+ * addresses only their machine reaches (Tailscale, `.local`, intranet DNS).
+ * Mirrors `McpConnectVia` in `@lobechat/utils/mcpEndpoint`, the routing rule.
+ */
+export type McpConnectVia = 'auto' | 'device';
+
 export interface CustomPluginParams {
   apiMode?: 'openapi' | 'simple';
   avatar?: string;
@@ -20,11 +29,24 @@ export interface CustomPluginParams {
     appSlug: string;
     authConfigId: string;
     connectedAccountId: string;
+    /**
+     * The user entity that linked this connected account — passed as the Composio
+     * `userId` at runtime so a workspace member runs the owner's connection.
+     * Falls back to the row creator for rows written before this field existed.
+     */
+    linkedByUserId?: string;
     redirectUrl?: string;
     status: string;
   };
   description?: string;
   enableSettings?: boolean;
+  /**
+   * Set on the mock connectors Lobe Bench installs for an account from a
+   * benchmark's mock service: the discovery URL the manifest was read from.
+   * A run refreshes the plugin when its cases point at another URL and never
+   * touches plugins without this marker.
+   */
+  lobeBench?: { url: string };
   manifestMode?: 'local' | 'url';
   manifestUrl?: string;
   /**
@@ -47,7 +69,15 @@ export interface CustomPluginParams {
     };
     // Added headers configuration support
     headers?: Record<string, string>;
+    /** HTTP only: where the server is reached from. Absent means `auto`. */
+    connectVia?: McpConnectVia;
+    /**
+     * Connectors only: the device a server that runs on the user's device is
+     * pinned to (`metadata.boundDeviceId`). Absent: picked automatically.
+     */
+    boundDeviceId?: string;
   };
+  name?: string;
   useProxy?: boolean;
 }
 

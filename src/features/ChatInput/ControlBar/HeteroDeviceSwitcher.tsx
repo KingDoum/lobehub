@@ -1,640 +1,997 @@
 'use client';
 
-import { SiApple, SiLinux } from '@icons-pack/react-simple-icons';
 import { isDesktop } from '@lobechat/const';
-import { isRemoteHeterogeneousType } from '@lobechat/heterogeneous-agents';
-import type { DeviceExecutionTarget } from '@lobechat/types';
-import { Microsoft } from '@lobehub/icons';
-import { Flexbox, Icon, Popover, Tooltip } from '@lobehub/ui';
-import { createStaticStyles, cssVar, cx } from 'antd-style';
+import { HETEROGENEOUS_TYPE_LABELS } from '@lobechat/heterogeneous-agents';
+import type { DeviceExecutionTarget, DeviceListItem } from '@lobechat/types';
+import { agentDisplayName, isManagedCloudDevice } from '@lobechat/types';
+import { Button, Flexbox, Icon, Popover, Tag, toast, Tooltip } from '@lobehub/ui';
+import { cssVar } from '@lobehub/ui/stylex/cssVar.stylex';
+import * as stylex from '@stylexjs/stylex';
 import {
-  BoxIcon,
-  CheckIcon,
   ChevronDownIcon,
   ExternalLinkIcon,
   InfoIcon,
-  LaptopIcon,
   MonitorDownIcon,
-  MonitorIcon,
-  MonitorOffIcon,
   SettingsIcon,
-  SparklesIcon,
+  ShieldCheckIcon,
 } from 'lucide-react';
-import { memo, type ReactNode, useCallback, useState } from 'react';
+import { memo, type ReactNode, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import ManagedDeviceCreateEntry from '@/business/client/features/ManagedDeviceCreateEntry';
+import InstantSwitch from '@/components/InstantSwitch';
+import { ICON_SIZE } from '@/const/iconSize';
+import { DOWNLOAD_URL } from '@/const/url';
+import { useChatInputResourceAccess } from '@/features/ChatInput/hooks/useChatInputResourceAccess';
+import { useLocalSandboxCapability } from '@/features/ChatInput/hooks/useLocalSandboxCapability';
+import { useSelectExecutionTarget } from '@/features/ChatInput/hooks/useSelectExecutionTarget';
+import { resolveAgentManagedDeviceVisibility } from '@/features/DeviceManager/BindAgent';
+import DeviceLoadMeter, { useDeviceLoad } from '@/features/DeviceManager/DeviceLoadMeter';
+import {
+  devicePoolForAgent,
+  ExecutionTargetIcon,
+  findOwnWorkspaceDevice,
+  groupExecutionTargetDevices,
+} from '@/features/ExecutionTargetPicker';
+import { getPrivateDeviceBlock } from '@/features/HeterogeneousAgent/ExecutionEnvironment/heteroTargetSelection';
+import { useAgentManagementAccess } from '@/features/ResourcePermission/useAgentManagementAccess';
 import { useWorkspaceAwareNavigate } from '@/features/Workspace/useWorkspaceAwareNavigate';
-import { resolveExecutionTarget } from '@/helpers/executionTarget';
-import { lambdaQuery } from '@/libs/trpc/client';
-import { gatewayConnectionService } from '@/services/electron/gatewayConnection';
+import {
+  isExecutionTargetUnselected,
+  isHeterogeneousSandboxExecutionAvailable,
+  isLocalSandboxEnabled,
+  resolveExecutionTarget,
+} from '@/helpers/executionTarget';
+import { useIsGatewayModeEnabled } from '@/helpers/gatewayMode';
+import { useEffectiveAgencyConfig } from '@/hooks/useEffectiveAgencyConfig';
+import { useLocalMachineDeviceIds } from '@/hooks/useLocalMachineDeviceIds';
+import { deviceService } from '@/services/device';
+import { localFileService } from '@/services/electron/localFileService';
 import { useAgentStore } from '@/store/agent';
-import { agentByIdSelectors } from '@/store/agent/selectors';
+import { useDeviceList } from '@/store/device';
 import { useElectronStore } from '@/store/electron';
+import { densityTokens } from '@/styles/density.stylex';
 
-const styles = createStaticStyles(({ css }) => ({
-  button: css`
-    cursor: pointer;
+import { useTopicId } from '../hooks/useTopicId';
+import { formatLockedControlTooltip } from '../utils/lockedControlTooltip';
+import { autoDispatchPool, summarizeAutoTarget } from './autoTargetSummary';
+import DeviceGroupSubmenu from './DeviceGroupSubmenu';
+import DeviceOptionRow from './DeviceOptionRow';
+import { getDevicePoolStatus } from './devicePoolStatus';
+import { type DeviceSwitcherPlacement } from './deviceSwitcherPlacement';
+import { LOCAL_SANDBOX_ENTRY_ENABLED } from './localSandboxEntry';
+import OptionRow from './OptionRow';
+import { reconnectDevice } from './reconnectDevice';
+import { showManagedDeviceWakeError } from './showManagedDeviceWakeError';
+import { isThisComputerDevice, splitThisComputerDevices } from './thisComputerDevices';
+import { useSandboxNetworkToggle } from './useSandboxNetworkToggle';
+import { useSandboxOptions } from './useSandboxOptions';
+import { isPersistentSelection } from './useSandboxPlacement';
+import { useTopicAwareTargetSelect } from './useTopicAwareTargetSelect';
 
-    display: flex;
-    flex: none;
-    gap: 6px;
-    align-items: center;
-
-    height: 28px;
-    padding-inline: 8px;
-    border-radius: 6px;
-
-    font-size: 12px;
-    color: ${cssVar.colorTextSecondary};
-    white-space: nowrap;
-
-    transition: all 0.2s;
-
-    &:hover {
-      color: ${cssVar.colorText};
-      background: ${cssVar.colorFillSecondary};
-    }
-  `,
-  buttonLabel: css`
-    overflow: hidden;
-    max-width: 120px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  `,
-  check: css`
-    flex: none;
-    margin-inline-start: auto;
-    color: ${cssVar.colorPrimary};
-  `,
-  desc: css`
-    display: flex;
-    gap: 6px;
-    align-items: center;
-
-    font-size: 11px;
-    color: ${cssVar.colorTextDescription};
-  `,
-  dotOffline: css`
-    flex: none;
-
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-
-    background: ${cssVar.colorTextQuaternary};
-  `,
-  dotOnline: css`
-    flex: none;
-
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-
-    background: ${cssVar.colorSuccess};
-    box-shadow: 0 0 0 2px ${cssVar.colorSuccessBg};
-  `,
-  deviceList: css`
-    overflow-y: auto;
-
-    /* Cap the device section so a long list (servers/CLI fleets) stays scrollable
-       inside the popover instead of growing past the viewport. */
-    max-height: 240px;
-
-    /* Room for the scrollbar so rows don't sit flush against it. */
-    margin-inline-end: -4px;
-    padding-inline-end: 4px;
-  `,
-  empty: css`
-    padding-block: 8px;
-    padding-inline: 8px;
-    font-size: 12px;
-    color: ${cssVar.colorTextQuaternary};
-  `,
-  downloadCard: css`
-    cursor: pointer;
-
-    display: flex;
-    gap: 10px;
-    align-items: center;
-
-    padding-block: 8px;
-    padding-inline: 8px;
-    border-radius: ${cssVar.borderRadius};
-
-    text-decoration: none;
-
-    transition: background-color 0.2s;
-
-    &:hover {
-      background: ${cssVar.colorFillTertiary};
-    }
-  `,
-  downloadCardArrow: css`
-    flex: none;
-    margin-inline-start: auto;
-    color: ${cssVar.colorTextQuaternary};
-  `,
-  option: css`
-    cursor: pointer;
-
-    display: flex;
-    gap: 10px;
-    align-items: center;
-
-    padding-block: 8px;
-    padding-inline: 8px;
-    border-radius: ${cssVar.borderRadius};
-
-    transition: background-color 0.2s;
-
-    &:hover {
-      background: ${cssVar.colorFillTertiary};
-    }
-  `,
-  optionActive: css`
-    background: ${cssVar.colorFillSecondary};
-  `,
-  optionDisabled: css`
-    cursor: not-allowed;
-    opacity: 0.55;
-
-    &:hover {
-      background: transparent;
-    }
-  `,
-  optionIcon: css`
-    display: flex;
-    flex: none;
-    align-items: center;
-    justify-content: center;
-
-    width: 28px;
-    height: 28px;
-    border: 1px solid ${cssVar.colorBorderSecondary};
-    border-radius: ${cssVar.borderRadius};
-
-    color: ${cssVar.colorText};
-
-    background: ${cssVar.colorBgElevated};
-  `,
-  optionMeta: css`
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    gap: 1px;
-
-    min-width: 0;
-  `,
-  optionTitle: css`
-    overflow: hidden;
-
-    font-size: 13px;
-    font-weight: 500;
-    color: ${cssVar.colorText};
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  `,
-  tag: css`
-    flex: none;
-
-    padding-block: 0;
-    padding-inline: 5px;
-    border-radius: 4px;
-
-    font-size: 10px;
-    line-height: 16px;
-    color: ${cssVar.colorTextSecondary};
-
-    background: ${cssVar.colorFillSecondary};
-  `,
-  header: css`
-    display: flex;
-    gap: 6px;
-    align-items: center;
-    justify-content: space-between;
-
-    padding-block: 6px 4px;
-    padding-inline: 8px;
-  `,
-  headerInfo: css`
-    cursor: help;
-    color: ${cssVar.colorTextQuaternary};
-    transition: color 0.2s;
-
-    &:hover {
-      color: ${cssVar.colorTextSecondary};
-    }
-  `,
-  headerLink: css`
-    display: flex;
-    gap: 3px;
-    align-items: center;
-
-    font-size: 11px;
-    color: ${cssVar.colorTextQuaternary};
-    text-decoration: none;
-
-    transition: color 0.2s;
-
-    &:hover {
-      color: ${cssVar.colorPrimary};
-    }
-  `,
-  headerTitle: css`
-    font-size: 12px;
-    font-weight: 500;
-    color: ${cssVar.colorTextTertiary};
-  `,
-  manageButton: css`
-    cursor: pointer;
-
-    display: flex;
-    gap: 3px;
-    align-items: center;
-
-    padding: 0;
-    border: none;
-
-    font-size: 11px;
-    color: ${cssVar.colorTextQuaternary};
-
-    background: none;
-
-    transition: color 0.2s;
-
-    &:hover {
-      color: ${cssVar.colorPrimary};
-    }
-  `,
-  groupLabel: css`
-    padding-block: 4px;
-    padding-inline: 8px;
-
-    font-size: 11px;
-    font-weight: 500;
-    color: ${cssVar.colorTextQuaternary};
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-  `,
-}));
-
-interface OptionRowProps {
-  active: boolean;
-  desc?: ReactNode;
-  disabled?: boolean;
-  icon: ReactNode;
-  label: string;
-  onClick: () => void;
-  tag?: ReactNode;
-}
-
-const OptionRow = memo<OptionRowProps>(({ active, desc, disabled, icon, label, onClick, tag }) => {
-  return (
-    <div
-      className={cx(
-        styles.option,
-        active && styles.optionActive,
-        disabled && styles.optionDisabled,
-      )}
-      onClick={() => {
-        if (!disabled) onClick();
-      }}
-    >
-      <div className={styles.optionIcon}>{icon}</div>
-      <div className={styles.optionMeta}>
-        <Flexbox horizontal align={'center'} gap={6}>
-          <span className={styles.optionTitle}>{label}</span>
-          {tag ? <span className={styles.tag}>{tag}</span> : null}
-        </Flexbox>
-        {desc ? <div className={styles.desc}>{desc}</div> : null}
-      </div>
-      {active ? <Icon className={styles.check} icon={CheckIcon} size={14} /> : null}
-    </div>
-  );
+const styles = stylex.create({
+  button: {
+    cursor: 'pointer',
+    display: 'flex',
+    flex: 'none',
+    gap: '6px',
+    alignItems: 'center',
+    paddingBlock: '2px',
+    paddingInline: '4px',
+    borderRadius: '4px',
+    fontSize: '12px',
+    color: { 'default': cssVar.colorTextSecondary, ':hover': cssVar.colorText },
+    whiteSpace: 'nowrap',
+    transition: 'color 0.2s, background-color 0.2s',
+    backgroundColor: { 'default': null, ':hover': cssVar.colorFillTertiary },
+    backgroundImage: { 'default': null, ':hover': 'none' },
+  },
+  buttonLabel: {
+    overflow: 'hidden',
+    // Room for "Auto · <device>" before a long machine name truncates.
+    maxWidth: '160px',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  buttonReadonly: {
+    cursor: 'default',
+    color: { 'default': null, ':hover': cssVar.colorTextSecondary },
+    backgroundColor: { 'default': null, ':hover': 'transparent' },
+    backgroundImage: { 'default': null, ':hover': 'none' },
+  },
+  desc: {
+    display: 'flex',
+    gap: '6px',
+    alignItems: 'center',
+    fontSize: '11px',
+    color: cssVar.colorTextDescription,
+  },
+  extraInfo: {
+    cursor: 'help',
+    display: 'flex',
+    alignItems: 'center',
+    color: { 'default': cssVar.colorTextQuaternary, ':hover': cssVar.colorTextSecondary },
+    transition: 'color 0.2s',
+  },
+  empty: {
+    paddingBlock: densityTokens['--lobe-density-space-sm'],
+    paddingInline: '8px',
+    fontSize: '12px',
+    color: cssVar.colorTextQuaternary,
+  },
+  downloadCard: {
+    cursor: 'pointer',
+    display: 'flex',
+    gap: '8px',
+    alignItems: 'center',
+    paddingBlock: densityTokens['--lobe-density-space-xs'],
+    paddingInline: '8px',
+    borderRadius: cssVar.borderRadius,
+    textDecoration: 'none',
+    transition: 'background-color 0.2s',
+    backgroundColor: { 'default': null, ':hover': cssVar.colorFillTertiary },
+    backgroundImage: { 'default': null, ':hover': 'none' },
+  },
+  downloadCardArrow: { flex: 'none', marginInlineStart: 'auto', color: cssVar.colorTextQuaternary },
+  optionIcon: {
+    display: 'flex',
+    flex: 'none',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '16px',
+    height: '16px',
+    color: cssVar.colorText,
+  },
+  optionMeta: { display: 'flex', flex: '1', flexDirection: 'column', gap: '1px', minWidth: '0' },
+  optionTitle: {
+    overflow: 'hidden',
+    fontSize: '13px',
+    fontWeight: 500,
+    color: cssVar.colorText,
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  header: {
+    display: 'flex',
+    gap: '6px',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingBlock: densityTokens['--lobe-density-space2xs'],
+    paddingInline: '8px',
+  },
+  headerInfo: {
+    cursor: 'help',
+    color: { 'default': cssVar.colorTextQuaternary, ':hover': cssVar.colorTextSecondary },
+    transition: 'color 0.2s',
+  },
+  headerLink: {
+    display: 'flex',
+    gap: '4px',
+    alignItems: 'center',
+    fontSize: '11px',
+    color: { 'default': cssVar.colorTextQuaternary, ':hover': cssVar.colorPrimary },
+    textDecoration: 'none',
+    transition: 'color 0.2s',
+  },
+  headerTitle: { fontSize: '12px', fontWeight: 500, color: cssVar.colorTextTertiary },
+  manageButton: {
+    cursor: 'pointer',
+    display: 'flex',
+    gap: '4px',
+    alignItems: 'center',
+    padding: '0',
+    borderStyle: 'none',
+    fontSize: '11px',
+    color: { 'default': cssVar.colorTextQuaternary, ':hover': cssVar.colorPrimary },
+    backgroundColor: 'transparent',
+    backgroundImage: 'none',
+    transition: 'color 0.2s',
+  },
 });
-
-OptionRow.displayName = 'HeteroDeviceSwitcher.OptionRow';
-
-const getDeviceIcon = (platform: string | null | undefined, size = 14): ReactNode => {
-  switch (platform) {
-    case 'darwin': {
-      return <SiApple color="currentColor" size={size} />;
-    }
-    case 'linux': {
-      return <SiLinux color="currentColor" size={size} />;
-    }
-    case 'win32': {
-      return <Microsoft color="currentColor" size={size} />;
-    }
-    default: {
-      return <Icon icon={MonitorIcon} size={size} />;
-    }
-  }
-};
 
 interface HeteroDeviceSwitcherProps {
   agentId: string;
+  /** Where the menu opens; above the chip by default, as under a chat input. */
+  placement?: DeviceSwitcherPlacement;
 }
 
-const HeteroDeviceSwitcher = memo<HeteroDeviceSwitcherProps>(({ agentId }) => {
-  const { t } = useTranslation('chat');
+const HeteroDeviceSwitcher = memo<HeteroDeviceSwitcherProps>(({ agentId, placement }) => {
+  const { t } = useTranslation(['chat', 'setting', 'device']);
   const [open, setOpen] = useState(false);
   const navigate = useWorkspaceAwareNavigate();
+  const { canUseResource } = useChatInputResourceAccess();
 
-  const agencyConfig = useAgentStore(agentByIdSelectors.getAgencyConfigById(agentId));
-  const updateAgentConfigById = useAgentStore((s) => s.updateAgentConfigById);
-  // Workspace-scoped agent: every workspace member runs through one device pool,
-  // so personal devices (only reachable by their registering user) must be
-  // suppressed from the picker. The server enforces the same rule on writes.
+  // This composer's conversation (see `useTopicId`): a side-by-side pane must
+  // resolve, and re-pin, its own topic rather than the main column's.
+  const topicId = useTopicId();
   const agentWorkspaceId = useAgentStore((s) => s.agentMap[agentId]?.workspaceId);
   const isWorkspaceAgent = Boolean(agentWorkspaceId);
+  const agentVisibility = useAgentStore((s) => s.agentMap[agentId]?.visibility);
+  const agentDefaultDeviceName = useAgentStore((s) =>
+    s.agentMap[agentId] ? agentDisplayName(s.agentMap[agentId], '') || undefined : undefined,
+  );
+  // The stored (shared) policy, not the effective one: the effective config
+  // drops the policy for a private Agent's owner, for whom it is dormant.
+  const sharedSelectionPolicy = useAgentStore(
+    (s) => s.agentMap[agentId]?.agencyConfig?.executionTargetSelectionPolicy,
+  );
+  const { canManageAgent } = useAgentManagementAccess(agentId);
+  const createManagedVisibility = resolveAgentManagedDeviceVisibility({
+    agentVisibility,
+    canManageAgent,
+    isWorkspaceAgent,
+  });
+
+  // Shared config merged with the caller's per-agent override —
+  // the hook eagerly fetches the `workspaceUserSettings` bucket on mount so
+  // what the picker shows and what dispatch will actually do always agree.
+  const {
+    agencyConfig,
+    canDisplayExecutionTarget,
+    canSelectExecutionTarget,
+    isPreferenceLoading: isWorkspacePreferenceLoading,
+    topicDeviceUnknown,
+    workspaceScoped,
+  } = useEffectiveAgencyConfig(agentId, { topicId });
+  const canShowExecutionTarget = canUseResource && canDisplayExecutionTarget;
+  const canShowExecutionTargetSelector = canShowExecutionTarget && canSelectExecutionTarget;
 
   const heteroType = agencyConfig?.heterogeneousProvider?.type;
   const boundDeviceId = agencyConfig?.boundDeviceId;
 
-  // Heterogeneous agents (Claude Code / Codex — remote types already early-return
-  // below) bring their own toolchain and must execute somewhere, so `'none'`
+  // Heterogeneous agents bring their own toolchain and must execute somewhere, so `'none'`
   // (plain chat, no execution environment) isn't a valid target for them: hide
   // the option and never fall back to / honour a stale stored `'none'`.
   const isHetero = !!heteroType;
+  const supportsSandbox = isHeterogeneousSandboxExecutionAvailable(heteroType);
 
-  const { data: devices, isLoading } = lambdaQuery.device.listDevices.useQuery(undefined, {
-    staleTime: 30_000,
-  });
+  // The device replica, partitioned by workspace: a reload paints the persisted
+  // list first, so the chip names the bound device instead of "Unknown device".
+  const {
+    data: devices,
+    error: deviceListError,
+    isConfirmed: isDeviceListConfirmed,
+    isValidating: isDeviceListValidating,
+    mutate: refreshDevices,
+  } = useDeviceList();
 
-  // The current machine's own gateway deviceId (desktop only), used to badge the
-  // matching device row with a "This device" tag and show the local-process
-  // description instead of the generic online/offline status.
+  // The current machine's own gateway deviceId (desktop only): what a `local`
+  // pick resolves to, so the topic tag can tell whether this topic runs here.
   useElectronStore((s) => s.useFetchGatewayDeviceInfo)();
   const gatewayDeviceInfo = useElectronStore((s) => s.gatewayDeviceInfo);
   const currentDeviceId = isDesktop ? gatewayDeviceInfo?.deviceId : undefined;
+  // Both ids this machine holds — personal, and its row in the active
+  // workspace — so the workspace row reads as this machine too.
+  const localMachineDeviceIds = useLocalMachineDeviceIds();
+  const [reconnectingDeviceId, setReconnectingDeviceId] = useState<string>();
 
-  // Effective target: shared with server dispatch. In particular, a hetero
-  // desktop "local" selection that carries this desktop's boundDeviceId becomes
-  // a device target when the same agent is opened from web.
+  const handleReconnectDevice = useCallback(
+    async (device: DeviceListItem) => {
+      const managed = isManagedCloudDevice(device);
+      setReconnectingDeviceId(device.deviceId);
+      try {
+        // A connected device's deep link crosses browser → desktop → gateway →
+        // server, and a woken managed device needs time to start, so poll the
+        // device list instead of making the user close and reopen the picker.
+        const outcome = await reconnectDevice(
+          device,
+          { isCurrentMachine: isDesktop && localMachineDeviceIds.includes(device.deviceId) },
+          {
+            connectGateway: () => useElectronStore.getState().connectGateway(),
+            openDeepLink: (url) => {
+              window.location.href = url;
+            },
+            refreshDevices,
+            wakeManagedDevice: (input) => deviceService.wakeManagedDevice(input),
+          },
+        );
+        if (outcome === 'failed') toast.error(t('heteroAgent.executionTarget.reconnectFailed'));
+        if (outcome === 'starting') toast.info(t('heteroAgent.executionTarget.wakeStarting'));
+      } catch (error) {
+        console.error('Device reconnect failed:', error);
+        if (managed) showManagedDeviceWakeError(error, t, navigate);
+        else toast.error(t('heteroAgent.executionTarget.reconnectFailed'));
+      } finally {
+        setReconnectingDeviceId(undefined);
+      }
+    },
+    [localMachineDeviceIds, navigate, refreshDevices, t],
+  );
+
+  // A member's explicit target override may resolve `local`; without one the
+  // raw shared fallback stays workspace-scoped so a legacy `local` value keeps
+  // routing to its bound workspace device rather than this member's desktop.
+  const deviceRoutingAvailable = useIsGatewayModeEnabled(agentId);
+  // This machine's own row in a workspace agent's pool. Once it exists, "run on
+  // this machine" goes through the gateway on that row — which Tasks and other
+  // surfaces can resolve — rather than the in-app `local` path. Only when the
+  // agent routes through the gateway at all.
+  const ownWorkspaceDevice =
+    isDesktop && isWorkspaceAgent && isDeviceListConfirmed && deviceRoutingAvailable
+      ? findOwnWorkspaceDevice(devices, localMachineDeviceIds)
+      : undefined;
   const executionTarget = resolveExecutionTarget(agencyConfig, {
-    isHetero,
     clientExecutionAvailable: isDesktop,
+    deviceRoutingAvailable,
+    isHetero,
+    workspaceScoped,
+  });
+  // A read-only member receives the safe target type but not `boundDeviceId`.
+  // Use the stored type for the summary so a fixed, bound `local` target is
+  // described as a workspace device instead of being client-coerced to sandbox.
+  const chipExecutionTarget = canShowExecutionTargetSelector
+    ? executionTarget
+    : (agencyConfig?.executionTarget ?? executionTarget);
+
+  // Nothing stored means nothing chosen for a hetero agent: the desktop's
+  // `local` fallback is not a pick, and the chat input blocks sending until
+  // there is one. Never write a default in on the user's behalf — a persisted
+  // guess outlives this window and routes channel and task runs to this
+  // machine. A plain agent's `local` is its real desktop default.
+  const targetUnselected = isHetero && isExecutionTargetUnselected(agencyConfig, executionTarget);
+
+  // Device-only CLIs cannot fall back to the cloud sandbox, and an unselected
+  // target has nothing to run on yet. Open the picker once so either case is
+  // an explicit setup prompt rather than a disabled-but-active row.
+  useEffect(() => {
+    if (!canShowExecutionTargetSelector) return;
+    if (isWorkspacePreferenceLoading) return;
+    const deviceOnlyMissing = !supportsSandbox && executionTarget === 'none';
+    if (!deviceOnlyMissing && !targetUnselected) return;
+    setOpen(true);
+  }, [
+    canShowExecutionTargetSelector,
+    executionTarget,
+    isWorkspacePreferenceLoading,
+    supportsSandbox,
+    targetUnselected,
+  ]);
+
+  // The sandbox is a modifier on `local`, not a target of its own, so the two
+  // local rows differ only by this flag. Reading it through the same helper the
+  // server and the desktop runner use keeps the checkmark honest: it lights up
+  // exactly when a command would actually be fenced.
+  const localSandboxEnabled = isLocalSandboxEnabled(agencyConfig, executionTarget);
+  const localSandboxNetwork = agencyConfig?.localSandboxNetwork === true;
+  // The entry can be switched off as a whole (T-14823). Hidden, it is not
+  // probed either: the capability only ever decides how that row looks.
+  const showLocalSandboxRow = isDesktop && LOCAL_SANDBOX_ENTRY_ENABLED;
+  const { data: sandboxCapability, mutate: revalidateSandboxCapability } =
+    useLocalSandboxCapability(showLocalSandboxRow);
+  const canUseLocalSandbox = sandboxCapability?.available === true;
+
+  // The desktop downgrades its own verdict when a fence fails to establish (the
+  // cheap probe can't see that far), so re-ask each time the picker opens
+  // instead of showing a stale "available" for the rest of the session.
+  useEffect(() => {
+    if (!showLocalSandboxRow || !open) return;
+    void revalidateSandboxCapability();
+  }, [open, revalidateSandboxCapability, showLocalSandboxRow]);
+
+  const selectExecutionTarget = useSelectExecutionTarget(agentId);
+  const { selectTarget, topicDeviceId } = useTopicAwareTargetSelect({
+    agentId,
+    currentDeviceId,
+    devices,
+    selectExecutionTarget,
+    topicId,
   });
 
   const handleSelect = useCallback(
-    async (target: DeviceExecutionTarget, deviceId?: string) => {
+    async (
+      target: DeviceExecutionTarget,
+      deviceId?: string,
+      localSandbox?: boolean,
+      afterApply?: () => Promise<void>,
+    ) => {
       setOpen(false);
-
-      // `executionTarget` is the single source of truth — the server tool
-      // gate + client `getRuntimeModeById` derive `runtimeMode` from it.
-      let nextBoundDeviceId = target === 'device' ? deviceId : boundDeviceId;
-      if (target === 'local') {
-        nextBoundDeviceId = currentDeviceId;
-        if (!nextBoundDeviceId) {
-          try {
-            nextBoundDeviceId = (await gatewayConnectionService.getDeviceInfo())?.deviceId;
-          } catch {
-            nextBoundDeviceId = undefined;
-          }
-        }
-        if (isHetero && !nextBoundDeviceId) return;
-      }
-
-      await updateAgentConfigById(agentId, {
-        agencyConfig: {
-          ...agencyConfig,
-          executionTarget: target,
-          ...(nextBoundDeviceId ? { boundDeviceId: nextBoundDeviceId } : {}),
-        },
-      });
+      await selectTarget(target, deviceId, localSandbox, afterApply);
     },
-    [agentId, agencyConfig, boundDeviceId, currentDeviceId, isHetero, updateAgentConfigById],
+    [selectTarget],
   );
 
-  // Don't render for remote hetero agents — they use RemoteAgentConfigCard in profile.
-  if (heteroType && isRemoteHeterogeneousType(heteroType)) return null;
+  // The drive is gone, so the cloud sandbox is always temporary — but a
+  // conversation can still carry a folder or an environment directory it was
+  // bound to on a retired drive, and the server refuses to run it there. The
+  // pick clears that placement, as the old "Temporary" option did, so the
+  // conversation continues in a temporary sandbox. Only read while the menu
+  // could act on it.
+  const { selection: sandboxSelection, toTemporary } = useSandboxOptions(agentId, {
+    enabled: supportsSandbox && (open || executionTarget === 'sandbox'),
+    topicId,
+  });
+  const handleSelectSandbox = async () => {
+    const clearPlacement = isPersistentSelection(sandboxSelection) ? toTemporary : undefined;
+    try {
+      if (executionTarget === 'sandbox') {
+        setOpen(false);
+        await clearPlacement?.();
+        return;
+      }
+      await handleSelect('sandbox', undefined, undefined, clearPlacement);
+    } catch {
+      toast.error(t('workingDirectory.drive.pickFailed', { ns: 'device' }));
+    }
+  };
+
+  // Setting up the backend raises an elevation prompt and creates a dedicated
+  // OS account, so it only ever happens on this explicit click. The popover
+  // stays open throughout — the user came here to pick an environment, and the
+  // row turning usable is the answer to what they clicked.
+  const [isInstallingSandbox, setIsInstallingSandbox] = useState(false);
+  const handleInstallSandbox = useCallback(async () => {
+    setIsInstallingSandbox(true);
+    try {
+      const result = await localFileService.installSandbox();
+      // The IPC already re-probed, so trust its verdict rather than firing
+      // another round-trip. A cancelled prompt lands here too, with the
+      // unchanged capability — nothing to report, the user just said no.
+      await revalidateSandboxCapability(result.capability, { revalidate: false });
+    } finally {
+      setIsInstallingSandbox(false);
+    }
+  }, [revalidateSandboxCapability]);
+
+  // Toggling the network does NOT change which environment is selected — same
+  // dormant semantics the sandbox flag itself has when another environment is
+  // active, so the popover stays open and nothing is switched behind the user.
+  // Saved on the unpinned default, never the open topic's machine.
+  const handleToggleSandboxNetwork = useSandboxNetworkToggle({
+    agentId,
+    deviceRoutingAvailable,
+    isHetero,
+    selectExecutionTarget,
+  });
 
   const boundDevice =
-    executionTarget === 'device' ? devices?.find((d) => d.deviceId === boundDeviceId) : undefined;
-  const currentDevice = devices?.find((d) => d.deviceId === currentDeviceId);
-  const deviceRows = devices ?? [];
-  const hasNoDevices = deviceRows.length === 0;
-  // On web with no device, the prominent download card below replaces the small
-  // header link — avoid showing the same CTA twice.
-  const showWebDownloadCard = !isDesktop && hasNoDevices && !isLoading;
+    canShowExecutionTargetSelector && executionTarget === 'device'
+      ? devices?.find((d) => d.deviceId === boundDeviceId)
+      : undefined;
+  // Only a picked remote device; the local machine is the one already in front of the user.
+  const load = useDeviceLoad(topicDeviceUnknown ? undefined : boundDevice);
 
-  // Workspace agents drop the personal section entirely — only workspace
-  // devices are reachable to every member, so no one should see (let alone
-  // pick) a teammate's personal machine.
-  const personalDevices = isWorkspaceAgent
-    ? []
-    : (devices ?? []).filter((d) => d.scope === 'personal');
-  const workspaceDevices = (devices ?? []).filter((d) => d.scope === 'workspace');
-  // Only split into Personal / Workspace sections once a workspace device exists;
-  // otherwise (personal mode / OSS) the list stays flat, exactly as before.
-  const showDeviceGroups = workspaceDevices.length > 0;
+  if (!canShowExecutionTarget) return null;
+
+  // The picker splits by whether the caller is inside a workspace agent:
+  // - **Personal agent** — flat list of the caller's personal-scope devices
+  //   only; never `scope: 'workspace'` rows (no workspace context here).
+  // - **Workspace agent** — `Private` / `Workspace` groups by workspace-scope
+  //   visibility, dropping `scope: 'personal'`: personal devices run under a
+  //   different identity (`sha256(machineUUID + userId)` vs
+  //   `sha256(machineUUID + workspace:<id>)`), and the `local` chip already
+  //   covers "run on my machine" as a per-user override.
+  //
+  // Naming — Personal is reserved for the account-tier concept; workspace
+  // groupings say Private/Workspace (私人/工作区) instead.
+  //
+  // On desktop this machine's own rows leave those lists for the "This
+  // computer" entry at the top: picking it should feel like running here, not
+  // choosing one remote among many.
+  const { otherDevices, thisComputerDevices } = splitThisComputerDevices(
+    devicePoolForAgent(devices, isWorkspaceAgent),
+    {
+      activeDeviceId: executionTarget === 'device' ? boundDeviceId : undefined,
+      localMachineIds: isDesktop ? localMachineDeviceIds : [],
+      ownWorkspaceDeviceId: ownWorkspaceDevice?.deviceId,
+    },
+  );
+  const { personal, privateWorkspace, workspace } = groupExecutionTargetDevices(otherDevices);
+  const privateDevices = isWorkspaceAgent
+    ? privateWorkspace.filter((d) => !isManagedCloudDevice(d))
+    : [];
+  // A manager's pick on a published fixed Agent writes the shared contract,
+  // which the server only accepts with a public device
+  // (`FixedAgentRequiresPublicWorkspaceDevice`): say so on the rows rather
+  // than after a failed save. A private Agent's owner may pick any of them —
+  // its policy is dormant until publication.
+  const privateDeviceBlockedReason =
+    getPrivateDeviceBlock({
+      canManageAgent,
+      isWorkspaceAgent,
+      selectionPolicy: sharedSelectionPolicy,
+      visibility: agentVisibility,
+    }) === 'fixed'
+      ? t('setting:settingAgent.devicePolicy.privateDeviceFixed')
+      : undefined;
+  const workspaceDevices = isWorkspaceAgent ? workspace : [];
+  const workspaceCloudDevices = isWorkspaceAgent
+    ? [...privateWorkspace, ...workspace].filter(isManagedCloudDevice)
+    : [];
+  const workspaceOwnDevices = workspaceDevices.filter((d) => !isManagedCloudDevice(d));
+  const personalOnlyDevices = isWorkspaceAgent ? [] : personal;
+  const personalCloudDevices = personalOnlyDevices.filter(isManagedCloudDevice);
+  const personalOwnDevices = personalOnlyDevices.filter((d) => !isManagedCloudDevice(d));
+  // Workspace agents always render the Private / Workspace group split (even
+  // when one side is empty — the labels tell the user which pool they're
+  // looking at). Personal mode stays flat.
+  const showDeviceGroups = isWorkspaceAgent;
+
+  // Empty-state accounting must use the rows the CURRENT agent can actually
+  // pick (post scope filtering) — a workspace agent whose members only have
+  // personal devices would otherwise render neither devices nor an empty state.
+  // The pool rule itself lives in `devicePoolForAgent`, shared with every other
+  // surface that lists devices for an agent (e.g. the Task run-location chip).
+  const deviceRows = devicePoolForAgent(devices, isWorkspaceAgent);
+  // Only a server-confirmed list can say the pool is empty: a stored copy may
+  // lack this pool's rows (stale, or past the persisted-row cap).
+  const poolStatus = getDevicePoolStatus({
+    error: deviceListError,
+    isConfirmed: isDeviceListConfirmed,
+    isValidating: isDeviceListValidating,
+    rowCount: deviceRows.length,
+  });
+  const isPoolEmpty = poolStatus === 'empty';
+  const hasCloudMachine = deviceRows.some(isManagedCloudDevice);
+  const showCloudMachineCard =
+    !hasCloudMachine && poolStatus !== 'loading' && poolStatus !== 'error';
+  // On web with no device, the prominent download card below replaces the small
+  // header link — avoid showing the same CTA twice. Workspace agents get the
+  // enroll hint instead: downloading the desktop app wouldn't help until the
+  // machine is enrolled into the workspace pool.
+  const showWebDownloadCard = !isDesktop && !isWorkspaceAgent && isPoolEmpty;
+  const showWorkspaceEnrollHint = isWorkspaceAgent && isPoolEmpty;
+  const isThisComputerBound =
+    isDesktop && !!boundDevice && isThisComputerDevice(boundDevice, localMachineDeviceIds);
 
   // Compute chip
-  let chipIcon: ReactNode = <Icon icon={BoxIcon} size={14} />;
+  let chipIcon: ReactNode = <ExecutionTargetIcon target={'sandbox'} />;
   let chipLabel = t('heteroAgent.executionTarget.sandbox');
-  if (executionTarget === 'none') {
-    chipIcon = <Icon icon={MonitorOffIcon} size={14} />;
+  if (chipExecutionTarget === 'none') {
+    chipIcon = <ExecutionTargetIcon target={'none'} />;
     chipLabel = t('heteroAgent.executionTarget.none');
-  } else if (executionTarget === 'auto') {
-    chipIcon = <Icon icon={SparklesIcon} size={14} />;
+  } else if (chipExecutionTarget === 'auto') {
+    chipIcon = <ExecutionTargetIcon target={'auto'} />;
     chipLabel = t('heteroAgent.executionTarget.auto');
-  } else if (executionTarget === 'local') {
-    chipIcon = currentDevice ? (
-      getDeviceIcon(currentDevice.platform)
-    ) : (
-      <Icon icon={LaptopIcon} size={14} />
+    // A bare "Auto" hides three different runs: one online device is used
+    // directly, several leave the pick to the Agent, none runs without a
+    // device. Say which one, from the pool the server dispatches among.
+    if (canShowExecutionTargetSelector) {
+      const autoSummary = summarizeAutoTarget({
+        isConfirmed: isDeviceListConfirmed,
+        pool: autoDispatchPool({ boundDeviceId, devices, isWorkspaceAgent }),
+      });
+      if (autoSummary.kind === 'single') {
+        const name =
+          isDesktop && isThisComputerDevice(autoSummary.device, localMachineDeviceIds)
+            ? t('heteroAgent.executionTarget.local')
+            : autoSummary.device.friendlyName ||
+              autoSummary.device.hostname ||
+              t('heteroAgent.executionTarget.unknownDevice');
+        chipLabel = t('heteroAgent.executionTarget.autoOn', { name });
+      } else if (autoSummary.kind === 'multiple') {
+        chipLabel = t('heteroAgent.executionTarget.autoAgentPicks');
+      } else if (autoSummary.kind === 'none') {
+        chipLabel = t('heteroAgent.executionTarget.autoNoDevice');
+      }
+    }
+  } else if (chipExecutionTarget === 'local') {
+    // 本机始终使用通用的本地电脑图标，不区分具体平台
+    chipIcon = <ExecutionTargetIcon target={canShowExecutionTargetSelector ? 'local' : 'device'} />;
+    chipLabel = t(
+      canShowExecutionTargetSelector
+        ? 'heteroAgent.executionTarget.local'
+        : 'heteroAgent.executionTarget.workspaceGroup',
     );
-    chipLabel = t('heteroAgent.executionTarget.local');
-  } else if (executionTarget === 'device') {
-    chipIcon = getDeviceIcon(boundDevice?.platform);
-    chipLabel =
-      boundDevice?.friendlyName ??
-      boundDevice?.hostname ??
-      t('heteroAgent.executionTarget.unknownDevice');
+    // A fenced run looks identical to an unfenced one until a command fails, so
+    // the chip — the only always-visible surface — has to say which it is.
+    if (canShowExecutionTargetSelector && localSandboxEnabled) {
+      chipIcon = <Icon icon={ShieldCheckIcon} />;
+      chipLabel = t('heteroAgent.executionTarget.localSandbox');
+    }
+  } else if (chipExecutionTarget === 'device') {
+    chipIcon = (
+      <ExecutionTargetIcon
+        devicePlatform={boundDevice?.platform}
+        isCloud={!!boundDevice && isManagedCloudDevice(boundDevice)}
+        target={'device'}
+      />
+    );
+    chipLabel = canShowExecutionTargetSelector
+      ? (boundDevice?.friendlyName ??
+        boundDevice?.hostname ??
+        t('heteroAgent.executionTarget.unknownDevice'))
+      : t('heteroAgent.executionTarget.workspaceGroup');
+    // On desktop, this machine reads as "This computer" — elsewhere (web,
+    // mobile) it really is remote, so it keeps its machine name.
+    if (canShowExecutionTargetSelector && isThisComputerBound) {
+      chipIcon = <ExecutionTargetIcon target={'local'} />;
+      chipLabel = t('heteroAgent.executionTarget.local');
+    }
   }
+  // A cwd with no recorded machine: naming the agent default here would pair
+  // it with a path that may live on another computer.
+  const isMachineChip = chipExecutionTarget === 'local' || chipExecutionTarget === 'device';
+  if (topicDeviceUnknown && canShowExecutionTargetSelector && isMachineChip) {
+    chipIcon = <ExecutionTargetIcon target={'device'} />;
+    chipLabel = t('heteroAgent.executionTarget.unknownDevice');
+  }
+  if (targetUnselected && canShowExecutionTargetSelector) {
+    chipIcon = <ExecutionTargetIcon target={'none'} />;
+    chipLabel = t('heteroAgent.executionTarget.unselected');
+  }
+
+  // Tag the row that runs this topic, so it reads as the conversation's own
+  // machine rather than the agent default. A `fixed` target may point
+  // elsewhere, in which case nothing is tagged.
+  const effectiveMachineId =
+    executionTarget === 'device'
+      ? boundDeviceId
+      : executionTarget === 'local'
+        ? (currentDeviceId ?? boundDeviceId)
+        : undefined;
+  const topicTag =
+    topicDeviceId && effectiveMachineId === topicDeviceId
+      ? t('heteroAgent.executionTarget.topicTag')
+      : undefined;
+  const tagsFor = (active: boolean, tags: ReactNode[] = []) =>
+    active && topicTag ? [...tags, topicTag] : tags;
 
   const isActive = (target: DeviceExecutionTarget, deviceId?: string) => {
     if (target === 'device') return executionTarget === 'device' && boundDeviceId === deviceId;
+    // The two local rows share one target and are told apart by the sandbox
+    // flag, so neither may claim the checkmark on the other's behalf.
+    if (target === 'local')
+      return !targetUnselected && executionTarget === 'local' && !localSandboxEnabled;
     return executionTarget === target;
   };
 
-  const renderDeviceStatus = (d: NonNullable<typeof devices>[number]) => (
-    <>
-      <span className={d.online ? styles.dotOnline : styles.dotOffline} />
-      <span>
-        {d.online
-          ? t('heteroAgent.executionTarget.online')
-          : t('heteroAgent.executionTarget.offline')}
-      </span>
-    </>
-  );
+  const isLocalSandboxActive = executionTarget === 'local' && localSandboxEnabled;
 
-  const renderDeviceRow = (d: NonNullable<typeof devices>[number]) => (
-    <OptionRow
+  const showLocalRow = isDesktop && (!ownWorkspaceDevice || isActive('local'));
+  const activeDeviceId = executionTarget === 'device' ? boundDeviceId : undefined;
+  const renderDeviceRow = (
+    d: DeviceListItem,
+    {
+      blockedReason,
+      showEnroller,
+      thisComputer = false,
+    }: { blockedReason?: string; showEnroller?: boolean; thisComputer?: boolean } = {},
+  ) => (
+    <DeviceOptionRow
       active={isActive('device', d.deviceId)}
-      disabled={!d.online}
-      icon={getDeviceIcon(d.platform)}
+      blockedReason={blockedReason}
+      device={d}
       key={d.deviceId}
-      label={d.friendlyName || d.hostname || d.deviceId}
-      tag={d.deviceId === currentDeviceId ? t('heteroAgent.executionTarget.gateway') : undefined}
-      desc={
-        d.deviceId === currentDeviceId
-          ? t('heteroAgent.executionTarget.gatewayDesc')
-          : renderDeviceStatus(d)
-      }
-      onClick={() => void handleSelect('device', d.deviceId)}
+      // Users pick a machine, not a transport: this one is "This computer".
+      label={thisComputer ? t('heteroAgent.executionTarget.local') : undefined}
+      reconnecting={reconnectingDeviceId === d.deviceId}
+      showEnroller={showEnroller}
+      tags={tagsFor(isActive('device', d.deviceId))}
+      onReconnect={() => void handleReconnectDevice(d)}
+      onSelect={() => void handleSelect('device', d.deviceId)}
     />
   );
 
   const content = (
-    <Flexbox gap={6} style={{ maxWidth: 320, minWidth: 280 }}>
-      <div className={styles.header}>
+    <Flexbox style={{ maxWidth: 280, minWidth: 240 }}>
+      <div {...stylex.props(styles.header)}>
         <Flexbox horizontal align={'center'} gap={4}>
-          <span className={styles.headerTitle}>{t('heteroAgent.executionTarget.title')}</span>
+          <span {...stylex.props(styles.headerTitle)}>
+            {t('heteroAgent.executionTarget.title')}
+          </span>
           <Tooltip title={t('heteroAgent.executionTarget.infoTooltip')}>
-            <span className={styles.headerInfo}>
-              <Icon icon={InfoIcon} size={12} />
+            <span {...stylex.props(styles.headerInfo)}>
+              <Icon icon={InfoIcon} size={ICON_SIZE.xs} />
             </span>
           </Tooltip>
         </Flexbox>
         {isDesktop || showWebDownloadCard ? (
           <button
-            className={styles.manageButton}
+            {...stylex.props(styles.manageButton)}
             type="button"
             onClick={() => {
               setOpen(false);
               navigate('/settings/devices');
             }}
           >
-            <Icon icon={SettingsIcon} size={11} />
+            <Icon icon={SettingsIcon} />
             <span>{t('heteroAgent.executionTarget.manage')}</span>
           </button>
         ) : (
           <a
-            className={styles.headerLink}
-            href="https://lobehub.com/downloads"
+            {...stylex.props(styles.headerLink)}
+            href={DOWNLOAD_URL.default}
             rel="noreferrer"
             target="_blank"
           >
-            <Icon icon={ExternalLinkIcon} size={11} />
+            <Icon icon={ExternalLinkIcon} />
             <span>{t('heteroAgent.executionTarget.downloadDesktop')}</span>
           </a>
         )}
       </div>
-      {isHetero ? null : (
+      {/* This computer, alone at the top: on desktop the default is to run
+          right here, so it is not one more machine in a remote list. `local`
+          pins this desktop's personal `deviceId`; a workspace-agent `local`
+          pick lands in `users.preference.agentDeviceOverrides` — my per-user
+          override — so it never binds the workspace-shared `agencyConfig` or
+          coerces any other member's dispatch. Once this machine has its own
+          workspace row, that row stands in for it (through the gateway) and the
+          plain row stays only while it is still the active pick. */}
+      {showLocalRow ? (
         <OptionRow
+          compact
+          active={isActive('local')}
+          icon={<ExecutionTargetIcon target={'local'} />}
+          label={t('heteroAgent.executionTarget.local')}
+          tags={tagsFor(isActive('local'))}
+          onClick={() => void handleSelect('local', undefined, false)}
+        />
+      ) : null}
+      {/* Next to the plain row (a bound personal row, or a workspace row while
+          `local` is still the pick) it keeps its machine name, so two rows
+          never both read "This computer". */}
+      {thisComputerDevices.map((d) => renderDeviceRow(d, { thisComputer: !showLocalRow }))}
+      {/* The first level is one plain list with no section labels: the choices
+          that run nowhere in particular (no device, auto), the sandboxes, then
+          a row per device group whose choices open beside it. A
+          heterogeneous agent has neither of the first two rows. "No device" is
+          not offered as a choice any more — an agent always has somewhere to
+          run by default. It stays listed only while it is the current target
+          (an earlier explicit pick, or a host without a sandbox). */}
+      {isHetero || !isActive('none') ? null : (
+        <OptionRow
+          compact
           active={isActive('none')}
-          desc={t('heteroAgent.executionTarget.noneDesc')}
-          icon={<Icon icon={MonitorOffIcon} size={14} />}
+          icon={<ExecutionTargetIcon target={'none'} />}
           label={t('heteroAgent.executionTarget.none')}
           onClick={() => void handleSelect('none')}
         />
       )}
       {isHetero ? null : (
         <OptionRow
+          compact
           active={isActive('auto')}
-          desc={t('heteroAgent.executionTarget.autoDesc')}
-          icon={<Icon icon={SparklesIcon} size={14} />}
+          icon={<ExecutionTargetIcon target={'auto'} />}
           label={t('heteroAgent.executionTarget.auto')}
           onClick={() => void handleSelect('auto')}
         />
       )}
-      {isDesktop ? (
+      {/* One cloud sandbox, picked directly: it always runs as a temporary
+          sandbox now that the drive is gone, and the pick drops any drive
+          placement the conversation still carries. A runtime that cannot use
+          it gets a disabled row saying why. */}
+      {supportsSandbox ? (
         <OptionRow
-          active={isActive('local')}
-          desc={t('heteroAgent.executionTarget.localDesc')}
-          tag={t('heteroAgent.executionTarget.local')}
-          icon={
-            currentDevice ? (
-              getDeviceIcon(currentDevice.platform)
-            ) : (
-              <Icon icon={LaptopIcon} size={14} />
-            )
+          compact
+          active={isActive('sandbox')}
+          icon={<ExecutionTargetIcon target={'sandbox'} />}
+          label={t('heteroAgent.executionTarget.sandbox')}
+          testId={'cloud-sandbox-row'}
+          badge={
+            <Tag color={'green'} size={'small'} style={{ flex: 'none' }}>
+              {t('heteroAgent.executionTarget.sandboxFreeTag')}
+            </Tag>
           }
-          label={
-            currentDevice?.friendlyName ||
-            currentDevice?.hostname ||
-            t('heteroAgent.executionTarget.local')
+          onClick={() => void handleSelectSandbox()}
+        />
+      ) : (
+        <OptionRow
+          compact
+          disabled
+          icon={<ExecutionTargetIcon target={'sandbox'} />}
+          label={t('heteroAgent.executionTarget.sandbox')}
+          desc={t('heteroAgent.executionTarget.sandboxUnsupported', {
+            name: heteroType ? HETEROGENEOUS_TYPE_LABELS[heteroType] : undefined,
+          })}
+          onClick={() => {}}
+        />
+      )}
+      {/* This machine, fenced: writes confined to the working
+          directory, network denied unless the switch opens the registry
+          allowlist. Shown even when the host can't provide a sandbox — disabled,
+          carrying the real reason, because "unavailable" here usually means
+          "not installed yet" and silently hiding the feature would strand the
+          user with no way to find out why. Hidden as a whole while the entry is
+          switched off; see `LOCAL_SANDBOX_ENTRY_ENABLED`. */}
+      {showLocalSandboxRow ? (
+        <OptionRow
+          compact
+          active={isLocalSandboxActive}
+          disabled={!canUseLocalSandbox}
+          icon={<Icon icon={ShieldCheckIcon} size={ICON_SIZE.xs} />}
+          label={t('heteroAgent.executionTarget.localSandbox')}
+          tags={tagsFor(isLocalSandboxActive)}
+          desc={
+            canUseLocalSandbox
+              ? t(
+                  localSandboxNetwork
+                    ? 'heteroAgent.executionTarget.localSandboxDescNetwork'
+                    : 'heteroAgent.executionTarget.localSandboxDesc',
+                )
+              : // Prefer the actionable instruction (Linux's "install this
+                // package") over the backend's raw diagnostic when we have one.
+                (sandboxCapability?.instructions ??
+                t('heteroAgent.executionTarget.localSandboxUnavailable', {
+                  reason: sandboxCapability?.reason ?? '',
+                }))
           }
-          onClick={() => void handleSelect('local')}
+          extra={
+            canUseLocalSandbox ? (
+              <>
+                <InstantSwitch
+                  enabled={localSandboxNetwork}
+                  size={'small'}
+                  onChange={handleToggleSandboxNetwork}
+                />
+                <Tooltip title={t('heteroAgent.executionTarget.localSandboxNetworkTip')}>
+                  <span {...stylex.props(styles.extraInfo)}>
+                    <Icon icon={InfoIcon} size={ICON_SIZE.xs} />
+                  </span>
+                </Tooltip>
+              </>
+            ) : sandboxCapability?.canInstall ? (
+              // The backend is missing but we can provision it — a dead-end row
+              // would leave the user to discover a CLI incantation on their own.
+              <Button loading={isInstallingSandbox} size={'small'} onClick={handleInstallSandbox}>
+                {t('heteroAgent.executionTarget.localSandboxSetUp')}
+              </Button>
+            ) : undefined
+          }
+          onClick={() => void handleSelect('local', undefined, true)}
         />
       ) : null}
-      <OptionRow
-        active={isActive('sandbox')}
-        desc={t('heteroAgent.executionTarget.sandboxDesc')}
-        icon={<Icon icon={BoxIcon} size={14} />}
-        label={t('heteroAgent.executionTarget.sandbox')}
-        onClick={() => void handleSelect('sandbox')}
-      />
-      {deviceRows.length > 0 ? (
-        <div className={styles.deviceList}>
-          {showDeviceGroups ? (
-            <>
-              {personalDevices.length > 0 ? (
-                <>
-                  <div className={styles.groupLabel}>
-                    {t('heteroAgent.executionTarget.personalGroup')}
-                  </div>
-                  {personalDevices.map((d) => renderDeviceRow(d))}
-                </>
-              ) : null}
-              <div className={styles.groupLabel}>
-                {t('heteroAgent.executionTarget.workspaceGroup')}
-              </div>
-              {workspaceDevices.map((d) => renderDeviceRow(d))}
-            </>
-          ) : (
-            personalDevices.map((d) => renderDeviceRow(d))
+      {/* Devices sit one level down too, a row per group: the list keeps
+          growing, and the environments above should not scroll away with it. */}
+      {showDeviceGroups && workspaceCloudDevices.length > 0 ? (
+        <DeviceGroupSubmenu
+          activeDeviceId={activeDeviceId}
+          devices={workspaceCloudDevices}
+          kind={'cloud'}
+          label={t('heteroAgent.executionTarget.cloudMachinesGroup')}
+          renderDevice={(d) =>
+            renderDeviceRow(d, {
+              blockedReason: d.visibility === 'private' ? privateDeviceBlockedReason : undefined,
+              // A shared cloud machine is someone's, like a shared device.
+              showEnroller: d.visibility !== 'private',
+            })
+          }
+        />
+      ) : null}
+      {showDeviceGroups && privateDevices.length > 0 ? (
+        <DeviceGroupSubmenu
+          activeDeviceId={activeDeviceId}
+          devices={privateDevices}
+          kind={'private'}
+          label={t('heteroAgent.executionTarget.personalGroup')}
+          renderDevice={(d) => renderDeviceRow(d, { blockedReason: privateDeviceBlockedReason })}
+        />
+      ) : null}
+      {showDeviceGroups && workspaceOwnDevices.length > 0 ? (
+        <DeviceGroupSubmenu
+          activeDeviceId={activeDeviceId}
+          devices={workspaceOwnDevices}
+          kind={'workspace'}
+          label={t('heteroAgent.executionTarget.workspaceGroup')}
+          // Members share this pool, so each machine says whose it is.
+          renderDevice={(d) => renderDeviceRow(d, { showEnroller: true })}
+        />
+      ) : null}
+      {!showDeviceGroups && personalCloudDevices.length > 0 ? (
+        <DeviceGroupSubmenu
+          activeDeviceId={activeDeviceId}
+          devices={personalCloudDevices}
+          kind={'cloud'}
+          label={t('heteroAgent.executionTarget.cloudMachinesGroup')}
+          renderDevice={renderDeviceRow}
+        />
+      ) : null}
+      {!showDeviceGroups && personalOwnDevices.length > 0 ? (
+        <DeviceGroupSubmenu
+          activeDeviceId={activeDeviceId}
+          devices={personalOwnDevices}
+          kind={'devices'}
+          renderDevice={renderDeviceRow}
+          label={t(
+            isDesktop
+              ? 'heteroAgent.executionTarget.otherDevicesGroup'
+              : 'heteroAgent.executionTarget.myDevicesGroup',
           )}
+        />
+      ) : null}
+      {poolStatus === 'loading' ? (
+        <div {...stylex.props(styles.empty)}>{t('heteroAgent.executionTarget.loading')}</div>
+      ) : null}
+      {poolStatus === 'error' ? (
+        <div {...stylex.props(styles.empty)}>
+          {t('heteroAgent.executionTarget.loadFailed')}{' '}
+          <a
+            role="button"
+            onClick={() => {
+              void refreshDevices();
+            }}
+          >
+            {t('retry', { ns: 'common' })}
+          </a>
         </div>
       ) : null}
-      {hasNoDevices && isLoading ? (
-        <div className={styles.empty}>{t('heteroAgent.executionTarget.loading')}</div>
+      {/* Workspace agent with no workspace device: personal machines are
+          suppressed above, so guide the user to enroll one into the shared
+          pool instead of showing a bare menu. */}
+      {showWorkspaceEnrollHint ? (
+        <div {...stylex.props(styles.empty)}>
+          {t('heteroAgent.executionTarget.noWorkspaceDevices', {
+            cmd: `lh connect --workspace ${agentWorkspaceId}`,
+          })}
+        </div>
+      ) : null}
+      {/* Highlight Cloud Machine whenever the user has none yet — positioned
+          above desktop download on web so cloud conversion leads the flow. */}
+      {showCloudMachineCard ? (
+        <ManagedDeviceCreateEntry
+          defaultName={agentDefaultDeviceName}
+          placement={'menu'}
+          scope={isWorkspaceAgent ? 'workspace' : 'personal'}
+          surface={'chat_switcher'}
+          visibility={createManagedVisibility}
+          onBeforeOpen={() => setOpen(false)}
+          onCreated={(created) => {
+            void handleSelect('device', created.deviceId);
+          }}
+        />
       ) : null}
       {/* On web with no remote device, guide the user to the desktop app (which
           unlocks local execution + `lh connect`) rather than a muted dead-end. */}
       {showWebDownloadCard ? (
         <a
-          className={styles.downloadCard}
-          href="https://lobehub.com/downloads"
+          {...stylex.props(styles.downloadCard)}
+          href={DOWNLOAD_URL.default}
           rel="noreferrer"
           target="_blank"
         >
-          <div className={styles.optionIcon}>
-            <Icon icon={MonitorDownIcon} size={14} />
+          <div {...stylex.props(styles.optionIcon)}>
+            <Icon icon={MonitorDownIcon} size={ICON_SIZE.xs} />
           </div>
-          <div className={styles.optionMeta}>
-            <div className={styles.optionTitle}>
+          <div {...stylex.props(styles.optionMeta)}>
+            <div {...stylex.props(styles.optionTitle)}>
               {t('heteroAgent.executionTarget.downloadDesktopTitle')}
             </div>
-            <div className={styles.desc}>
+            <div {...stylex.props(styles.desc)}>
               {t('heteroAgent.executionTarget.downloadDesktopDesc')}
             </div>
           </div>
-          <Icon className={styles.downloadCardArrow} icon={ExternalLinkIcon} size={13} />
+          <Icon
+            className={stylex.props(styles.downloadCardArrow).className}
+            icon={ExternalLinkIcon}
+            size={ICON_SIZE.xs}
+          />
         </a>
-      ) : null}
-      {hasNoDevices && !isLoading && isDesktop ? (
-        <div className={styles.empty}>{t('heteroAgent.executionTarget.noDevices')}</div>
       ) : null}
     </Flexbox>
   );
+
+  const chip = (
+    <div {...stylex.props(styles.button, !canShowExecutionTargetSelector && styles.buttonReadonly)}>
+      {chipIcon}
+      <span {...stylex.props(styles.buttonLabel)}>{chipLabel}</span>
+      {load && <DeviceLoadMeter load={load} />}
+      {canShowExecutionTargetSelector ? <Icon icon={ChevronDownIcon} /> : null}
+    </div>
+  );
+
+  // Locked: reaching here with the chip visible means the author fixed the
+  // execution target in the Agent Profile (a member without use access never
+  // renders the chip at all), so name the environment and say why it's pinned
+  // instead of leaving an inert label.
+  if (!canShowExecutionTargetSelector)
+    return (
+      <Tooltip
+        title={formatLockedControlTooltip(chipLabel, t('heteroAgent.executionTarget.fixedTip'))}
+      >
+        {chip}
+      </Tooltip>
+    );
 
   return (
     <Popover
       content={content}
       open={open}
-      placement="topLeft"
+      placement={placement ?? 'topLeft'}
       styles={{ content: { padding: 4 } }}
       trigger="click"
       onOpenChange={setOpen}
     >
-      <div className={styles.button}>
-        {chipIcon}
-        <span className={styles.buttonLabel}>{chipLabel}</span>
-        <Icon icon={ChevronDownIcon} size={12} />
-      </div>
+      {/* A stable wrapper, so adding the load tooltip never swaps the popover's anchor. */}
+      <div>{open || !load ? chip : <Tooltip title={load.summary}>{chip}</Tooltip>}</div>
     </Popover>
   );
 });

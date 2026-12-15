@@ -73,6 +73,8 @@ export class MessageCleanupProcessor extends BaseProcessor {
       case 'assistant': {
         return {
           content: message.content,
+          ...(message.model && { model: message.model }),
+          ...(message.provider && { provider: message.provider }),
           role: message.role,
           ...(message.tool_calls && { tool_calls: message.tool_calls }),
           ...(message.reasoning && { reasoning: message.reasoning }),
@@ -85,6 +87,8 @@ export class MessageCleanupProcessor extends BaseProcessor {
           role: message.role,
           tool_call_id: message.tool_call_id,
           ...(message.name && { name: message.name }),
+          ...(message.toolsAdded?.length && { toolsAdded: message.toolsAdded }),
+          ...(message.toolActivationPlan && { toolActivationPlan: message.toolActivationPlan }),
         };
       }
 

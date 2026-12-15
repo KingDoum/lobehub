@@ -1,7 +1,6 @@
-import { ActionIcon, Button, Flexbox, Tag } from '@lobehub/ui';
-import { Badge } from 'antd';
+import { ActionIcon, Badge, Button, Flexbox, Tag, Text } from '@lobehub/ui';
 import isEqual from 'fast-deep-equal';
-import { LucideRotateCw, LucideTrash2, RotateCwIcon } from 'lucide-react';
+import { LucideTrash2 } from 'lucide-react';
 import { memo, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -17,10 +16,10 @@ interface PluginStatusProps {
 }
 const PluginStatus = memo<PluginStatusProps>(({ title, id, deprecated }) => {
   const { t } = useTranslation();
-  const [status, isCustom, reinstallCustomPlugin] = useToolStore((s) => [
+  const [status, installError, isCustom] = useToolStore((s) => [
     toolSelectors.getManifestLoadingStatus(id)(s),
+    toolSelectors.getPluginInstallError(id)(s),
     customPluginSelectors.isCustomPlugin(id)(s),
-    s.reinstallCustomPlugin,
   ]);
 
   const manifest = useToolStore(toolSelectors.getManifestById(id), isEqual);
@@ -33,16 +32,7 @@ const PluginStatus = memo<PluginStatusProps>(({ title, id, deprecated }) => {
         return <Badge color={'blue'} status={'processing'} />;
       }
       case 'error': {
-        return (
-          <ActionIcon
-            icon={LucideRotateCw}
-            size={'small'}
-            title={t('retry')}
-            onClick={() => {
-              reinstallCustomPlugin(id);
-            }}
-          />
-        );
+        return <Badge status={'error'} />;
       }
 
       default:
@@ -66,10 +56,21 @@ const PluginStatus = memo<PluginStatusProps>(({ title, id, deprecated }) => {
     ) : null;
 
   return (
-    <Flexbox horizontal gap={12} justify={'space-between'}>
-      <Flexbox horizontal align={'center'} gap={8}>
-        {title || id}
-        {tag}
+    <Flexbox horizontal align={'flex-start'} gap={12} justify={'space-between'}>
+      <Flexbox gap={2}>
+        <Flexbox horizontal align={'center'} gap={8}>
+          {title || id}
+          {tag}
+        </Flexbox>
+        {installError ? (
+          <Text fontSize={12} type={'danger'}>
+            {t(`error.${installError.message}`, {
+              defaultValue: installError.cause,
+              error: installError.cause,
+              ns: 'plugin',
+            })}
+          </Text>
+        ) : null}
       </Flexbox>
 
       {deprecated ? (
@@ -84,19 +85,8 @@ const PluginStatus = memo<PluginStatusProps>(({ title, id, deprecated }) => {
         />
       ) : (
         <Flexbox horizontal align={'center'}>
-          {isCustom ? (
-            <ActionIcon
-              icon={RotateCwIcon}
-              size={'small'}
-              title={t('dev.meta.manifest.refresh', { ns: 'plugin' })}
-              onClick={(e) => {
-                e.stopPropagation();
-                reinstallCustomPlugin(id);
-              }}
-            />
-          ) : null}
           <ManifestPreviewer manifest={manifest || {}} trigger={'hover'}>
-            <Button icon={renderStatus} size={'small'} type={'text'} />
+            <Button icon={renderStatus} size={'small'} variant={'ghost'} />
           </ManifestPreviewer>
         </Flexbox>
       )}

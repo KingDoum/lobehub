@@ -1,15 +1,16 @@
 import { Exa, Google } from '@lobehub/icons';
-import { Flexbox, Icon } from '@lobehub/ui';
-import { Switch } from 'antd';
+import { Flexbox, Icon, Switch } from '@lobehub/ui';
 import { Search } from 'lucide-react';
 import { memo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { ICON_SIZE } from '@/const/iconSize';
 import { useAgentStore } from '@/store/agent';
-import { agentByIdSelectors, chatConfigByIdSelectors } from '@/store/agent/selectors';
+import { chatConfigByIdSelectors } from '@/store/agent/selectors';
 import { aiModelSelectors, useAiInfraStore } from '@/store/aiInfra';
 
 import { useAgentId } from '../../hooks/useAgentId';
+import { useEffectiveModel } from '../../hooks/useEffectiveModel';
 import { useUpdateAgentConfig } from '../../hooks/useUpdateAgentConfig';
 
 interface SearchEngineIconProps {
@@ -19,15 +20,15 @@ interface SearchEngineIconProps {
 const SearchEngineIcon = ({ icon }: SearchEngineIconProps) => {
   switch (icon) {
     case 'google': {
-      return <Google.Avatar size={20} />;
+      return <Google.Avatar size={ICON_SIZE.sm} />;
     }
 
     case 'exa': {
-      return <Exa.Avatar size={20} />;
+      return <Exa.Avatar size={ICON_SIZE.sm} />;
     }
 
     default: {
-      return <Icon icon={Search} size={14} />;
+      return <Icon icon={Search} size={ICON_SIZE.sm} />;
     }
   }
 };
@@ -40,11 +41,10 @@ const ModelBuiltinSearch = memo<ModelBuiltinSearchProps>(({ disabled }) => {
   const { t } = useTranslation('chat');
   const agentId = useAgentId();
   const { updateAgentChatConfig } = useUpdateAgentConfig();
-  const [model, provider, checked] = useAgentStore((s) => [
-    agentByIdSelectors.getAgentModelById(agentId)(s),
-    agentByIdSelectors.getAgentModelProviderById(agentId)(s),
+  const { model, provider } = useEffectiveModel(agentId);
+  const checked = useAgentStore((s) =>
     chatConfigByIdSelectors.getUseModelBuiltinSearchById(agentId)(s),
-  ]);
+  );
 
   const [isLoading, setLoading] = useState(false);
   const modelCard = useAiInfraStore(aiModelSelectors.getEnabledModelById(model, provider));

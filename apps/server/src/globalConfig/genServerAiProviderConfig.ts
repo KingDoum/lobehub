@@ -1,10 +1,12 @@
 import { type ProviderConfig } from '@lobechat/types';
-import { type AiFullModelCard, type LobeDefaultAiModelListItem, ModelProvider } from 'model-bank';
 import * as AiModels from 'model-bank';
+import { type AiFullModelCard, type LobeDefaultAiModelListItem, ModelProvider } from 'model-bank';
 
 import { loadModels } from '@/business/client/model-bank/loadModels';
 import { getLLMConfig } from '@/envs/llm';
 import { extractEnabledModels, transformToAiModelList } from '@/utils/server/parseModels';
+
+import { getExtraImageModels } from './extraImageModels';
 
 export interface ProviderSpecificConfig {
   enabled?: boolean;
@@ -24,14 +26,17 @@ const groupModelsByProvider = (models: LobeDefaultAiModelListItem[]) =>
 
 export const genServerAiProvidersConfig = async (
   specificConfig: Record<any, ProviderSpecificConfig>,
+  providers: ModelProvider[] = Object.values(ModelProvider),
+  models?: LobeDefaultAiModelListItem[],
 ) => {
   const llmConfig = getLLMConfig() as Record<string, any>;
-  const builtinModels = groupModelsByProvider(await loadModels());
+  const allModels = models ?? (await loadModels());
+  const builtinModels = groupModelsByProvider(allModels);
   const staticModels = AiModels as unknown as Record<string, AiFullModelCard[] | undefined>;
 
-  // Process all providers concurrently
+  // Process only the requested providers, sharing one catalog snapshot.
   const providerConfigs = await Promise.all(
-    Object.values(ModelProvider).map(async (provider) => {
+    providers.map(async (provider) => {
       const providerUpperCase = provider.toUpperCase();
       const hasStaticModels = Object.hasOwn(staticModels, provider);
       const staticProviderModels = hasStaticModels ? staticModels[provider] : undefined;
@@ -48,8 +53,14 @@ export const genServerAiProvidersConfig = async (
 
       // Process extractEnabledModels and transformToAiModelList concurrently
       const [enabledModels, serverModelLists] = await Promise.all([
-        extractEnabledModels(provider, modelString, providerConfig.withDeploymentName || false),
+        extractEnabledModels(
+          provider,
+          modelString,
+          providerConfig.withDeploymentName || false,
+          allModels,
+        ),
         transformToAiModelList({
+          builtinModels: allModels,
           defaultModels: aiModels || [],
           modelString,
           providerId: provider,
@@ -57,14 +68,36 @@ export const genServerAiProvidersConfig = async (
         }),
       ]);
 
+      // P-19: append image cards declared through `LOBE_EXTRA_IMAGE_MODELS`. They are added to
+      // `serverModelLists` (the list the creation page reads) and, only when an allowlist already
+      // exists, to `enabledModels` — appending to an `undefined` allowlist would turn it into a
+      // one-model allowlist.
+      const extraImageModels = getExtraImageModels().filter(
+        (model) => model.providerId === provider,
+      );
+      const mergedServerModelLists = extraImageModels.length
+        ? [
+            ...new Map(
+              [...(serverModelLists ?? aiModels ?? []), ...extraImageModels].map((model) => [
+                model.id,
+                model,
+              ]),
+            ).values(),
+          ]
+        : serverModelLists;
+      const mergedEnabledModels =
+        enabledModels && extraImageModels.length
+          ? [...new Set([...enabledModels, ...extraImageModels.map((model) => model.id)])]
+          : enabledModels;
+
       return {
         config: {
           enabled:
             typeof providerConfig.enabled !== 'undefined'
               ? providerConfig.enabled
               : llmConfig[providerConfig.enabledKey || `ENABLED_${providerUpperCase}`],
-          enabledModels,
-          serverModelLists,
+          enabledModels: mergedEnabledModels,
+          serverModelLists: mergedServerModelLists,
           ...(providerConfig.fetchOnClient !== undefined && {
             fetchOnClient: providerConfig.fetchOnClient,
           }),

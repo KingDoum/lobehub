@@ -2,7 +2,12 @@ name: Desktop PR Build
 
 on:
   pull_request:
-    types: [synchronize, labeled, unlabeled] # PR 更新或标签变化时触发
+    # opened/reopened 让 overlay type check 在普通 PR 上也能跑，不必等到被打上桌面构建标签
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '**/*.mdx'
 
 # 确保同一 PR 同一时间只运行一个相同的 workflow，取消正在进行的旧的运行
 concurrency:
@@ -11,6 +16,7 @@ concurrency:
 
 # Add default permissions
 permissions:
+  actions: read # 跨 run 下载 canary 基线 artifact 需要
   contents: write
   pull-requests: write
 
@@ -25,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest # 只在 ubuntu 上运行一次检查
     steps:
       - name: Checkout base
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup environment
         uses: ./.github/actions/setup-env
@@ -40,6 +46,96 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=8192
 
+      # the desktop app is an isolated pnpm workspace that compiles the real
+      # @lobechat/* package sources — type-check it with its own install so
+      # regressions in those packages surface here instead of at release time
+      - name: Install desktop deps
+        run: pnpm install --no-frozen-lockfile
+        working-directory: apps/desktop
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+
+      - name: Desktop type-check
+        run: bun run type-check
+        working-directory: apps/desktop
+
+  # 业务 overlay 与当前源码一起做类型检查：bundle 不做类型检查，overlay 仍在读取
+  # 本仓库已删除的 API 时会一路构建发布，到运行时才失败。
+  # 这个 job 不跟随 trigger:build-desktop 标签，普通 PR 也要检查。
+  overlay-type-check:
+    name: Overlay type check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Create overlay token
+        id: overlay-token
+        uses: ./.github/actions/overlay-token
+        with:
+          app-id: ${{ vars.LOBEHUB_BOT_APP_ID }}
+          private-key: ${{ secrets.LOBEHUB_BOT_APP_PRIVATE_KEY }}
+          repository: ${{ vars.OVERLAY_REPOSITORY }}
+
+      # A release PR is checked against the Cloud its Stable build will pair with, not
+      # Cloud HEAD, which can already use OSS changes merged after the release was cut.
+      - name: Pair Cloud for a release pull request
+        id: pair
+        if: steps.overlay-token.outputs.token != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUD_REPOSITORY: ${{ vars.OVERLAY_REPOSITORY }}
+          CLOUD_TOKEN: ${{ steps.overlay-token.outputs.token }}
+        run: node .github/scripts/desktopReleaseCli.mjs pair-pr
+
+      - name: Type check this pull request with the overlay
+        id: head
+        if: steps.overlay-token.outputs.token != ''
+        continue-on-error: true
+        uses: ./.github/actions/overlay-type-check
+        with:
+          log-name: head.log
+          node-version: 24.16.0
+          overlay-ref: ${{ steps.pair.outputs.cloud_sha }}
+          overlay-repository: ${{ vars.OVERLAY_REPOSITORY }}
+          overlay-token: ${{ steps.overlay-token.outputs.token }}
+
+      # main is older than a release branch, so "the base fails too" would wave
+      # through every error the release brings; a release PR must pass outright.
+      - name: Fail a release pull request on any overlay type error
+        if: steps.head.outcome == 'failure' && steps.pair.outputs.release == 'true'
+        run: |
+          echo '::error::The release does not type-check with its paired Cloud commit ${{ steps.pair.outputs.cloud_sha }}'
+          exit 1
+
+      # The overlay follows this branch with a delay, so the base can already fail
+      # for reasons this pull request did not cause; only errors it adds count.
+      - name: Check out the base with this pull request's workflow tooling
+        if: steps.head.outcome == 'failure' && steps.pair.outputs.release != 'true'
+        run: |
+          set -euo pipefail
+          head_sha="$(git rev-parse HEAD)"
+          git checkout --force --detach HEAD^1
+          git checkout "$head_sha" -- .github
+
+      - name: Type check the base with the same overlay
+        if: steps.head.outcome == 'failure' && steps.pair.outputs.release != 'true'
+        continue-on-error: true
+        uses: ./.github/actions/overlay-type-check
+        with:
+          log-name: base.log
+          node-version: 24.16.0
+          overlay-ref: ${{ env.OVERLAY_REF }}
+          overlay-repository: ${{ vars.OVERLAY_REPOSITORY }}
+          overlay-token: ${{ steps.overlay-token.outputs.token }}
+
+      - name: Fail on type errors this pull request introduces
+        if: steps.head.outcome == 'failure' && steps.pair.outputs.release != 'true'
+        run: node .github/scripts/overlayTypeErrors.mjs "$RUNNER_TEMP/base.log" "$RUNNER_TEMP/head.log"
+
   version:
     name: Determine version
     # 与 test job 相同的触发条件
@@ -49,7 +145,7 @@ jobs:
       # 输出版本信息，供后续 job 使用
       version: ${{ steps.set_version.outputs.version }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -87,17 +183,36 @@ jobs:
       matrix:
         os: [macos-latest, macos-15-intel, windows-2025, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
+
+      - name: Create overlay token
+        id: overlay-token
+        uses: ./.github/actions/overlay-token
+        with:
+          app-id: ${{ vars.LOBEHUB_BOT_APP_ID }}
+          private-key: ${{ secrets.LOBEHUB_BOT_APP_PRIVATE_KEY }}
+          repository: ${{ vars.OVERLAY_REPOSITORY }}
 
       - name: Setup build environment
         uses: ./.github/actions/desktop-build-setup
         with:
-          cloud-token: ${{ secrets.LOBEHUB_CLOUD_TOKEN }}
-          node-version: 24.11.1
+          cloud-repository: ${{ vars.OVERLAY_REPOSITORY }}
+          cloud-token: ${{ steps.overlay-token.outputs.token }}
+          node-version: 24.16.0
 
       # 设置 package.json 的版本号
       - name: Set package version
         run: npm run workflow:set-desktop-version ${{ needs.version.outputs.version }} nightly
+
+      - name: Prepare macOS provisioning profile
+        if: runner.os == 'macOS'
+        env:
+          MAC_PROVISIONING_PROFILE_BASE64: ${{ secrets.MAC_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          if [ -n "$MAC_PROVISIONING_PROFILE_BASE64" ]; then
+            printf '%s' "$MAC_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/lobehub.provisionprofile"
+            echo "MAC_PROVISIONING_PROFILE=$RUNNER_TEMP/lobehub.provisionprofile" >> "$GITHUB_ENV"
+          fi
 
       # macOS 构建处理
       # 注意：fork 的 PR 无法访问 secrets，会构建未签名版本
@@ -178,6 +293,22 @@ jobs:
             ls -la latest*.yml || echo "No latest*.yml files found"
           fi
 
+      # 测量 app.asar 大小,供 ASAR size gate 与 canary 基线对比
+      - name: Measure ASAR size
+        id: asar_size
+        shell: bash
+        run: |
+          node .github/scripts/bundle-size-gate.cjs measure --type asar --out size-report/asar.json
+          platform=$(node -p "require('./size-report/asar.json').platform")
+          mv size-report/asar.json "size-report/asar-${platform}.json"
+
+      - name: Upload ASAR size report
+        uses: actions/upload-artifact@v6
+        with:
+          name: asar-size-${{ matrix.os }}
+          path: size-report/
+          retention-days: 1
+
       # 上传构建产物
       - name: Upload artifact
         uses: actions/upload-artifact@v6
@@ -195,6 +326,83 @@ jobs:
             apps/desktop/release/*.tar.gz*
           retention-days: 5
 
+  # ASAR 包体积门禁:与 canary 基线对比,超阈值 fail
+  asar-size-gate:
+    needs: [build]
+    name: ASAR Size Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download ASAR size reports
+        uses: actions/download-artifact@v7
+        with:
+          path: size-reports
+          pattern: asar-size-*
+          merge-multiple: true
+
+      # 基线:被测 merge SHA 祖先中最近一次成功的 release-desktop-canary run
+      - name: Find latest canary baseline run
+        id: baseline_run
+        uses: actions/github-script@v8
+        with:
+          # github-script JSON-encodes return values by default; we need the raw run id string
+          result-encoding: string
+          script: |
+            const finder = require('${{ github.workspace }}/.github/scripts/find-size-baseline.cjs');
+            return await finder({
+              github,
+              context,
+              workflowId: 'release-desktop-canary.yml',
+              artifactPrefix: 'asar-size-baseline-',
+              targetSha: context.sha,
+            });
+
+      - name: Download ASAR size baselines
+        if: steps.baseline_run.outputs.result != ''
+        uses: actions/download-artifact@v7
+        with:
+          pattern: asar-size-baseline-*
+          merge-multiple: true
+          path: .size-baseline
+          run-id: ${{ steps.baseline_run.outputs.result }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check ASAR sizes against baseline
+        id: asar_size_check
+        continue-on-error: true
+        shell: bash
+        run: |
+          status=0
+          for platform in macos-arm64 macos-x64 windows-x64 linux-x64; do
+            node .github/scripts/bundle-size-gate.cjs check \
+              --current "size-reports/asar-${platform}.json" \
+              --baseline ".size-baseline/asar-size-baseline-${platform}.json" \
+              --label "ASAR (${platform})" \
+              --report size-reports/report.md || status=1
+          done
+          exit $status
+
+      - name: Comment ASAR size report on PR
+        if: ${{ !cancelled() && github.event.pull_request.head.repo.full_name == github.repository }}
+        uses: actions/github-script@v8
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('node:fs');
+            const report = fs.existsSync('size-reports/report.md')
+              ? fs.readFileSync('size-reports/report.md', 'utf8')
+              : 'Build did not reach the size gate step.';
+            const comment = require('${{ github.workspace }}/.github/scripts/size-gate-comment.cjs');
+            await comment({
+              github,
+              context,
+              title: 'Desktop ASAR',
+              report,
+              failed: ${{ steps.asar_size_check.outcome == 'failure' }},
+              identifier: 'asar',
+            });
+
   # 合并 macOS 多架构 latest-mac.yml 文件
   merge-mac-files:
     needs: [build, version]
@@ -204,7 +412,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup environment
         uses: ./.github/actions/setup-env
@@ -254,7 +462,7 @@ jobs:
     outputs:
       artifact_path: ${{ steps.set_path.outputs.path }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       # 下载合并后的构建产物
       - name: Download merged artifacts

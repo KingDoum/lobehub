@@ -3,6 +3,7 @@ import { Button } from '@lobehub/ui';
 import { memo } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 
+import { ICON_DISPLAY_SIZE } from '@/const/iconSize';
 import { useConversationStore } from '@/features/Conversation/store';
 
 import BaseErrorForm from '../BaseErrorForm';
@@ -15,11 +16,11 @@ const OllamaDesktopSetupGuide = memo<{ id?: string }>(({ id }) => {
 
   return (
     <BaseErrorForm
-      avatar={<Ollama.Avatar shape={'square'} size={40} />}
+      avatar={<Ollama.Avatar shape={'square'} size={ICON_DISPLAY_SIZE.md} />}
       title={t('OllamaSetupGuide.install.title')}
       action={
         <Button
-          type={'primary'}
+          variant={'primary'}
           onClick={() => {
             if (id) delAndRegenerateMessage(id);
           }}
@@ -29,9 +30,12 @@ const OllamaDesktopSetupGuide = memo<{ id?: string }>(({ id }) => {
       }
       desc={
         <Trans
-          components={[<span key="0" />, <a href={'https://ollama.com/download'} key="1" rel="noreferrer" target="_blank" />]}
           i18nKey={'OllamaSetupGuide.install.description'}
           ns={'components'}
+          components={[
+            <span key="0" />,
+            <a href={'https://ollama.com/download'} key="1" rel="noreferrer" target="_blank" />,
+          ]}
         />
       }
     />

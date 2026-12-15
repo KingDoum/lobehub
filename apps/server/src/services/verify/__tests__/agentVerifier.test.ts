@@ -1,19 +1,20 @@
 import { BUILTIN_AGENT_SLUGS } from '@lobechat/builtin-agents';
 import { VerifyToolIdentifier } from '@lobechat/builtin-tool-verify';
-import type { VerifyCheckItem } from '@lobechat/types';
+import { RequestTrigger, type VerifyCheckItem } from '@lobechat/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createVerifierAgentRunner } from '../agentVerifier';
 
-// AgentModel/ThreadModel expose their methods as arrow-function class fields
+// AgentModel exposes its methods as arrow-function class fields
 // (instance props, not on the prototype), so they can't be spied via the
 // prototype — mock the modules instead. Hoisted so the factories can close over them.
-const { existsByIdMock, getBuiltinAgentMock, threadCreateMock, execAgentMock } = vi.hoisted(() => ({
-  execAgentMock: vi.fn(async (_params: any) => ({ operationId: 'verifier-op-1' })),
-  existsByIdMock: vi.fn(),
-  getBuiltinAgentMock: vi.fn(),
-  threadCreateMock: vi.fn(async () => ({ id: 'thread-1' })),
-}));
+const { existsByIdMock, getBuiltinAgentMock, execAgentMock, settleVerifierCheckFromTerminalMock } =
+  vi.hoisted(() => ({
+    execAgentMock: vi.fn(async (_params: any) => ({ operationId: 'verifier-op-1' })),
+    existsByIdMock: vi.fn(),
+    getBuiltinAgentMock: vi.fn(),
+    settleVerifierCheckFromTerminalMock: vi.fn(),
+  }));
 
 /** The single execAgent param object, asserted to exist. */
 const execParams = (): any => {
@@ -23,17 +24,21 @@ const execParams = (): any => {
 };
 
 vi.mock('@/database/models/agent', () => ({
-  AgentModel: vi.fn().mockImplementation(() => ({
-    existsById: existsByIdMock,
-    getBuiltinAgent: getBuiltinAgentMock,
-  })),
-}));
-vi.mock('@/database/models/thread', () => ({
-  ThreadModel: vi.fn().mockImplementation(() => ({ create: threadCreateMock })),
+  AgentModel: vi.fn().mockImplementation(function () {
+    return {
+      existsById: existsByIdMock,
+      getBuiltinAgent: getBuiltinAgentMock,
+    };
+  }),
 }));
 // The runner dynamically imports AiAgentService to break a static cycle.
 vi.mock('@/server/services/aiAgent', () => ({
-  AiAgentService: vi.fn().mockImplementation(() => ({ execAgent: execAgentMock })),
+  AiAgentService: vi.fn().mockImplementation(function () {
+    return { execAgent: execAgentMock };
+  }),
+}));
+vi.mock('../verifierTerminal', () => ({
+  settleVerifierCheckFromTerminal: settleVerifierCheckFromTerminalMock,
 }));
 
 const checkItem: VerifyCheckItem = {
@@ -54,6 +59,7 @@ const baseParams = {
   deliverable: 'the toolbar',
   model: 'gpt-parent',
   provider: 'openai',
+  taskId: 'task-1',
   topicId: 'topic-1',
   userId: 'u',
 };
@@ -61,7 +67,6 @@ const baseParams = {
 describe('createVerifierAgentRunner', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    threadCreateMock.mockResolvedValue({ id: 'thread-1' });
     execAgentMock.mockResolvedValue({ operationId: 'verifier-op-1' });
   });
 
@@ -90,7 +95,7 @@ describe('createVerifierAgentRunner', () => {
     expect(params.additionalPluginIds).toEqual([VerifyToolIdentifier]);
   });
 
-  it('falls back to the builtin verify agent (by slug) inheriting parent model/provider', async () => {
+  it('falls back to the builtin verify agent (by slug) with the provided verify model config', async () => {
     existsByIdMock.mockResolvedValue(false); // pinned id no longer exists
     getBuiltinAgentMock.mockResolvedValue({ id: 'builtin-verify' });
 
@@ -107,6 +112,63 @@ describe('createVerifierAgentRunner', () => {
     expect(params.additionalPluginIds).toBeUndefined();
   });
 
+  it('attributes the verifier run to the verify trigger', async () => {
+    getBuiltinAgentMock.mockResolvedValue({ id: 'builtin-verify' });
+
+    const runner = createVerifierAgentRunner(baseParams)!;
+    await runner(runnerArgs);
+
+    // Without a trigger, LobeHub-routed model calls throw RouteAttemptMissingContext
+    // in development and record trigger=null in production spend logs.
+    expect(execParams().trigger).toBe(RequestTrigger.Verify);
+  });
+
+  it('registers a verifier-terminal hook for local and queued completion handling', async () => {
+    getBuiltinAgentMock.mockResolvedValue({ id: 'builtin-verify' });
+
+    const runner = createVerifierAgentRunner({ ...baseParams, workspaceId: 'ws-1' })!;
+    await runner(runnerArgs);
+
+    const hooks = execParams().hooks;
+    expect(hooks).toEqual([
+      expect.objectContaining({
+        id: 'verify-agent-terminal',
+        type: 'onComplete',
+        webhook: expect.objectContaining({
+          body: {
+            checkItemId: 'check-1',
+            parentOperationId: 'parent-op-1',
+            userId: 'u',
+            workspaceId: 'ws-1',
+          },
+          delivery: 'qstash',
+          url: '/api/workflows/verify/on-verifier-complete',
+        }),
+      }),
+    ]);
+
+    await hooks[0].handler({
+      agentId: 'agent',
+      errorMessage: 'bad key',
+      operationId: 'verifier-op-1',
+      reason: 'error',
+      userId: 'u',
+    });
+
+    expect(settleVerifierCheckFromTerminalMock).toHaveBeenCalledWith(
+      db,
+      'u',
+      {
+        checkItemId: 'check-1',
+        errorMessage: 'bad key',
+        parentOperationId: 'parent-op-1',
+        reason: 'error',
+        verifierOperationId: 'verifier-op-1',
+      },
+      'ws-1',
+    );
+  });
+
   it('uses the builtin agent when no verifierAgentId is pinned', async () => {
     getBuiltinAgentMock.mockResolvedValue({ id: 'builtin-verify' });
 
@@ -116,6 +178,15 @@ describe('createVerifierAgentRunner', () => {
     // No pinned id → never probes existsById, goes straight to the builtin.
     expect(existsByIdMock).not.toHaveBeenCalled();
     expect(execParams().slug).toBe(BUILTIN_AGENT_SLUGS.verifyAgent);
+  });
+
+  it('keeps the parent task scope while starting a fresh isolated topic', async () => {
+    getBuiltinAgentMock.mockResolvedValue({ id: 'builtin-verify' });
+
+    const runner = createVerifierAgentRunner({ ...baseParams })!;
+    await runner(runnerArgs);
+
+    expect(execParams().appContext).toEqual({ taskId: 'task-1' });
   });
 
   it('injects the builder-captured evidence into the verifier prompt', async () => {

@@ -1,5 +1,6 @@
 // --------------- Core types & utilities ---------------
 // --------------- Registry singleton ---------------
+import { dingtalk } from './dingtalk/definition';
 import { discord } from './discord/definition';
 import { feishu } from './feishu/definitions/feishu';
 import { lark } from './feishu/definitions/lark';
@@ -10,16 +11,24 @@ import { PlatformRegistry } from './registry';
 import { slack } from './slack/definition';
 import { telegram } from './telegram/definition';
 import { wechat } from './wechat/definition';
+import { wecom } from './wecom/definition';
 
 export {
   allowFromField,
+  BOT_REACTION_MODES,
+  BOT_REPLY_PLACEMENT_MODES,
+  type BotReactionMode,
+  type BotReactionPhase,
   type BotReplyLocale,
+  type BotReplyPlacementMode,
+  DEFAULT_BOT_REACTION_MODE,
   displayToolCallsField,
   type DmDecision,
   type DmPolicy,
   type DmSettings,
   extractDmSettings,
   extractGroupSettings,
+  extractGuestSettings,
   extractUserAllowlist,
   extractWatchKeywordEntries,
   extractWatchKeywords,
@@ -28,17 +37,30 @@ export {
   getStepReactionEmoji,
   type GroupPolicy,
   type GroupSettings,
+  type GuestDecision,
+  type GuestPolicy,
+  type GuestSettings,
   makeDmPolicyField,
   makeGroupPolicyFields,
+  makeGuestPolicyField,
   makeServerIdField,
   makeUserIdField,
   messageMatchesWatchKeyword,
+  NEW_BOT_REACTION_MODE,
   normalizeAllowFromEntries,
+  normalizeBotReactionMode,
   normalizeBotReplyLocale,
+  normalizeBotReplyPlacementMode,
+  processingMessageField,
+  reactionModeField,
   RECEIVED_REACTION_EMOJI,
+  replyPlacementField,
   shouldAllowSender,
+  shouldApplyReaction,
   shouldHandleDm,
   shouldHandleGroup,
+  shouldHandleGuest,
+  shouldPostProcessingMessage,
   THINKING_REACTION_EMOJI,
   type UserAllowlist,
   validateAccessSettings,
@@ -47,6 +69,12 @@ export {
   WORKING_REACTION_EMOJI,
 } from './const';
 export { PlatformRegistry } from './registry';
+export {
+  extractReplyEmojis,
+  type ReplyEmojiEntry,
+  replyStyleFields,
+  resolveReplyStyle,
+} from './replyStyle';
 export type {
   BotMessageAttachment,
   BotPlatformRedisClient,
@@ -60,12 +88,18 @@ export type {
   PlatformDefinition,
   PlatformDocumentation,
   PlatformMessenger,
+  ReplyTargets,
   SerializedPlatformDefinition,
   UsageStats,
   ValidationResult,
 } from './types';
 export { ClientFactory, messengerContentText } from './types';
-export type { ProviderConfigInput, ResolvedBotProviderConfig } from './utils';
+export type {
+  BotConcurrencyStrategy,
+  ProviderConfigInput,
+  ResolvedBotConcurrency,
+  ResolvedBotProviderConfig,
+} from './utils';
 export {
   buildRuntimeKey,
   extractDefaults,
@@ -75,11 +109,18 @@ export {
   getEffectiveConnectionMode,
   mergeWithDefaults,
   parseRuntimeKey,
+  platformFromThreadId,
+  resolveBotConcurrency,
   resolveBotProviderConfig,
   resolveConnectionMode,
+  restrictPlatformToWebhook,
+  withResolvedConcurrencySettings,
 } from './utils';
+export type { BotProviderFieldValues, FieldFormatViolation } from './validateFieldFormats';
+export { collectFieldFormatViolations, formatFieldFormatViolations } from './validateFieldFormats';
 
 // --------------- Platform definitions ---------------
+export { dingtalk } from './dingtalk/definition';
 export { discord } from './discord/definition';
 export { feishu } from './feishu/definitions/feishu';
 export { lark } from './feishu/definitions/lark';
@@ -89,6 +130,7 @@ export { qq } from './qq/definition';
 export { slack } from './slack/definition';
 export { telegram } from './telegram/definition';
 export { wechat } from './wechat/definition';
+export { wecom } from './wecom/definition';
 
 export const platformRegistry = new PlatformRegistry();
 
@@ -101,3 +143,5 @@ platformRegistry.register(lark);
 platformRegistry.register(qq);
 platformRegistry.register(wechat);
 platformRegistry.register(line);
+platformRegistry.register(wecom);
+platformRegistry.register(dingtalk);

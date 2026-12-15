@@ -1,8 +1,14 @@
 'use client';
 
-import { Alert, Flexbox, MaterialFileTypeIcon, Text } from '@lobehub/ui';
-import { Descriptions } from 'antd';
-import { createStaticStyles } from 'antd-style';
+import { ICON_SIZE } from '@lobechat/const/iconSize';
+import {
+  Alert,
+  createStaticStyles,
+  Descriptions,
+  Flexbox,
+  MaterialFileTypeIcon,
+  Text,
+} from '@lobehub/ui';
 import { memo } from 'react';
 
 import type { FileContentDetail } from '../../../types';
@@ -74,7 +80,7 @@ const FileCard = memo<FileCardProps>(({ file }) => {
           <Flexbox horizontal align={'center'} className={styles.titleRow} gap={8}>
             <MaterialFileTypeIcon
               filename={file.filename}
-              size={16}
+              size={ICON_SIZE.sm}
               type={'file'}
               variant={'raw'}
             />
@@ -92,7 +98,12 @@ const FileCard = memo<FileCardProps>(({ file }) => {
     <Flexbox className={styles.container} justify={'space-between'}>
       <Flexbox className={styles.cardBody} gap={8}>
         <Flexbox horizontal align={'center'} className={styles.titleRow} gap={8}>
-          <MaterialFileTypeIcon filename={file.filename} size={16} type={'file'} variant={'raw'} />
+          <MaterialFileTypeIcon
+            filename={file.filename}
+            size={ICON_SIZE.sm}
+            type={'file'}
+            variant={'raw'}
+          />
           <div className={styles.title}>{file.filename}</div>
         </Flexbox>
         {file.preview && (
@@ -111,7 +122,6 @@ const FileCard = memo<FileCardProps>(({ file }) => {
       <div className={styles.footer}>
         <Descriptions
           column={2}
-          size="small"
           classNames={{
             content: styles.footerText,
             label: styles.footerText,
@@ -122,7 +132,10 @@ const FileCard = memo<FileCardProps>(({ file }) => {
               label: 'Chars',
             },
             {
-              children: file.totalLineCount?.toLocaleString(),
+              children:
+                file.startLine && file.endLine && (file.truncated || file.startLine > 1)
+                  ? `${file.startLine.toLocaleString()}-${file.endLine.toLocaleString()} / ${file.totalLineCount?.toLocaleString()}`
+                  : file.totalLineCount?.toLocaleString(),
               label: 'Lines',
             },
           ]}

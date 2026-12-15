@@ -6,14 +6,15 @@ import {
   Icon,
   Input,
   stopPropagation,
+  toast,
   Tooltip,
 } from '@lobehub/ui';
-import { type InputRef, message } from 'antd';
 import { Check, PaletteIcon } from 'lucide-react';
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import EmojiPicker from '@/components/EmojiPicker';
+import { ICON_SIZE } from '@/const/iconSize';
 import BackgroundSwatches from '@/features/AgentSetting/AgentMeta/BackgroundSwatches';
 import GroupAvatar from '@/features/GroupAvatar';
 import { useIsDark } from '@/hooks/useIsDark';
@@ -90,7 +91,7 @@ const GroupContent = memo<GroupContentProps>(
     const handleAvatarUpload = useCallback(
       async (file: File) => {
         if (file.size > MAX_AVATAR_SIZE) {
-          message.error(t('settingAgent.avatar.sizeExceeded'));
+          toast.error(t('settingAgent.avatar.sizeExceeded'));
           return;
         }
 
@@ -111,7 +112,7 @@ const GroupContent = memo<GroupContentProps>(
       setNewAvatar(null);
     }, []);
 
-    const inputRef = useRef<InputRef>(null);
+    const inputRef = useRef<HTMLInputElement>(null);
     useEffect(() => {
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
@@ -172,7 +173,7 @@ const GroupContent = memo<GroupContentProps>(
               {
                 label: (
                   <Tooltip title={t('settingAgent.backgroundColor.title')}>
-                    <Icon icon={PaletteIcon} size={{ size: 20, strokeWidth: 2.5 }} />
+                    <Icon icon={PaletteIcon} size={{ size: ICON_SIZE.xl, strokeWidth: 2.5 }} />
                   </Tooltip>
                 ),
                 render: () => (

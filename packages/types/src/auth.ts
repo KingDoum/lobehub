@@ -24,8 +24,17 @@ export interface ClientSecretPayload {
 
   bearerTokenExpiresAt?: number;
 
+  /**
+   * ChatGPT account identifier associated with an OAuth access token.
+   */
+  chatgptAccountId?: string;
   cloudflareBaseURLOrAccountID?: string;
   customHeaders?: Record<string, string>;
+  /**
+   * Doubao Speech legacy console credentials (App ID + Access Token)
+   */
+  doubaoSpeechAccessToken?: string;
+  doubaoSpeechAppId?: string;
   /**
    * GitHub Copilot OAuth fields
    */

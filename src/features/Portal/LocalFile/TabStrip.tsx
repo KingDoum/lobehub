@@ -1,19 +1,25 @@
 'use client';
 
 import { isDesktop } from '@lobechat/const';
-import { ContextMenuTrigger, type GenericItemType, Icon } from '@lobehub/ui';
-import { confirmModal, ScrollArea } from '@lobehub/ui/base-ui';
+import {
+  confirmModal,
+  ContextMenuTrigger,
+  createStaticStyles,
+  type DropdownItem,
+  Icon,
+  ScrollArea,
+} from '@lobehub/ui';
 import { SkillsIcon } from '@lobehub/ui/icons';
-import { createStaticStyles } from 'antd-style';
 import { XIcon } from 'lucide-react';
 import { memo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import FileIcon from '@/components/FileIcon';
+import { ICON_SIZE } from '@/const/iconSize';
 import { localFileService } from '@/services/electron/localFileService';
 import { useChatStore } from '@/store/chat';
 import { chatPortalSelectors } from '@/store/chat/selectors';
-import { getLocalFileTabId } from '@/store/chat/slices/portal/helpers';
+import { getLocalFileTabId, isRemoteLocalFile } from '@/store/chat/slices/portal/helpers';
 
 const SKILL_PATH_RE = /\/\.(?:agents|claude)\/skills\/([^/]+)\/SKILL\.md$/;
 
@@ -131,7 +137,9 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
 const SCROLL_AREA_STYLE = {
   background: 'transparent',
   borderRadius: 0,
-  flex: 1,
+  // Hug the tabs so the portal header's `…` sits right after the last one;
+  // still shrinks (and scrolls) once the tabs outgrow the header.
+  flex: '0 1 auto',
   minWidth: 0,
 };
 
@@ -188,7 +196,7 @@ const TabStrip = memo(() => {
   );
 
   const getContextMenuItems = useCallback(
-    (id: string, filePath: string, index: number): GenericItemType[] => [
+    (id: string, filePath: string, index: number): DropdownItem[] => [
       {
         disabled: index === 0,
         key: 'closeLeft',
@@ -207,7 +215,9 @@ const TabStrip = memo(() => {
         label: t('workingPanel.localFile.closeOther'),
         onClick: () => closeOtherLocalFileTabs(id),
       },
-      ...(isDesktop
+      // Remote device and sandbox paths cannot be revealed in the local filesystem.
+      ...(isDesktop &&
+      !isRemoteLocalFile(openLocalFiles.find((file) => getLocalFileTabId(file) === id))
         ? [
             {
               key: 'showInSystem',
@@ -272,10 +282,10 @@ const TabStrip = memo(() => {
               }}
             >
               {skillName ? (
-                <Icon className={styles.tabIcon} icon={SkillsIcon} size={12} />
+                <Icon className={styles.tabIcon} icon={SkillsIcon} size={ICON_SIZE.xs} />
               ) : (
                 <span className={styles.tabIcon}>
-                  <FileIcon fileName={filename} size={14} variant={'raw'} />
+                  <FileIcon fileName={filename} size={ICON_SIZE.xs} variant={'raw'} />
                 </span>
               )}
               <span className={styles.tabLabel}>{label}</span>
@@ -290,7 +300,7 @@ const TabStrip = memo(() => {
                 }}
               >
                 <span className={'cm-tab-close-x'}>
-                  <XIcon size={12} />
+                  <XIcon size={ICON_SIZE.xs} />
                 </span>
                 <span className={'cm-tab-close-dot'} />
               </button>

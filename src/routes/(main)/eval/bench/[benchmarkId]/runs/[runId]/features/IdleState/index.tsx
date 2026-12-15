@@ -1,16 +1,14 @@
 'use client';
 
-import { Button, Icon } from '@lobehub/ui';
-import { confirmModal } from '@lobehub/ui/base-ui';
-import { App } from 'antd';
-import { createStaticStyles, cx } from 'antd-style';
+import { Button, confirmModal, createStaticStyles, cssVar, cx, Icon, toast } from '@lobehub/ui';
 import { Brain, ChartBar, MessageSquare, Play } from 'lucide-react';
 import { memo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { ICON_SIZE } from '@/const/iconSize';
 import { useEvalStore } from '@/store/eval';
 
-const styles = createStaticStyles(({ css, cssVar }) => ({
+const styles = createStaticStyles(({ css }) => ({
   center: css`
     position: absolute;
     inset: 0;
@@ -22,7 +20,7 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
     width: 40px;
     height: 40px;
     margin: auto;
-    border-radius: 50%;
+    border-radius: 999px;
 
     color: ${cssVar.colorTextSecondary};
 
@@ -40,7 +38,7 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
   `,
   hint: css`
     margin-block-start: 24px;
-    font-size: 13px;
+    font-size: ${cssVar.fontSize};
     color: ${cssVar.colorTextQuaternary};
   `,
   icon: css`
@@ -53,7 +51,7 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
 
     width: 30px;
     height: 30px;
-    border-radius: 8px;
+    border-radius: ${cssVar.borderRadius};
   `,
   icon1: css`
     inset-block-start: 15px;
@@ -79,7 +77,7 @@ const styles = createStaticStyles(({ css, cssVar }) => ({
 
     margin: auto;
     border: 1px solid ${cssVar.colorBorderSecondary};
-    border-radius: 50%;
+    border-radius: 999px;
   `,
   orbit1: css`
     width: 200px;
@@ -106,7 +104,7 @@ interface IdleStateProps {
 
 const IdleState = memo<IdleStateProps>(({ run }) => {
   const { t } = useTranslation('eval');
-  const { message } = App.useApp();
+
   const startRun = useEvalStore((s) => s.startRun);
   const [starting, setStarting] = useState(false);
 
@@ -119,7 +117,7 @@ const IdleState = memo<IdleStateProps>(({ run }) => {
           setStarting(true);
           await startRun(run.id, run.status !== 'idle');
         } catch (error: any) {
-          message.error(error?.message || 'Failed to start run');
+          toast.error(error?.message || 'Failed to start run');
         } finally {
           setStarting(false);
         }
@@ -135,24 +133,24 @@ const IdleState = memo<IdleStateProps>(({ run }) => {
         <div className={cx(styles.orbit, styles.orbit2)} />
         <div className={cx(styles.orbit, styles.orbit3)} />
         <div className={cx(styles.icon, styles.icon1)}>
-          <Icon icon={Brain} size={16} />
+          <Icon icon={Brain} size={ICON_SIZE.md} />
         </div>
         <div className={cx(styles.icon, styles.icon2)}>
-          <Icon icon={MessageSquare} size={16} />
+          <Icon icon={MessageSquare} size={ICON_SIZE.md} />
         </div>
         <div className={cx(styles.icon, styles.icon3)}>
-          <Icon icon={ChartBar} size={16} />
+          <Icon icon={ChartBar} size={ICON_SIZE.md} />
         </div>
         <div className={styles.center}>
-          <Icon icon={Play} size={18} />
+          <Icon icon={Play} size={ICON_SIZE.lg} />
         </div>
       </div>
       <div className={styles.hint}>{t('run.idle.hint')}</div>
       <Button
-        icon={<Play size={14} />}
+        icon={<Play size="1em" />}
         loading={starting}
         style={{ marginTop: 12 }}
-        type="primary"
+        variant="primary"
         onClick={handleStart}
       >
         {t('run.actions.start')}

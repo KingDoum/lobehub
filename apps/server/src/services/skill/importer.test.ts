@@ -1,12 +1,15 @@
 // @vitest-environment node
 import type { LobeChatDatabase } from '@lobechat/database';
-import { agentSkills, files, globalFiles, users } from '@lobechat/database/schemas';
+import { agentSkills, files, globalFiles, users, workspaces } from '@lobechat/database/schemas';
 import { getTestDB } from '@lobechat/database/test-utils';
 import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { AgentSkillModel } from '@/database/models/agentSkill';
+
 import { SkillImportError } from './errors';
 import { SkillImporter } from './importer';
+import type * as ParserModule from './parser';
 
 // Mock external dependencies only (GitHub, S3, parser)
 const normalizeIdentifierPart = (part: string) =>
@@ -14,9 +17,9 @@ const normalizeIdentifierPart = (part: string) =>
     .replaceAll(/[^\w-]/g, '-')
     .replaceAll(/-+/g, '-')
     .replaceAll(/^-|-$/g, '');
-
 const mockGitHubInstance = {
-  downloadRepoZip: vi.fn(),
+  downloadCommitZip: vi.fn(),
+  resolveCommit: vi.fn().mockResolvedValue('a'.repeat(40)),
   generateIdentifier: vi
     .fn()
     .mockImplementation((info: { owner: string; path?: string; repo: string }) => {
@@ -30,7 +33,11 @@ const mockGitHubInstance = {
   parseRepoUrl: vi.fn(),
 };
 vi.mock('@/server/modules/GitHub', () => ({
-  GitHub: vi.fn().mockImplementation(() => mockGitHubInstance),
+  GitHub: vi.fn(function () {
+    return mockGitHubInstance;
+  }),
+  GitHubError: class GitHubError extends Error {},
+  GitHubRateLimitError: class GitHubRateLimitError extends Error {},
   GitHubNotFoundError: class GitHubNotFoundError extends Error {
     constructor(message: string) {
       super(message);
@@ -50,11 +57,21 @@ const mockParserInstance = {
   parseZipPackage: vi.fn(),
 };
 vi.mock('./parser', () => ({
-  SkillParser: vi.fn().mockImplementation(() => mockParserInstance),
+  SkillParser: vi.fn(function () {
+    return mockParserInstance;
+  }),
 }));
 
-// Mock global fetch for URL imports
-const mockFetch = vi.fn();
+// User-supplied URLs must be fetched through ssrfSafeFetch (SSRF guard), never raw global
+// fetch. Configure URL-import responses on mockSsrfSafeFetch. The raw global fetch is stubbed
+// to throw, so any regression back to `fetch(userUrl)` fails loudly instead of silently
+// re-opening the SSRF hole (GHSA-53h9-fmjf-frwr / #16536).
+const { mockSsrfSafeFetch } = vi.hoisted(() => ({ mockSsrfSafeFetch: vi.fn() }));
+vi.mock('@lobechat/ssrf-safe-fetch', () => ({ ssrfSafeFetch: mockSsrfSafeFetch }));
+
+const mockFetch = vi.fn(() => {
+  throw new Error('raw global fetch must not be used for user-supplied URLs; use ssrfSafeFetch');
+});
 vi.stubGlobal('fetch', mockFetch);
 
 // Mock S3 operations in FileService implementation
@@ -76,10 +93,50 @@ vi.mock('@/server/services/file/impls', () => ({
   })),
 }));
 
-// Mock fs/promises readFile
-vi.mock('node:fs/promises', () => ({
+vi.mock(import('node:fs/promises'), async (importOriginal) => ({
+  ...(await importOriginal()),
   readFile: vi.fn().mockResolvedValue(Buffer.from('mock-zip-content')),
 }));
+
+const fileServiceMock = (mockUploadBuffer: ReturnType<typeof vi.fn>) => ({
+  createPreSignedUrl: vi.fn(),
+  createPreSignedUpload: vi.fn(),
+  createPreSignedUrlForPreview: vi.fn(),
+  deleteFile: vi.fn(),
+  deleteFiles: vi.fn(),
+  getFileByteArray: vi.fn(),
+  getFileContent: vi.fn(),
+  getFileMetadata: vi.fn(),
+  getFullFileUrl: vi.fn(),
+  getKeyFromFullUrl: vi.fn(),
+  uploadBuffer: mockUploadBuffer,
+  uploadContent: vi.fn(),
+  uploadMedia: vi.fn(),
+});
+
+const zipFileRow = (userId: string, zipHash: string, zipFileId: string) => ({
+  fileHash: zipHash,
+  fileType: 'application/zip',
+  id: zipFileId,
+  name: 'skill.zip',
+  size: 1000,
+  url: 'mock/path/skill.zip',
+  userId,
+});
+
+const globalZipRow = (userId: string, zipHash: string) => ({
+  creator: userId,
+  fileType: 'application/zip',
+  hashId: zipHash,
+  size: 1000,
+  url: 'mock/path/skill.zip',
+});
+
+const emptyZipResponse = () => ({
+  arrayBuffer: async () => new ArrayBuffer(0),
+  ok: true,
+  status: 200,
+});
 
 describe('SkillImporter', () => {
   let db: LobeChatDatabase;
@@ -202,23 +259,9 @@ describe('SkillImporter', () => {
       const zipHash = `zip-hash-${Date.now()}`;
 
       // Insert mock file record
-      await db.insert(globalFiles).values({
-        creator: userId,
-        fileType: 'application/zip',
-        hashId: zipHash,
-        size: 1000,
-        url: 'mock/path/skill.zip',
-      });
+      await db.insert(globalFiles).values(globalZipRow(userId, zipHash));
 
-      await db.insert(files).values({
-        fileHash: zipHash,
-        fileType: 'application/zip',
-        id: zipFileId,
-        name: 'skill.zip',
-        size: 1000,
-        url: 'mock/path/skill.zip',
-        userId,
-      });
+      await db.insert(files).values(zipFileRow(userId, zipHash, zipFileId));
 
       mockParserInstance.parseZipPackage.mockResolvedValue({
         content: '# ZIP Skill content',
@@ -250,23 +293,9 @@ describe('SkillImporter', () => {
       const zipHash = `zip-hash-res-${Date.now()}`;
       const parsedZipHash = `parsed-hash-${Date.now()}`;
 
-      await db.insert(globalFiles).values({
-        creator: userId,
-        fileType: 'application/zip',
-        hashId: zipHash,
-        size: 1000,
-        url: 'mock/path/skill.zip',
-      });
+      await db.insert(globalFiles).values(globalZipRow(userId, zipHash));
 
-      await db.insert(files).values({
-        fileHash: zipHash,
-        fileType: 'application/zip',
-        id: zipFileId,
-        name: 'skill.zip',
-        size: 1000,
-        url: 'mock/path/skill.zip',
-        userId,
-      });
+      await db.insert(files).values(zipFileRow(userId, zipHash, zipFileId));
 
       // Also create globalFiles for the parsed hash (for foreign key reference)
       await db.insert(globalFiles).values({
@@ -305,23 +334,9 @@ describe('SkillImporter', () => {
       const zipFileId = `zip-file-conflict-${Date.now()}`;
       const zipHash = `zip-hash-conflict-${Date.now()}`;
 
-      await db.insert(globalFiles).values({
-        creator: userId,
-        fileType: 'application/zip',
-        hashId: zipHash,
-        size: 1000,
-        url: 'mock/path/skill.zip',
-      });
+      await db.insert(globalFiles).values(globalZipRow(userId, zipHash));
 
-      await db.insert(files).values({
-        fileHash: zipHash,
-        fileType: 'application/zip',
-        id: zipFileId,
-        name: 'skill.zip',
-        size: 1000,
-        url: 'mock/path/skill.zip',
-        userId,
-      });
+      await db.insert(files).values(zipFileRow(userId, zipHash, zipFileId));
 
       // First, create a skill with the same name
       await importer.createUserSkill({
@@ -356,7 +371,7 @@ describe('SkillImporter', () => {
         owner: 'lobehub',
         repo: 'skill-demo',
       });
-      mockGitHubInstance.downloadRepoZip.mockResolvedValue(Buffer.from('mock-zip'));
+      mockGitHubInstance.downloadCommitZip.mockResolvedValue(Buffer.from('mock-zip'));
       mockParserInstance.parseZipPackage.mockResolvedValue({
         content: '# GitHub Skill content',
         manifest: { name: 'GitHub Skill', description: 'A GitHub skill' },
@@ -371,7 +386,7 @@ describe('SkillImporter', () => {
       expect(result).toBeDefined();
       expect(result.status).toBe('created');
       expect(result.skill.name).toBe('GitHub Skill');
-      expect(result.skill.identifier).toBe('lobehub-skill-demo');
+      expect(result.skill.identifier).toMatch(/^lobehub-skill-demo-[a-f0-9]{20}$/);
       expect(result.skill.source).toBe('market');
 
       // Verify manifest contains repository info
@@ -391,7 +406,7 @@ describe('SkillImporter', () => {
         path: 'skills/skill-creator',
         repo: 'openclaw',
       });
-      mockGitHubInstance.downloadRepoZip.mockResolvedValue(Buffer.from('mock-zip'));
+      mockGitHubInstance.downloadCommitZip.mockResolvedValue(Buffer.from('mock-zip'));
       mockParserInstance.parseZipPackage.mockResolvedValue({
         content: '# Skill Creator content',
         manifest: { name: 'skill-creator', description: 'Create skills' },
@@ -405,11 +420,11 @@ describe('SkillImporter', () => {
 
       expect(result).toBeDefined();
       expect(result.status).toBe('created');
-      expect(result.skill.identifier).toBe('openclaw-openclaw-skill-creator');
+      expect(result.skill.identifier).toMatch(/^openclaw-openclaw-skill-creator-[a-f0-9]{20}$/);
 
-      // Verify parseZipPackage was called with basePath and repackSkillZip
       expect(mockParserInstance.parseZipPackage).toHaveBeenCalledWith(expect.any(Buffer), {
         basePath: 'skills/skill-creator',
+        fallbackName: 'skill-creator',
         repackSkillZip: true,
       });
     });
@@ -420,7 +435,7 @@ describe('SkillImporter', () => {
         owner: 'lobehub',
         repo: 'skill-update',
       });
-      mockGitHubInstance.downloadRepoZip.mockResolvedValue(Buffer.from('mock-zip'));
+      mockGitHubInstance.downloadCommitZip.mockResolvedValue(Buffer.from('mock-zip'));
 
       // First import
       mockParserInstance.parseZipPackage.mockResolvedValueOnce({
@@ -460,7 +475,7 @@ describe('SkillImporter', () => {
         .select()
         .from(agentSkills)
         .where(
-          and(eq(agentSkills.userId, userId), eq(agentSkills.identifier, 'lobehub-skill-update')),
+          and(eq(agentSkills.userId, userId), eq(agentSkills.identifier, first.skill.identifier)),
         );
       expect(dbSkills).toHaveLength(1);
     });
@@ -489,19 +504,13 @@ describe('SkillImporter', () => {
         owner: 'lobehub',
         repo: 'non-existent',
       });
-      mockGitHubInstance.downloadRepoZip.mockImplementation(() => {
-        throw new GitHubNotFoundError('Repository not found');
-      });
+      mockGitHubInstance.resolveCommit.mockRejectedValueOnce(
+        new GitHubNotFoundError('GitHub repository or ref not found'),
+      );
 
       await expect(
         importer.importFromGitHub({ gitUrl: 'https://github.com/lobehub/non-existent' }),
-      ).rejects.toThrow(SkillImportError);
-
-      try {
-        await importer.importFromGitHub({ gitUrl: 'https://github.com/lobehub/non-existent' });
-      } catch (e) {
-        expect((e as SkillImportError).code).toBe('NOT_FOUND');
-      }
+      ).rejects.toMatchObject({ code: 'NOT_FOUND', name: 'SkillImportError' });
     });
 
     it('should use custom branch when provided', async () => {
@@ -510,7 +519,7 @@ describe('SkillImporter', () => {
         owner: 'lobehub',
         repo: 'skill-branch',
       });
-      mockGitHubInstance.downloadRepoZip.mockResolvedValue(Buffer.from('mock-zip'));
+      mockGitHubInstance.downloadCommitZip.mockResolvedValue(Buffer.from('mock-zip'));
       mockParserInstance.parseZipPackage.mockResolvedValue({
         content: '# Branch Skill',
         manifest: { name: 'Branch Skill', description: 'From develop branch' },
@@ -537,7 +546,7 @@ describe('SkillImporter', () => {
         owner: 'lobehub',
         repo: 'skill-global-only',
       });
-      mockGitHubInstance.downloadRepoZip.mockResolvedValue(Buffer.from('mock-zip'));
+      mockGitHubInstance.downloadCommitZip.mockResolvedValue(Buffer.from('mock-zip'));
       mockParserInstance.parseZipPackage.mockResolvedValue({
         content: '# Skill Content',
         manifest: { name: 'Global Only Skill', description: 'Test global files' },
@@ -572,21 +581,7 @@ describe('SkillImporter', () => {
       const zipHash = `path-test-${Date.now()}`;
       const { createFileServiceModule } = await import('@/server/services/file/impls');
       const mockUploadBuffer = vi.fn().mockResolvedValue({ key: 'mock-key' });
-      (createFileServiceModule as any).mockReturnValue({
-        createPreSignedUrl: vi.fn(),
-        createPreSignedUpload: vi.fn(),
-        createPreSignedUrlForPreview: vi.fn(),
-        deleteFile: vi.fn(),
-        deleteFiles: vi.fn(),
-        getFileByteArray: vi.fn(),
-        getFileContent: vi.fn(),
-        getFileMetadata: vi.fn(),
-        getFullFileUrl: vi.fn(),
-        getKeyFromFullUrl: vi.fn(),
-        uploadBuffer: mockUploadBuffer,
-        uploadContent: vi.fn(),
-        uploadMedia: vi.fn(),
-      });
+      (createFileServiceModule as any).mockReturnValue(fileServiceMock(mockUploadBuffer));
 
       // Create new importer to pick up the mock
       const freshImporter = new SkillImporter(db, userId);
@@ -596,7 +591,7 @@ describe('SkillImporter', () => {
         owner: 'lobehub',
         repo: 'skill-path-test',
       });
-      mockGitHubInstance.downloadRepoZip.mockResolvedValue(Buffer.from('mock-zip'));
+      mockGitHubInstance.downloadCommitZip.mockResolvedValue(Buffer.from('mock-zip'));
       mockParserInstance.parseZipPackage.mockResolvedValue({
         content: '# Content',
         manifest: { name: 'Path Test Skill', description: 'Test path' },
@@ -608,11 +603,11 @@ describe('SkillImporter', () => {
         gitUrl: 'https://github.com/lobehub/skill-path-test',
       });
 
-      // Verify uploadBuffer was called with correct path
       expect(mockUploadBuffer).toHaveBeenCalledWith(
         `skills/zip/${zipHash}.zip`,
         expect.any(Buffer),
         'application/zip',
+        undefined,
       );
     });
 
@@ -622,7 +617,7 @@ describe('SkillImporter', () => {
         owner: 'lobehub',
         repo: 'repack-test',
       });
-      mockGitHubInstance.downloadRepoZip.mockResolvedValue(Buffer.from('large-repo-zip'));
+      mockGitHubInstance.downloadCommitZip.mockResolvedValue(Buffer.from('large-repo-zip'));
       mockParserInstance.parseZipPackage.mockResolvedValue({
         content: '# Skill',
         manifest: { name: 'Test', description: 'Test' },
@@ -645,21 +640,7 @@ describe('SkillImporter', () => {
     it('should upload skillZipBuffer instead of full repo ZIP', async () => {
       const { createFileServiceModule } = await import('@/server/services/file/impls');
       const mockUploadBuffer = vi.fn().mockResolvedValue({ key: 'mock-key' });
-      (createFileServiceModule as any).mockReturnValue({
-        createPreSignedUrl: vi.fn(),
-        createPreSignedUpload: vi.fn(),
-        createPreSignedUrlForPreview: vi.fn(),
-        deleteFile: vi.fn(),
-        deleteFiles: vi.fn(),
-        getFileByteArray: vi.fn(),
-        getFileContent: vi.fn(),
-        getFileMetadata: vi.fn(),
-        getFullFileUrl: vi.fn(),
-        getKeyFromFullUrl: vi.fn(),
-        uploadBuffer: mockUploadBuffer,
-        uploadContent: vi.fn(),
-        uploadMedia: vi.fn(),
-      });
+      (createFileServiceModule as any).mockReturnValue(fileServiceMock(mockUploadBuffer));
 
       const freshImporter = new SkillImporter(db, userId);
       const largeRepoZip = Buffer.alloc(10_000_000); // 10MB repo ZIP
@@ -670,7 +651,7 @@ describe('SkillImporter', () => {
         owner: 'lobehub',
         repo: 'large-repo',
       });
-      mockGitHubInstance.downloadRepoZip.mockResolvedValue(largeRepoZip);
+      mockGitHubInstance.downloadCommitZip.mockResolvedValue(largeRepoZip);
       mockParserInstance.parseZipPackage.mockResolvedValue({
         content: '# Skill',
         manifest: { name: 'Test', description: 'Test' },
@@ -683,11 +664,11 @@ describe('SkillImporter', () => {
         gitUrl: 'https://github.com/lobehub/large-repo',
       });
 
-      // Verify uploadBuffer was called with skillZipBuffer, not the large repo ZIP
       expect(mockUploadBuffer).toHaveBeenCalledWith(
         expect.stringContaining('skills/zip/'),
         smallSkillZip, // Should be the small repacked ZIP
         'application/zip',
+        undefined,
       );
     });
 
@@ -699,7 +680,7 @@ describe('SkillImporter', () => {
         owner: 'lobehub',
         repo: 'skill-dedup',
       });
-      mockGitHubInstance.downloadRepoZip.mockResolvedValue(Buffer.from('mock-zip'));
+      mockGitHubInstance.downloadCommitZip.mockResolvedValue(Buffer.from('mock-zip'));
       mockParserInstance.parseZipPackage.mockResolvedValue({
         content: '# Skill Content',
         manifest: { name: 'Dedup Skill', description: 'Test deduplication' },
@@ -742,28 +723,14 @@ describe('SkillImporter', () => {
       const dbSkills = await db
         .select()
         .from(agentSkills)
-        .where(eq(agentSkills.identifier, 'lobehub-skill-dedup'));
+        .where(eq(agentSkills.identifier, first.skill.identifier));
       expect(dbSkills).toHaveLength(1);
     });
 
     it('should update skill when content changes (different zipHash)', async () => {
       const { createFileServiceModule } = await import('@/server/services/file/impls');
       const mockUploadBuffer = vi.fn().mockResolvedValue({ key: 'mock-key' });
-      (createFileServiceModule as any).mockReturnValue({
-        createPreSignedUrl: vi.fn(),
-        createPreSignedUpload: vi.fn(),
-        createPreSignedUrlForPreview: vi.fn(),
-        deleteFile: vi.fn(),
-        deleteFiles: vi.fn(),
-        getFileByteArray: vi.fn(),
-        getFileContent: vi.fn(),
-        getFileMetadata: vi.fn(),
-        getFullFileUrl: vi.fn(),
-        getKeyFromFullUrl: vi.fn(),
-        uploadBuffer: mockUploadBuffer,
-        uploadContent: vi.fn(),
-        uploadMedia: vi.fn(),
-      });
+      (createFileServiceModule as any).mockReturnValue(fileServiceMock(mockUploadBuffer));
 
       const freshImporter = new SkillImporter(db, userId);
 
@@ -772,7 +739,7 @@ describe('SkillImporter', () => {
         owner: 'lobehub',
         repo: 'skill-update-content',
       });
-      mockGitHubInstance.downloadRepoZip.mockResolvedValue(Buffer.from('mock-zip'));
+      mockGitHubInstance.downloadCommitZip.mockResolvedValue(Buffer.from('mock-zip'));
 
       // First import
       mockParserInstance.parseZipPackage.mockResolvedValueOnce({
@@ -816,11 +783,11 @@ describe('SkillImporter', () => {
 
   describe('importFromUrl', () => {
     beforeEach(() => {
-      mockFetch.mockReset();
+      mockSsrfSafeFetch.mockReset();
     });
 
     it('should import skill from URL', async () => {
-      mockFetch.mockResolvedValue({
+      mockSsrfSafeFetch.mockResolvedValue({
         ok: true,
         status: 200,
         text: async () => `---
@@ -859,7 +826,7 @@ This is the skill content.`,
     });
 
     it('should handle URL with path', async () => {
-      mockFetch.mockResolvedValue({
+      mockSsrfSafeFetch.mockResolvedValue({
         ok: true,
         status: 200,
         text: async () => `---
@@ -883,7 +850,7 @@ description: A nested skill
     });
 
     it('should update existing skill when re-importing from same URL', async () => {
-      mockFetch.mockResolvedValue({
+      mockSsrfSafeFetch.mockResolvedValue({
         ok: true,
         status: 200,
         text: async () => 'content',
@@ -921,7 +888,7 @@ description: A nested skill
     });
 
     it('should return unchanged when content is the same', async () => {
-      mockFetch.mockResolvedValue({
+      mockSsrfSafeFetch.mockResolvedValue({
         ok: true,
         status: 200,
         text: async () => 'content',
@@ -948,6 +915,140 @@ description: A nested skill
       expect(second.skill.id).toBe(first.skill.id);
     });
 
+    // A market skill installed from the Skill Store UI / `lh skill install` is
+    // keyed by its market identifier. Older agent-tool imports of the same
+    // download URL derived a different identifier, missed that row, and failed
+    // the insert on the per-user name index with a raw "Failed query" error.
+    it('recognizes a skill already installed from the same URL under another identifier', async () => {
+      const url = 'https://market.lobehub.com/api/v1/skills/openclaw-skills-memory-setup/download';
+      mockSsrfSafeFetch.mockResolvedValue(emptyZipResponse());
+      mockParserInstance.parseZipPackage.mockResolvedValue({
+        content: '# Memory Setup Skill',
+        manifest: { name: 'memory-setup', description: 'Configure persistent memory' },
+        resources: new Map(),
+      });
+
+      const installed = await importer.importFromUrl(
+        { url },
+        { identifier: 'openclaw-skills-memory-setup', source: 'market' },
+      );
+      const again = await importer.importFromUrl({ url });
+
+      expect(again.status).toBe('unchanged');
+      expect(again.skill.id).toBe(installed.skill.id);
+      expect(again.skill.identifier).toBe('openclaw-skills-memory-setup');
+    });
+
+    it('updates a skill imported under the URL identifier even after its name changed', async () => {
+      const url = 'https://market.lobehub.com/api/v1/skills/openclaw-skills-memory-setup/download';
+      mockSsrfSafeFetch.mockResolvedValue(emptyZipResponse());
+      mockParserInstance.parseZipPackage.mockResolvedValueOnce({
+        content: '# Memory Setup Skill',
+        manifest: { name: 'memory-setup', description: 'Configure persistent memory' },
+        resources: new Map(),
+      });
+      const legacy = await importer.importFromUrl({ url });
+
+      mockParserInstance.parseZipPackage.mockResolvedValueOnce({
+        content: '# Memory Setup Skill v2',
+        manifest: { name: 'memory-setup-v2', description: 'Configure persistent memory' },
+        resources: new Map(),
+      });
+      const again = await importer.importFromUrl(
+        { url },
+        { identifier: 'openclaw-skills-memory-setup', source: 'market' },
+      );
+
+      expect(again.status).toBe('updated');
+      expect(again.skill.id).toBe(legacy.skill.id);
+      expect(again.skill.name).toBe('memory-setup-v2');
+    });
+
+    it('does not overwrite a user skill that happens to carry the URL identifier', async () => {
+      const url = 'https://market.lobehub.com/api/v1/skills/openclaw-skills-memory-setup/download';
+      const userSkill = await importer.createUserSkill({
+        content: '# My own notes',
+        description: 'Personal skill',
+        identifier: 'url.market.lobehub.com.api.v1.skills.openclaw-skills-memory-setup.download',
+        name: 'my-notes',
+      });
+      mockSsrfSafeFetch.mockResolvedValue(emptyZipResponse());
+      mockParserInstance.parseZipPackage.mockResolvedValueOnce({
+        content: '# Memory Setup Skill',
+        manifest: { name: 'memory-setup', description: 'Configure persistent memory' },
+        resources: new Map(),
+      });
+
+      const imported = await importer.importFromUrl(
+        { url },
+        { identifier: 'openclaw-skills-memory-setup', source: 'market' },
+      );
+
+      expect(imported.status).toBe('created');
+      expect(imported.skill.id).not.toBe(userSkill.id);
+      const untouched = await db.query.agentSkills.findFirst({
+        where: eq(agentSkills.id, userSkill.id),
+      });
+      expect(untouched?.name).toBe('my-notes');
+      expect(untouched?.content).toBe('# My own notes');
+    });
+
+    it('rejects a market import whose identifier is taken by a user skill instead of overwriting it', async () => {
+      const url = 'https://market.lobehub.com/api/v1/skills/openclaw-skills-memory-setup/download';
+      const userSkill = await importer.createUserSkill({
+        content: '# My own notes',
+        description: 'Personal skill',
+        identifier: 'openclaw-skills-memory-setup',
+        name: 'my-notes',
+      });
+      mockSsrfSafeFetch.mockResolvedValue(emptyZipResponse());
+      mockParserInstance.parseZipPackage.mockResolvedValueOnce({
+        content: '# Memory Setup Skill',
+        manifest: { name: 'memory-setup', description: 'Configure persistent memory' },
+        resources: new Map(),
+      });
+
+      const error = await importer
+        .importFromUrl({ url }, { identifier: 'openclaw-skills-memory-setup', source: 'market' })
+        .catch((e) => e);
+
+      expect(error).toBeInstanceOf(SkillImportError);
+      expect(error.code).toBe('CONFLICT');
+      const untouched = await db.query.agentSkills.findFirst({
+        where: eq(agentSkills.id, userSkill.id),
+      });
+      expect(untouched?.name).toBe('my-notes');
+      expect(untouched?.content).toBe('# My own notes');
+    });
+
+    it('rejects a different skill with an installed name as a CONFLICT naming the installed one', async () => {
+      mockSsrfSafeFetch.mockResolvedValue(emptyZipResponse());
+      mockParserInstance.parseZipPackage.mockResolvedValue({
+        content: '# Image Generation',
+        manifest: { name: 'image-generation', description: 'Generate images' },
+        resources: new Map(),
+      });
+      await importer.importFromUrl(
+        {
+          url: 'https://market.lobehub.com/api/v1/skills/zhayujie-cowagent-image-generation/download',
+        },
+        { identifier: 'zhayujie-cowagent-image-generation', source: 'market' },
+      );
+
+      const error = await importer
+        .importFromUrl(
+          {
+            url: 'https://market.lobehub.com/api/v1/skills/onyx-dot-app-onyx-image-generation/download',
+          },
+          { identifier: 'onyx-dot-app-onyx-image-generation', source: 'market' },
+        )
+        .catch((e) => e);
+
+      expect(error).toBeInstanceOf(SkillImportError);
+      expect(error.code).toBe('CONFLICT');
+      expect(error.message).toContain('zhayujie-cowagent-image-generation');
+    });
+
     it('should throw INVALID_URL error for invalid URL', async () => {
       await expect(importer.importFromUrl({ url: 'not-a-valid-url' })).rejects.toThrow(
         SkillImportError,
@@ -961,7 +1062,7 @@ description: A nested skill
     });
 
     it('should throw NOT_FOUND error when URL returns 404', async () => {
-      mockFetch.mockResolvedValue({
+      mockSsrfSafeFetch.mockResolvedValue({
         ok: false,
         status: 404,
         statusText: 'Not Found',
@@ -979,7 +1080,7 @@ description: A nested skill
     });
 
     it('should throw DOWNLOAD_FAILED error when fetch fails', async () => {
-      mockFetch.mockResolvedValue({
+      mockSsrfSafeFetch.mockResolvedValue({
         ok: false,
         status: 500,
         statusText: 'Internal Server Error',
@@ -997,7 +1098,7 @@ description: A nested skill
     });
 
     it('should throw DOWNLOAD_FAILED error when network error occurs', async () => {
-      mockFetch.mockRejectedValue(new Error('Network error'));
+      mockSsrfSafeFetch.mockRejectedValue(new Error('Network error'));
 
       await expect(
         importer.importFromUrl({ url: 'https://example.com/network-error.md' }),
@@ -1008,6 +1109,98 @@ description: A nested skill
       } catch (e) {
         expect((e as SkillImportError).code).toBe('DOWNLOAD_FAILED');
       }
+    });
+
+    // Regression: the imported body is stored and returned to the caller, so a raw fetch here
+    // is a full-read SSRF. The fetch must go through the SSRF guard. See GHSA-53h9-fmjf-frwr / #16536.
+    it('should import a market ZIP whose SKILL.md has no front-matter (importFromMarket path)', async () => {
+      // Use the real parser for this case: the regression lives in manifest derivation
+      const { SkillParser: RealSkillParser } = (await vi.importActual(
+        './parser',
+      )) as typeof ParserModule;
+      const realParser = new RealSkillParser();
+      mockParserInstance.parseZipPackage.mockImplementation((buffer, options) =>
+        realParser.parseZipPackage(buffer, options),
+      );
+
+      // Real shape of market package brainbytes-dev-everything-claude-finance-aml-kyc
+      const skillMd = `# AML/KYC Compliance
+
+> Customer due diligence, suspicious activity reporting, PEP screening, sanctions — Anti-Money Laundering and Know Your Customer compliance.
+
+## When to Activate
+
+- Customer onboarding and KYC process design
+`;
+      const { zipSync } = await import('fflate');
+      const zipped = zipSync({ 'SKILL.md': new TextEncoder().encode(skillMd) });
+
+      mockSsrfSafeFetch.mockResolvedValue({
+        arrayBuffer: async () =>
+          zipped.buffer.slice(zipped.byteOffset, zipped.byteOffset + zipped.byteLength),
+        headers: new Headers({ 'content-type': 'application/zip' }),
+        ok: true,
+        status: 200,
+      });
+
+      const identifier = 'brainbytes-dev-everything-claude-finance-aml-kyc';
+      // Same call shape as agentSkillsRouter.importFromMarket
+      const result = await importer.importFromUrl(
+        { url: `https://market.lobehub.com/api/v1/skills/${identifier}/download` },
+        { identifier, source: 'market' },
+      );
+
+      expect(result.status).toBe('created');
+      expect(result.skill.identifier).toBe(identifier);
+      expect(result.skill.name).toBe('AML/KYC Compliance');
+      expect(result.skill.description).toMatch(/^Customer due diligence/);
+      expect(result.skill.source).toBe('market');
+      expect(mockParserInstance.parseZipPackage).toHaveBeenCalledWith(expect.any(Buffer), {
+        fallbackName: identifier,
+      });
+    });
+
+    describe('SSRF protection (#16536)', () => {
+      it('should fetch the user URL through ssrfSafeFetch, not raw global fetch', async () => {
+        mockSsrfSafeFetch.mockResolvedValue({
+          ok: true,
+          status: 200,
+          headers: { get: () => 'text/markdown' },
+          text: async () => 'internal-response-body',
+        });
+        mockParserInstance.parseSkillMd.mockReturnValue({
+          content: '# x',
+          manifest: { name: 'x', description: 'x' },
+          raw: 'raw',
+        });
+
+        await importer.importFromUrl({ url: 'http://169.254.169.254/latest/meta-data/' });
+
+        // The SSRF guard is the sink; the raw global fetch (stubbed to throw) is never touched.
+        expect(mockSsrfSafeFetch).toHaveBeenCalledWith('http://169.254.169.254/latest/meta-data/', {
+          signal: expect.anything(),
+        });
+        expect(mockFetch).not.toHaveBeenCalled();
+      });
+
+      it('should surface DOWNLOAD_FAILED when ssrfSafeFetch blocks an internal host', async () => {
+        // ssrfSafeFetch rejects when the target resolves to a private/link-local address.
+        mockSsrfSafeFetch.mockRejectedValue(
+          new Error('SSRF blocked: DNS lookup 169.254.169.254 is not allowed.'),
+        );
+
+        await expect(
+          importer.importFromUrl({ url: 'http://169.254.169.254/latest/meta-data/' }),
+        ).rejects.toThrow(SkillImportError);
+
+        try {
+          await importer.importFromUrl({ url: 'http://169.254.169.254/latest/meta-data/' });
+        } catch (e) {
+          expect((e as SkillImportError).code).toBe('DOWNLOAD_FAILED');
+          expect((e as SkillImportError).message).toContain('SSRF blocked');
+        }
+        expect(mockFetch).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -1037,23 +1230,9 @@ description: A nested skill
       const zipFileId = `zip-no-repack-${Date.now()}`;
       const zipHash = `hash-no-repack-${Date.now()}`;
 
-      await db.insert(globalFiles).values({
-        creator: userId,
-        fileType: 'application/zip',
-        hashId: zipHash,
-        size: 1000,
-        url: 'mock/path/skill.zip',
-      });
+      await db.insert(globalFiles).values(globalZipRow(userId, zipHash));
 
-      await db.insert(files).values({
-        fileHash: zipHash,
-        fileType: 'application/zip',
-        id: zipFileId,
-        name: 'skill.zip',
-        size: 1000,
-        url: 'mock/path/skill.zip',
-        userId,
-      });
+      await db.insert(files).values(zipFileRow(userId, zipHash, zipFileId));
 
       mockParserInstance.parseZipPackage.mockResolvedValue({
         content: '# User Skill',
@@ -1092,7 +1271,7 @@ description: A nested skill
 
       // Second user should not be able to create skill with same identifier
       // because findByIdentifier filters by userId
-      const otherResult = await otherImporter.createUserSkill({
+      await otherImporter.createUserSkill({
         content: '# User 2 Skill',
         description: 'User 2 skill',
         identifier: 'isolation-test-skill', // Same identifier, different user
@@ -1108,6 +1287,133 @@ description: A nested skill
 
       // Clean up other user
       await db.delete(users).where(eq(users.id, otherUserId));
+    });
+  });
+
+  // Regression: a skill imported while running inside a workspace must be
+  // written with `workspace_id = <ws>`, not the importer's personal scope
+  // (`workspace_id IS NULL`). Otherwise it is invisible to every workspace member
+  // — including the creator whenever they operate in workspace mode — and a
+  // re-import of a name that already exists personally hits a unique violation.
+  describe('workspace scoping', () => {
+    let workspaceId: string;
+    let wsImporter: SkillImporter;
+
+    beforeEach(async () => {
+      // agent_skills.workspace_id has an FK to workspaces.id, so the workspace
+      // row must exist before a workspace-scoped skill can be inserted.
+      const [ws] = await db
+        .insert(workspaces)
+        .values({ name: 'Test Workspace', primaryOwnerId: userId, slug: `ws-${userId}` })
+        .returning();
+      workspaceId = ws.id;
+      wsImporter = new SkillImporter(db, userId, workspaceId);
+    });
+
+    it('createUserSkill writes workspace_id when running in a workspace', async () => {
+      const result = await wsImporter.createUserSkill({
+        content: '# WS content',
+        description: 'A workspace skill',
+        name: 'Workspace Skill',
+      });
+
+      const dbSkill = await db.query.agentSkills.findFirst({
+        where: eq(agentSkills.id, result.id),
+      });
+      expect(dbSkill?.workspaceId).toBe(workspaceId);
+    });
+
+    it('personal import stays personal (workspace_id IS NULL)', async () => {
+      const result = await importer.createUserSkill({
+        content: '# personal',
+        description: 'A personal skill',
+        name: 'Personal Skill',
+      });
+
+      const dbSkill = await db.query.agentSkills.findFirst({
+        where: eq(agentSkills.id, result.id),
+      });
+      expect(dbSkill?.workspaceId).toBeNull();
+    });
+
+    it('importFromUrl lands the skill in the workspace scope', async () => {
+      mockSsrfSafeFetch.mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => 'content',
+      });
+      mockParserInstance.parseSkillMd.mockReturnValue({
+        content: '# Imported',
+        manifest: { name: 'Imported Workspace Skill', description: 'from url' },
+        raw: 'raw',
+      });
+
+      const result = await wsImporter.importFromUrl({
+        url: 'https://example.com/ws-skill.md',
+      });
+
+      const dbSkill = await db.query.agentSkills.findFirst({
+        where: eq(agentSkills.id, result.skill.id),
+      });
+      expect(dbSkill?.workspaceId).toBe(workspaceId);
+    });
+
+    it('is visible to other workspace members but hidden from personal scope', async () => {
+      const created = await wsImporter.createUserSkill({
+        content: '# shared',
+        description: 'A shared workspace skill',
+        identifier: 'shared-ws-skill',
+        name: 'Shared Workspace Skill',
+      });
+
+      // Another member of the SAME workspace (different user, same workspaceId).
+      // Workspace reads filter by workspace_id only, so a member must see it.
+      const memberId = `member-${userId}`;
+      await db.insert(users).values({ id: memberId });
+      const memberView = await new AgentSkillModel(db, memberId, workspaceId).findById(created.id);
+      expect(memberView?.id).toBe(created.id);
+
+      // The importer's OWN personal scope (no workspaceId) must NOT see it.
+      const personalView = await new AgentSkillModel(db, userId).findById(created.id);
+      expect(personalView).toBeUndefined();
+
+      await db.delete(users).where(eq(users.id, memberId));
+    });
+
+    it('does not collide with a same-named skill in the user personal scope', async () => {
+      // The user already has a personal skill named "pdf" (a different identifier).
+      await importer.createUserSkill({
+        content: '# personal pdf',
+        description: 'personal pdf skill',
+        identifier: 'personal-pdf',
+        name: 'pdf',
+      });
+
+      // Importing a market/URL skill also named "pdf" into the workspace must
+      // succeed: the personal partial unique `(user_id, name) WHERE ws IS NULL`
+      // and the workspace partial unique `(ws, name) WHERE ws IS NOT NULL` are
+      // disjoint. Pre-fix this insert wrote workspace_id = NULL and blew up on
+      // the personal unique index.
+      mockSsrfSafeFetch.mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => 'content',
+      });
+      mockParserInstance.parseSkillMd.mockReturnValue({
+        content: '# workspace pdf',
+        manifest: { name: 'pdf', description: 'workspace pdf skill' },
+        raw: 'raw',
+      });
+
+      const result = await wsImporter.importFromUrl({
+        url: 'https://example.com/anthropics-skills-pdf.md',
+      });
+
+      const dbSkill = await db.query.agentSkills.findFirst({
+        where: eq(agentSkills.id, result.skill.id),
+      });
+      expect(dbSkill?.name).toBe('pdf');
+      expect(dbSkill?.workspaceId).toBe(workspaceId);
     });
   });
 });

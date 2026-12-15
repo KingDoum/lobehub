@@ -1,6 +1,7 @@
 import { buildWorkspacePayload, buildWorkspaceWhere } from '@lobechat/database';
 import { and, eq, inArray, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
+import { HTTPException } from 'hono/http-exception';
 
 import type { PERMISSION_ACTIONS } from '@/const/rbac';
 import { ALL_SCOPE } from '@/const/rbac';
@@ -92,6 +93,15 @@ export abstract class BaseService implements IBaseService {
   }
 
   /**
+   * Conflict error class
+   */
+  protected createConflictError(message: string): Error {
+    const error = new Error(message);
+    error.name = 'ConflictError';
+    return error;
+  }
+
+  /**
    * Not found error class
    */
   protected createNotFoundError(message: string): Error {
@@ -125,6 +135,11 @@ export abstract class BaseService implements IBaseService {
   protected handleServiceError(error: unknown, operation: string): never {
     this.log('error', `${operation} failed`, { error });
 
+    // An HTTP error already names its status (and `ApiException` its code,
+    // e.g. an invalid pagination cursor): wrapping it would turn it into a
+    // generic 400 `bad_request`.
+    if (error instanceof HTTPException) throw error;
+
     // If it is a known business error, throw it directly
     if (
       error instanceof Error &&
@@ -132,6 +147,7 @@ export abstract class BaseService implements IBaseService {
         'BusinessError',
         'AuthenticationError',
         'AuthorizationError',
+        'ConflictError',
         'NotFoundError',
         'ValidationError',
       ].includes(error.name)
@@ -203,6 +219,31 @@ export abstract class BaseService implements IBaseService {
   }
 
   /**
+   * Row-level creator check for workspace-shared rows, mirroring the tRPC
+   * routers' `assertWorkspaceRowManageable`. Model ownership predicates are
+   * workspace-wide, so a role gate alone lets any member mutate rows created by
+   * someone else. Callers holding the `:all` scope keep managing every row.
+   *
+   * @param rowUserId - `userId` of the row being mutated
+   * @param permissionKey - permission whose `:all` scope grants workspace-wide management
+   * @param resource - resource name used in the error message
+   */
+  protected async assertRowManageable(
+    rowUserId: string | null | undefined,
+    permissionKey: keyof typeof PERMISSION_ACTIONS,
+    resource: string,
+  ): Promise<void> {
+    // Personal mode: the model's ownership filter already scopes rows to the caller.
+    if (!this.workspaceId) return;
+    if (await this.hasGlobalPermission(permissionKey)) return;
+    if (rowUserId !== this.userId) {
+      throw this.createAuthorizationError(
+        `Only the creator or a workspace owner can modify this ${resource}`,
+      );
+    }
+  }
+
+  /**
    * Get the user ID that a resource belongs to
    * @param target Target resource condition. If not provided, defaults to current user scope. If ALL is passed, returns full data query.
    * @returns The user ID the resource belongs to
@@ -252,6 +293,18 @@ export abstract class BaseService implements IBaseService {
 
         // Query providers table
         case !!target?.targetProviderId: {
+          if (this.workspaceId) {
+            const workspaceProvider = await this.db.query.aiProviders.findFirst({
+              columns: { userId: true },
+              where: and(
+                eq(aiProviders.id, target.targetProviderId),
+                this.buildWorkspaceWhere(aiProviders),
+              ),
+            });
+
+            return workspaceProvider?.userId;
+          }
+
           const currentUserProvider = await this.db.query.aiProviders.findFirst({
             columns: { userId: true },
             where: and(
@@ -305,11 +358,25 @@ export abstract class BaseService implements IBaseService {
 
         // Query aiModels table
         case !!target?.targetModelId: {
-          const targetModel = await this.db.query.aiModels.findFirst({
+          if (this.workspaceId) {
+            const workspaceModel = await this.db.query.aiModels.findFirst({
+              columns: { userId: true },
+              where: and(eq(aiModels.id, target.targetModelId), this.buildWorkspaceWhere(aiModels)),
+            });
+
+            return workspaceModel?.userId;
+          }
+
+          // A model id names a model, not a row: `ai_models` is unique on
+          // (id, providerId, userId), so other accounts hold their own rows under
+          // the same id. Only the caller's row says anything about ownership; with
+          // none, the model is unowned for this caller (e.g. a built-in one) and
+          // must not be attributed to whichever account's row the lookup hits.
+          const ownModel = await this.db.query.aiModels.findFirst({
             columns: { userId: true },
-            where: eq(aiModels.id, target.targetModelId),
+            where: and(eq(aiModels.id, target.targetModelId), eq(aiModels.userId, this.userId)),
           });
-          return targetModel?.userId;
+          return ownModel?.userId;
         }
 
         default: {
@@ -375,16 +442,11 @@ export abstract class BaseService implements IBaseService {
     }
 
     /**
-     * When the user does not have ALL permission, the following scenarios are not allowed:
-     * 1. Querying all data
-     * 2. Querying a specific user's data, but the target resource does not belong to the current user
+     * Asking for everyone's data. Without ALL permission there is nothing to
+     * fall back to — an owner-scoped grant cannot answer an unscoped question.
      */
-    if (!resourceBelongTo || resourceBelongTo !== this.userId) {
-      this.log(
-        'warn',
-        'Permission denied: current user has no ALL permission, or target resource does not belong to current user',
-        logContext,
-      );
+    if (resourceInfo === ALL_SCOPE) {
+      this.log('warn', 'Permission denied: ALL-scope request without ALL permission', logContext);
       return {
         isPermitted: false,
         message: `no permission,current user has no ALL permission,and resource not belong to current user`,
@@ -392,37 +454,49 @@ export abstract class BaseService implements IBaseService {
     }
 
     /**
-     * When the target resource belongs to the current user, any permission allows the operation
-     * Since ALL permission was already checked above, only owner permission needs to be checked here
+     * A named resource owned by somebody else. Owner permission is irrelevant
+     * here — it grants access to your own rows, never to theirs.
      */
-    if (resourceBelongTo === this.userId) {
-      // Check if the user has owner permission for the corresponding action
-      const hasOwnerAccess = await this.hasOwnerPermission(permissionKey);
-
-      if (hasOwnerAccess) {
-        this.log('info', 'Permission granted: current user has owner permission', logContext);
-        return {
-          condition: { userId: resourceBelongTo },
-          isPermitted: true,
-        };
-      }
-
-      this.log(
-        'warn',
-        'Permission denied: target resource belongs to current user, but user has no owner permission for this operation',
-        logContext,
-      );
+    if (resourceBelongTo && resourceBelongTo !== this.userId) {
+      this.log('warn', 'Permission denied: target resource belongs to another user', logContext);
       return {
         isPermitted: false,
-        message: `no permission,resource belong to current user,but current user has no any ${permissionKey} permission`,
+        message: `no permission,current user has no ALL permission,and resource not belong to current user`,
       };
     }
 
-    // If we reach here, apply fallback logic
-    this.log('info', `Fallback: no permission`, logContext);
+    /**
+     * Either the resource is the caller's, or no owner could be resolved for
+     * it. Denying the second case alongside the one above is what made every
+     * `POST /api/v1/chat` answer 403.
+     *
+     * `getResourceBelongTo` returns `undefined` for two unrelated situations:
+     * a row that does not exist, and a row that has no per-user owner at all.
+     * Built-in models are the latter — nobody owns them — so "does this model
+     * belong to you" has no true answer, and treating the absent answer as
+     * "it belongs to someone else" denied every caller holding
+     * `ai_model:invoke:owner`, which is exactly what personal accounts get.
+     *
+     * The owner check below is still the gate, and the returned condition is
+     * pinned to the caller either way, so an unowned resource cannot widen a
+     * query past the caller's own rows. A row that genuinely does not exist
+     * now reaches the service and surfaces as "not found" rather than as a
+     * permission error — also the truthful answer.
+     */
+    const hasOwnerAccess = await this.hasOwnerPermission(permissionKey);
+
+    if (hasOwnerAccess) {
+      this.log('info', 'Permission granted: current user has owner permission', logContext);
+      return {
+        condition: { userId: this.userId },
+        isPermitted: true,
+      };
+    }
+
+    this.log('warn', 'Permission denied: no owner permission for this operation', logContext);
     return {
       isPermitted: false,
-      message: `permission validation error for: ${permissionKey}`,
+      message: `no permission,resource belong to current user,but current user has no any ${permissionKey} permission`,
     };
   }
 

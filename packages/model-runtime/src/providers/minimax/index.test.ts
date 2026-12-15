@@ -141,6 +141,38 @@ describe('LobeMinimaxAI', () => {
       );
     });
 
+    it.each([
+      ['the default runtime', undefined, undefined, 'https://api.minimaxi.com/v1/models'],
+      ['an Anthropic baseURL', anthropicBaseURL, undefined, 'https://api.minimaxi.com/v1/models'],
+      [
+        'an explicit Anthropic sdkType',
+        'https://minimax-proxy.example.com/v1/messages',
+        'anthropic',
+        'https://minimax-proxy.example.com/v1/models',
+      ],
+    ])(
+      'should use OpenAI-compatible model discovery for %s',
+      async (_, baseURL, sdkType, expectedURL) => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+          new Response(JSON.stringify({ data: [{ id: 'MiniMax-M3' }], object: 'list' }), {
+            headers: { 'Content-Type': 'application/json' },
+            status: 200,
+          }),
+        );
+
+        try {
+          await createRuntime({ baseURL, sdkType }).models();
+          const [request] = fetchSpy.mock.calls[0]!;
+          const requestURL = request instanceof Request ? request.url : String(request);
+
+          expect(fetchSpy).toHaveBeenCalledTimes(1);
+          expect(requestURL).toBe(expectedURL);
+        } finally {
+          fetchSpy.mockRestore();
+        }
+      },
+    );
+
     it('should pass modelIdMapping to the OpenAI-compatible runtime', async () => {
       const modelIdMapping = { 'minimax-public': 'MiniMax-M3' };
       const chatSpy = vi
@@ -342,6 +374,23 @@ describe('LobeMinimaxAI - handlePayload', () => {
     ).not.toThrow();
   });
 
+  it('counts replayed unsigned reasoning toward the input estimate', () => {
+    // Unsigned reasoning is sent back upstream, so it must fill the window:
+    // M2-her has contextWindow=65_536 and ~60k tokens of reasoning leave no headroom.
+    const longReasoning = 'r'.repeat(400_000);
+
+    expect(() =>
+      handlePayload({
+        messages: [
+          { content: 'short reply', reasoning: { content: longReasoning }, role: 'assistant' },
+          { content: 'next', role: 'user' },
+        ],
+        model: 'M2-her',
+        temperature: 1,
+      } as any),
+    ).toThrow(ContextExceededPreFlightError);
+  });
+
   it('preserves existing message and parameter handling', () => {
     const result = handlePayload({
       messages: [
@@ -388,7 +437,7 @@ describe('LobeMinimaxAI - handlePayload', () => {
     expect(result.max_tokens).toBeUndefined();
     expect(result.reasoning_split).toBe(true);
     expect(result.preserveThinking).toBeUndefined();
-    expect(result.temperature).toBe(0);
+    expect(result.temperature).toBeUndefined();
     expect(result.thinking).toEqual({ type: 'adaptive' });
     expect(result.top_p).toBe(1);
   });
@@ -403,11 +452,101 @@ describe('LobeMinimaxAI - handlePayload', () => {
     expect(result.thinking).toEqual({ type: 'disabled' });
   });
 
+  it('sends reasoning_effort and never disabled thinking or temperature for MiniMax-M3.1-Flash', () => {
+    const result = handlePayload({
+      max_tokens: 4096,
+      messages: [{ content: 'hi', role: 'user' }],
+      model: 'MiniMax-M3.1-Flash',
+      reasoning_effort: 'max',
+      temperature: 1,
+      thinking: { budget_tokens: 0, type: 'disabled' },
+    } as any);
+
+    expect(result.max_completion_tokens).toBe(4096);
+    expect(result.reasoning_effort).toBe('max');
+    expect(result.temperature).toBeUndefined();
+    expect(result.thinking).toBeUndefined();
+  });
+
+  it.each(['MiniMax-M4', 'MiniMax-M3.1-Flash'])(
+    'sends the always-thinking contract for %s',
+    (model) => {
+      const result = handlePayload({
+        messages: [
+          {
+            content: 'reply',
+            reasoning: { content: 'thought' },
+            role: 'assistant',
+            tool_calls: [
+              { function: { arguments: '{}', name: 'calc' }, id: 'call_1', type: 'function' },
+            ],
+          },
+          { content: '42', role: 'tool', tool_call_id: 'call_1' },
+        ],
+        model,
+        reasoning_effort: 'low',
+        temperature: 0.7,
+        thinking: { budget_tokens: 0, type: 'disabled' },
+        top_p: 0,
+      } as any);
+
+      // Docs: thinking comes back in `reasoning_content` and must be replayed there.
+      expect(result.messages[0].reasoning_content).toBe('thought');
+      expect(result.messages[0].reasoning_details).toBeUndefined();
+      expect(result.messages[0].reasoning).toBeUndefined();
+      expect(result.reasoning_effort).toBe('low');
+      expect(result.thinking).toBeUndefined();
+      expect(result.temperature).toBeUndefined();
+      // top_p must be within (0, 1].
+      expect(result.top_p).toBe(0.01);
+      expect(result.max_tokens).toBeUndefined();
+      expect(result.max_completion_tokens).toBe(model === 'MiniMax-M4' ? 262_144 : 524_288);
+    },
+  );
+
   it('passes through MiniMax-M3 multimodal user content', () => {
     const content = [
       { text: 'describe this media', type: 'text' },
       { image_url: { url: 'https://example.com/image.png' }, type: 'image_url' },
       { type: 'video_url', video_url: { url: 'https://example.com/video.mp4' } },
+    ];
+
+    const result = handlePayload({
+      messages: [{ content, role: 'user' }],
+      model: 'MiniMax-M3',
+    } as any);
+
+    expect(result.messages[0].content).toBe(content);
+  });
+
+  it('omits rejected image detail "auto" to use MiniMax default behavior', () => {
+    const imagePart = {
+      image_url: { detail: 'auto', url: 'https://example.com/image.png' },
+      type: 'image_url',
+    };
+    const content = [{ text: 'describe this image', type: 'text' }, imagePart];
+
+    const result = handlePayload({
+      messages: [{ content, role: 'user' }],
+      model: 'MiniMax-M3',
+    } as any);
+
+    expect((result.messages[0].content as any)[1].image_url).toEqual({
+      url: 'https://example.com/image.png',
+    });
+    // Original payload must not be mutated in place.
+    expect(imagePart.image_url.detail).toBe('auto');
+  });
+
+  it('leaves supported image detail values untouched', () => {
+    const content = [
+      { image_url: { detail: 'low', url: 'https://example.com/image.png' }, type: 'image_url' },
+      {
+        image_url: { detail: 'default', url: 'https://example.com/image.png' },
+        type: 'image_url',
+      },
+      { image_url: { detail: 'high', url: 'https://example.com/image.png' }, type: 'image_url' },
+      { image_url: { url: 'https://example.com/image.png' }, type: 'image_url' },
     ];
 
     const result = handlePayload({
@@ -429,6 +568,43 @@ describe('LobeMinimaxAI - handlePayload', () => {
   });
 });
 
+describe('LobeMinimaxAI - handleTransformResponseToStream', () => {
+  const readAll = async (stream: ReadableStream) => {
+    const chunks: any[] = [];
+    const reader = stream.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return chunks;
+      chunks.push(value);
+    }
+  };
+
+  it('emits reasoning_content returned by always-thinking models', async () => {
+    const stream = openAIParams.chatCompletion!.handleTransformResponseToStream!({
+      choices: [
+        {
+          finish_reason: 'stop',
+          index: 0,
+          logprobs: null,
+          message: { content: '4', reasoning_content: '2 + 2 = 4', role: 'assistant' },
+        },
+      ],
+      created: 1,
+      id: 'id-1',
+      model: 'MiniMax-M4',
+      object: 'chat.completion',
+    } as any);
+
+    const chunks = await readAll(stream as ReadableStream);
+    expect(chunks[0].choices[0].delta).toEqual({
+      content: null,
+      reasoning_content: '2 + 2 = 4',
+      role: 'assistant',
+    });
+    expect(chunks[1].choices[0].delta.content).toBe('4');
+  });
+});
+
 describe('LobeMinimaxAnthropicAI - handlePayload', () => {
   it('normalizes MiniMax sampling params consistently with the OpenAI runtime', async () => {
     const result = await handleAnthropicPayload(
@@ -442,8 +618,42 @@ describe('LobeMinimaxAnthropicAI - handlePayload', () => {
       {} as any,
     );
 
-    expect(result.temperature).toBe(0.8);
+    expect(result.temperature).toBeUndefined();
     expect(result.top_p).toBe(0.9);
+  });
+
+  it('maps reasoning_effort to output_config.effort for MiniMax-M4', async () => {
+    const result = await handleAnthropicPayload(
+      {
+        max_tokens: 4096,
+        messages: [{ content: 'hi', role: 'user' }],
+        model: 'MiniMax-M4',
+        reasoning_effort: 'medium',
+        temperature: 1,
+      } as any,
+      {} as any,
+    );
+
+    expect((result as any).output_config).toEqual({ effort: 'medium' });
+    expect(result.temperature).toBeUndefined();
+    expect(result.thinking).toBeUndefined();
+  });
+
+  it('maps reasoning_effort to output_config.effort for MiniMax-M3.1-Flash', async () => {
+    const result = await handleAnthropicPayload(
+      {
+        max_tokens: 4096,
+        messages: [{ content: 'hi', role: 'user' }],
+        model: 'MiniMax-M3.1-Flash',
+        reasoning_effort: 'xhigh',
+        temperature: 1,
+      } as any,
+      {} as any,
+    );
+
+    expect((result as any).output_config).toEqual({ effort: 'xhigh' });
+    expect(result.temperature).toBeUndefined();
+    expect(result.thinking).toBeUndefined();
   });
 
   it('converts assistant reasoning history to Anthropic thinking blocks', async () => {
@@ -470,5 +680,52 @@ describe('LobeMinimaxAnthropicAI - handlePayload', () => {
       ],
       role: 'assistant',
     });
+  });
+
+  // Regression: context-engine history may carry Claude-signed (or
+  // signature-only) thinking parts inside array content. Foreign signatures
+  // must be stripped, parts without thinking text dropped, and no duplicate
+  // block prepended from `reasoning`.
+  it('sanitizes context-engine thinking parts in assistant array content', async () => {
+    const result = await handleAnthropicPayload(
+      {
+        max_tokens: 4096,
+        messages: [
+          {
+            content: [
+              { signature: 'claude-signature', type: 'thinking' },
+              { text: 'first answer', type: 'text' },
+            ],
+            reasoning: { signature: 'claude-signature' },
+            role: 'assistant',
+          },
+          { content: 'next', role: 'user' },
+          {
+            content: [
+              { signature: 'claude-signature-2', thinking: 'claude thoughts', type: 'thinking' },
+              { text: 'second answer', type: 'text' },
+            ],
+            reasoning: { content: 'claude thoughts', signature: 'claude-signature-2' },
+            role: 'assistant',
+          },
+          { content: 'continue', role: 'user' },
+        ],
+        model: 'MiniMax-M3',
+      } as any,
+      {} as any,
+    );
+
+    expect(result.messages[0]).toEqual({
+      content: [{ text: 'first answer', type: 'text' }],
+      role: 'assistant',
+    });
+    expect(result.messages[2]).toEqual({
+      content: [
+        { thinking: 'claude thoughts', type: 'thinking' },
+        { text: 'second answer', type: 'text' },
+      ],
+      role: 'assistant',
+    });
+    expect(JSON.stringify(result.messages)).not.toContain('claude-signature');
   });
 });
