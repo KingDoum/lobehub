@@ -44,7 +44,7 @@ import {
   findOpeningReply,
 } from './opening';
 import { mentionHopLimit } from './policy';
-import { advanceProjectTask } from './projectTask';
+import { advanceProjectTask, announceProjectTaskFailure } from './projectTask';
 import type { ChannelReplyErrorDraft } from './replyError';
 import {
   findReplyError,
@@ -54,7 +54,11 @@ import {
   replyRequestKey,
   upsertReplyError,
 } from './replyError';
-import { channelRecoverySuccessFields, releaseChannelWriter } from './recovery';
+import {
+  channelRecoveryEvaluationFields,
+  channelRecoverySuccessFields,
+  releaseChannelWriter,
+} from './recovery';
 import { channelMentionHopLimit, findTextMentions, replyMentionHops } from './replyMentions';
 import type { ChannelRoutingDecision } from './routing';
 import { resolveRouting } from './routing';
@@ -292,6 +296,10 @@ export class ChannelExecutionRepository {
         .where(eq(channelJobs.id, job.id));
     });
 
+  /** Publishes the actionable project warning once recovery has conclusively ended. */
+  announceProjectFailure = (channelId: string, jobId: string) =>
+    withChannelLock(this.db, channelId, (tx) => announceProjectTaskFailure(tx, channelId, jobId));
+
   /**
    * Takes dispatch authority from a dispatcher whose lease expired, e.g. a worker that
    * crashed before `finishDispatch`. The lease owner becomes a revocation marker, so the old
@@ -350,6 +358,7 @@ export class ChannelExecutionRepository {
           leaseOwner: null,
           publicationRevoked: true,
           status: job.publicationRevoked ? 'cancelled' : 'failed',
+          ...channelRecoveryEvaluationFields(job, job.publicationRevoked ? 'cancelled' : 'failed'),
           writerHeld: false,
         })
         .where(eq(channelJobs.id, job.id));

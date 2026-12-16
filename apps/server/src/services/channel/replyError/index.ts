@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 
 import type { ChannelReplyErrorFacts } from '@/database/repositories/channel';
 import { ChannelExecutionRepository } from '@/database/repositories/channel';
+import { ChannelRecoveryExecutionRepository } from '@/database/repositories/channel/recoveryRepository';
 import { userSettings } from '@/database/schemas';
 
 import { notifyChannel } from '../notify';
@@ -125,7 +126,10 @@ export const reportChannelReplyFailure = async (
     const { kind } = draft;
     const posted = await executions.postReplyError(channelId, jobId, draft);
     const scheduleRecovery = async () => {
-      if (!deps.autoRecover) return;
+      if (!deps.autoRecover) {
+        await new ChannelRecoveryExecutionRepository(db).clearPendingEvaluation(channelId, jobId);
+        return;
+      }
       try {
         await scheduleAutomaticRecovery(db, facts, {
           ...draft,

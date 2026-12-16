@@ -8,10 +8,10 @@ import { wakeChannel } from './queue';
 import { channelRecoveryPolicy, type ChannelRecoveryPolicy } from './recoveryPolicy';
 
 const MANUAL_STOP =
-  /\b(?:aborted|ancelled|canceled|stopped)\s+by\s+(?:the\s+)?user\b|\buser\s+(?:abort|stop|cancel)/i;
+  /\b(?:abort(?:ed)?|cancel(?:led|ed)?|stop(?:ped)?)\s+by\s+(?:the\s+)?user\b|\buser\s+(?:abort|stop|cancel)/i;
 
 const NON_RECOVERABLE =
-  /insufficient\s+(?:balance|budget|credits?|funds?|quota)|out of (?:balance|budget|credits?|funds?)|payment required|余额不足|额度不足|欠费|permission denied|permission required|unauthorized|forbidden|access denied|invalid (?:api key|token|credential)|account (?:deactivated|suspended)|content (?:filter|policy|moderation)/i;
+  /insufficient[\s_-]+(?:balance|budget|credits?|funds?|quota)|out of (?:balance|budget|credits?|funds?)|payment required|余额不足|额度不足|欠费|权限不足|无权限|未授权|禁止访问|\b403\b|permission denied|permission required|unauthorized|forbidden|access denied|invalid (?:api key|token|credential)|account (?:deactivated|suspended)|content (?:filter|policy|moderation)/i;
 
 const NON_RECOVERABLE_TYPES =
   /^(?:AccountDeactivated|ContentModeration|Forbidden|InvalidProviderAPIKey|Insufficient|PermissionDenied|Quota|Unauthorized|WorkspaceFrozen|WorkspaceModelRestricted|WorkspaceSubscriptionInactive)/i;
@@ -83,21 +83,6 @@ export const isRecoverableChannelFailure = (
   return false;
 };
 
-const notifyCommanderIfNeeded = async (
-  db: LobeChatDatabase,
-  channelId: string,
-  jobId: string,
-  automatic: boolean,
-) => {
-  const result = await new ChannelRecoveryExecutionRepository(db).notifyRecoveryCommander(
-    channelId,
-    jobId,
-    { automatic },
-  );
-  if (result.notified) await wakeChannel(channelId);
-  return result;
-};
-
 export interface ScheduleAutomaticRecoveryDeps {
   policy?: ChannelRecoveryPolicy;
 }
@@ -117,7 +102,6 @@ export const scheduleAutomaticRecovery = async (
   deps: ScheduleAutomaticRecoveryDeps = {},
 ) => {
   const policy = deps.policy ?? channelRecoveryPolicy();
-  if (policy.maxAttempts <= 0) return;
   const executions = new ChannelRecoveryExecutionRepository(db);
   const failure = {
     errorMessage: draft.errorMessage ?? null,
@@ -130,11 +114,7 @@ export const scheduleAutomaticRecovery = async (
       failure,
       maxAttempts: policy.maxAttempts,
     });
-    // A retry that fails for a now-permanent reason can become exhausted before its writer is
-    // released. Report the release as well; the repository only wakes for an exhausted,
-    // writer-free job, so an initial non-retryable failure still sends no notice.
-    if (!exhausted.nested)
-      await notifyCommanderIfNeeded(db, facts.job.channelId, facts.job.id, true);
+    if (exhausted.commanderNotified) await wakeChannel(facts.job.channelId);
     return;
   }
 
@@ -147,13 +127,6 @@ export const scheduleAutomaticRecovery = async (
     await wakeChannel(facts.job.channelId, scheduled.delayMs);
     return scheduled;
   }
-  if (scheduled.state === 'exhausted' && !scheduled.nested)
-    await notifyCommanderIfNeeded(db, facts.job.channelId, facts.job.id, true);
-  if (scheduled.state === 'skipped' && scheduled.reason === 'already_terminal') {
-    // Exhaustion may have been persisted while the failed run still held its writer. The release
-    // path reports once more; this retries the wake then, while the repository still requires an
-    // exhausted, writer-free job so an unrelated terminal state cannot notify anyone.
-    await notifyCommanderIfNeeded(db, facts.job.channelId, facts.job.id, true);
-  }
+  if (scheduled.commanderNotified) await wakeChannel(facts.job.channelId);
   return scheduled;
 };

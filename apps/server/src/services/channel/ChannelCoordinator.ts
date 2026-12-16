@@ -26,6 +26,7 @@ import {
   channelCollaborationPolicy,
   ChannelExecutionRepository,
 } from '@/database/repositories/channel';
+import { ChannelRecoveryExecutionRepository } from '@/database/repositories/channel/recoveryRepository';
 import { agentOperations, channelJobs, channelMembers, channels } from '@/database/schemas';
 import { getServerDefaultAgentConfig } from '@/server/globalConfig';
 import { extractTextFromMessage } from '@/server/services/agentRuntime/CompletionLifecycle/messageContent';
@@ -278,6 +279,15 @@ export class ChannelCoordinator {
   advance = async (channelId: string) => {
     const [channel] = await this.db.select().from(channels).where(eq(channels.id, channelId));
     if (!channel) return;
+    const recovery = new ChannelRecoveryExecutionRepository(this.db);
+    for (const { id } of await recovery.pendingEvaluations(channelId)) {
+      // A release persists this marker in the same transaction as writerHeld=false. If the
+      // process died before its usual report, this worker retries that classification without
+      // requiring a person to open or retry the reply.
+      if (!(await this.reportFailure(channelId, id))) {
+        await recovery.clearPendingEvaluation(channelId, id);
+      }
+    }
     if (!channel.isDeleted && channel.status === 'active')
       await new ChannelRoutingService(this.db).advance(channelId);
     const { heads, inFlight } = await this.executions.candidates(channelId);
@@ -841,6 +851,7 @@ export class ChannelCoordinator {
       autoRecover: true,
     });
     reported?.refinement?.catch(() => undefined);
+    return reported;
   }
 
   /**

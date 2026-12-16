@@ -74,6 +74,7 @@ const oneJob = (projectId: string | null) => {
     select: vi
       .fn()
       .mockReturnValueOnce(chain([channelRow(projectId)]))
+      .mockReturnValueOnce(chain([]))
       .mockReturnValueOnce(chain([])),
   } as never);
   executions.candidates.mockResolvedValue({

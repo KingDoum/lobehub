@@ -279,6 +279,7 @@
   "recovery.exhausted": "Automatic recovery exhausted",
   "recovery.nextAttempt": "Next attempt {{time}}",
   "recovery.notifyCommander": "Notify commander",
+  "recovery.pending": "Checking automatic recovery",
   "recovery.scheduled": "Automatic recovery scheduled",
   "recovery.stop": "Stop recovery",
   "recovery.stopped": "Recovery stopped",

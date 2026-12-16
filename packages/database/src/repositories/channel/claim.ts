@@ -642,7 +642,8 @@ export const claimJob = async (
     !!thread?.metadata?.projectKey &&
     !!member.config?.deviceId &&
     !!member.config.workingDirectory;
-  const worktree = recovering ? undefined : assignedWorktree(member, job.threadId);
+  const assigned = assignedWorktree(member, job.threadId);
+  const worktree = recovering ? undefined : assigned;
   const executionConfig =
     resolved && !recovering && worktree
       ? { ...resolved, workingDirectory: worktree.path, worktreeBranch: worktree.branch }
@@ -652,8 +653,18 @@ export const claimJob = async (
     return null;
   }
 
+  // A worktree is authorised by the checkout it was cut from. Re-validate that source grant
+  // while the recovered run continues in the assigned working tree.
+  const recoveryGrantConfig =
+    recovering &&
+    assigned &&
+    executionConfig &&
+    executionConfig.deviceId === assigned.deviceId &&
+    executionConfig.workingDirectory === assigned.path
+      ? { ...executionConfig, workingDirectory: assigned.sourceDirectory }
+      : executionConfig;
   const blocked =
-    (await deviceBlock(tx, channel, member, job, recovering ? executionConfig : undefined)) ??
+    (await deviceBlock(tx, channel, member, job, recovering ? recoveryGrantConfig : undefined)) ??
     (!recovering && isolated && !worktree
       ? { code: 'directory_locked' as const, reason: 'Project requires an isolated Git worktree' }
       : sharesDirectory(

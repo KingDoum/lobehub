@@ -11,11 +11,19 @@ import {
   jobsOf,
   lease,
 } from '@/database/repositories/channel/__tests__/testUtils';
-import { agentOperations, channelMessages } from '@/database/schemas';
+import { agentOperations, channelJobs, channelMessages } from '@/database/schemas';
 
 import { reportChannelReplyFailure } from '.';
+import { ChannelCoordinator } from '../ChannelCoordinator';
+import { recoverChannels } from '../recover';
+
+const wakeChannel = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 
 vi.mock('../notify', () => ({ notifyChannel: vi.fn() }));
+vi.mock('../queue', () => ({
+  registerLocalChannelAdvance: vi.fn(),
+  wakeChannel,
+}));
 
 const db = await getTestDB();
 const fixture = createChannelFixture(db, 'channel-reply-error-report');
@@ -70,6 +78,50 @@ const abandoned = {
 };
 
 describe('reportChannelReplyFailure', () => {
+  it('evaluates a failure released before a restart without a user action', async () => {
+    const { channel, job } = await failedReply({
+      error: {
+        message: 'stream disconnected before completion: response.failed event received',
+        type: 'ProviderStreamInterrupted',
+      },
+      model: 'gpt-5',
+      provider: 'openai',
+      status: 'error',
+    });
+    expect(await jobById(db, job.id)).toMatchObject({
+      recoveryState: 'pending',
+      status: 'failed',
+      writerHeld: false,
+    });
+
+    // A new coordinator sees only the durable Channel state. It must classify the release,
+    // post the ordinary failure card, and queue recovery without an API request or click.
+    await new ChannelCoordinator(db).advance(channel.id);
+
+    expect(await jobById(db, job.id)).toMatchObject({
+      recoveryAttempt: 1,
+      recoveryState: 'scheduled',
+      status: 'queued',
+    });
+    expect(await cardIn(channel.id)).toHaveLength(1);
+  });
+
+  it('includes an unevaluated failure in the existing restart recovery sweep', async () => {
+    const { channel, job } = await failedReply({
+      error: { message: 'stream disconnected', type: 'ProviderStreamInterrupted' },
+      status: 'error',
+    });
+    await db
+      .update(channelJobs)
+      .set({ updatedAt: new Date(Date.now() - 120_000) })
+      .where(eq(channelJobs.id, job.id));
+    wakeChannel.mockClear();
+
+    await recoverChannels(db);
+
+    expect(wakeChannel).toHaveBeenCalledWith(channel.id);
+  });
+
   it('schedules bounded recovery for a coordinator-reported stream interruption', async () => {
     const { channel, job } = await failedReply({
       error: {

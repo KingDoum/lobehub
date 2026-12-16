@@ -47,4 +47,19 @@ describe('wakeChannel without QStash', () => {
     expect(advance).toHaveBeenCalledWith('chn_000000000002');
     error.mockRestore();
   });
+
+  it('keeps a later wake from hiding an earlier recovery deadline', async () => {
+    const { registerLocalChannelAdvance, wakeChannel } = await import('./queue');
+    const advance = vi.fn().mockResolvedValue(undefined);
+    registerLocalChannelAdvance(advance);
+
+    await wakeChannel('chn_000000000003', 60_000);
+    await wakeChannel('chn_000000000003', 15_000);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(advance).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(advance).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(advance).toHaveBeenCalledTimes(2);
+  });
 });

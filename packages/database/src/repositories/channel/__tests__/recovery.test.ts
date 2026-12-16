@@ -6,9 +6,11 @@ import { getTestDB } from '../../../core/getTestDB';
 import {
   agentOperations,
   channelJobs,
+  channelMemberGrants,
   channelMessages,
   channelThreads,
   channels,
+  devices,
 } from '../../../schemas';
 import { ChannelExecutionRepository } from '..';
 import {
@@ -209,9 +211,96 @@ describe('Bounded automatic Channel recovery', () => {
     ).resolves.toMatchObject({ reason: 'ineligible', notified: false });
 
     await execution.releaseWriter(channel.id, original.id);
+    expect(await jobById(db, original.id)).toMatchObject({ recoveryState: 'pending' });
+    await expect(
+      recovery.exhaustRecovery(channel.id, original.id, { failure, maxAttempts: 3 }),
+    ).resolves.toMatchObject({ changed: true, commanderNotified: true });
     await expect(
       recovery.notifyRecoveryCommander(channel.id, original.id, { automatic: true }),
+    ).resolves.toMatchObject({ reason: 'already_notified', notified: false });
+  });
+
+  it('persists an unevaluated release so a restarted worker can schedule it', async () => {
+    const { channel, original } = await interruptedReply(undefined, { released: false });
+
+    await execution.releaseWriter(channel.id, original.id);
+    expect(await jobById(db, original.id)).toMatchObject({
+      recoveryAttempt: 0,
+      recoveryState: 'pending',
+      status: 'failed',
+      writerHeld: false,
+    });
+
+    const restarted = new ChannelRecoveryExecutionRepository(db);
+    expect((await restarted.pendingEvaluations(channel.id)).map(({ id }) => id)).toContain(
+      original.id,
+    );
+    await restarted.scheduleRecovery(channel.id, original.id, {
+      ...policy,
+      now: dueAt(),
+    });
+    expect((await execution.claim(channel.id, original.id, lease))?.job).toMatchObject({
+      recoveryAttempt: 1,
+      recoveryState: 'active',
+      topicId: original.topicId,
+    });
+  });
+
+  it('gives a retired dispatch reservation the same durable recovery handoff', async () => {
+    const team = await fixture.createTeamChannel();
+    const agent = await fixture.addAgent(team.channel.id, 'Coder');
+    const request = await team.asOwner.send(team.channel.id, {
+      content: 'Reserve and retire',
+      mentions: [agent.id],
+      requestKey: crypto.randomUUID(),
+      routing: 'fallback',
+    });
+    const [queued] = await jobsOf(db, request.id);
+    const original = (await execution.claim(team.channel.id, queued.id, lease))!.job;
+
+    await expect(
+      execution.retireReservation(team.channel.id, queued.id, {
+        message: 'stream disconnected before starting',
+        type: 'ProviderStreamInterrupted',
+      }),
+    ).resolves.toBe('error');
+
+    const restarted = new ChannelRecoveryExecutionRepository(db);
+    expect(await jobById(db, queued.id)).toMatchObject({
+      recoveryState: 'pending',
+      status: 'failed',
+      writerHeld: false,
+    });
+    expect((await restarted.pendingEvaluations(team.channel.id)).map(({ id }) => id)).toContain(
+      original.id,
+    );
+  });
+
+  it('only notifies the commander for a failed job that entered recovery', async () => {
+    const queued = await interruptedReply();
+    const ordinaryMessage = await queued.asOwner.send(queued.channel.id, {
+      content: 'Ordinary queued reply',
+      mentions: [queued.agent.id],
+      requestKey: crypto.randomUUID(),
+      routing: 'fallback',
+    });
+    const [queuedJob] = await jobsOf(db, ordinaryMessage.id);
+    await expect(
+      recovery.notifyRecoveryCommander(queued.channel.id, queuedJob.id),
+    ).resolves.toMatchObject({ notified: false, reason: 'ineligible' });
+
+    const commander = await fixture.addAgent(queued.channel.id, 'Commander');
+    await db
+      .update(channels)
+      .set({ metadata: { inviterAgentId: commander.agentId } })
+      .where(eq(channels.id, queued.channel.id));
+    await recovery.scheduleRecovery(queued.channel.id, queued.original.id, policy);
+    await expect(
+      recovery.notifyRecoveryCommander(queued.channel.id, queued.original.id),
     ).resolves.toMatchObject({ notified: true });
+    await expect(
+      recovery.notifyRecoveryCommander(queued.channel.id, queued.original.id),
+    ).resolves.toMatchObject({ notified: false, reason: 'already_notified' });
   });
 
   it('recovers ordinary Channel Threads in their original branch', async () => {
@@ -292,12 +381,16 @@ describe('Bounded automatic Channel recovery', () => {
       await failAgain(channel.id, original.id);
     }
 
-    expect(
-      await recovery.scheduleRecovery(channel.id, original.id, {
+    await expect(
+      recovery.scheduleRecovery(channel.id, original.id, {
         ...policy,
         now: new Date(),
       }),
-    ).toMatchObject({ attempt: 3, state: 'exhausted' });
+    ).resolves.toMatchObject({
+      attempt: 3,
+      commanderNotified: true,
+      state: 'exhausted',
+    });
     expect(await jobById(db, original.id)).toMatchObject({
       recoveryAttempt: 3,
       recoveryExhaustedAt: expect.any(Date),
@@ -306,13 +399,9 @@ describe('Bounded automatic Channel recovery', () => {
       status: 'failed',
     });
 
-    const first = await recovery.notifyRecoveryCommander(channel.id, original.id, {
-      automatic: true,
-    });
     const repeated = await recovery.notifyRecoveryCommander(channel.id, original.id, {
       automatic: true,
     });
-    expect(first).toMatchObject({ commanderMemberId: commander.id, notified: true });
     expect(repeated).toMatchObject({ notified: false, reason: 'already_notified' });
 
     const notices = (
@@ -436,7 +525,7 @@ describe('Bounded automatic Channel recovery', () => {
   it('recovers a project Thread without losing its worktree or task stage', async () => {
     const team = await fixture.createTeamChannel();
     const lead = await fixture.addAgent(team.channel.id, 'Lead');
-    await fixture.addAgent(team.channel.id, 'Codex工程师');
+    const engineer = await fixture.addAgent(team.channel.id, 'Codex工程师');
     await fixture.addAgent(team.channel.id, 'Codex审计官');
     await db
       .update(channels)
@@ -461,6 +550,14 @@ describe('Bounded automatic Channel recovery', () => {
       .from(channelThreads)
       .where(eq(channelThreads.id, original.threadId!));
     expect(failedThread.metadata?.projectTask?.stage).toBe('failed');
+    expect(
+      (
+        await db
+          .select()
+          .from(channelMessages)
+          .where(eq(channelMessages.channelId, team.channel.id))
+      ).filter((message) => message.requestKey?.startsWith('project-failure:')),
+    ).toEqual([]);
 
     await recovery.scheduleRecovery(team.channel.id, queued.id, {
       ...policy,
@@ -479,5 +576,215 @@ describe('Bounded automatic Channel recovery', () => {
       workingDirectory: original.workingDirectory,
     });
     expect(thread.metadata?.projectTask?.stage).toBe(original.manifest?.projectStage);
+
+    await execution.accepted(team.channel.id, queued.id);
+    await execution.saveDraft(
+      team.channel.id,
+      queued.id,
+      '【派单】 @Codex工程师 continue implementation',
+    );
+    const reply = await execution.publish(team.channel.id, queued.id);
+    await execution.releaseWriter(team.channel.id, queued.id);
+    await execution.deliverReplyMentions(team.channel.id, reply);
+    const [next] = await jobsOf(db, reply);
+    expect(next).toMatchObject({ memberId: engineer.id, threadId: original.threadId });
+    const [handedOff] = await db
+      .select()
+      .from(channelThreads)
+      .where(eq(channelThreads.id, original.threadId!));
+    expect(handedOff.metadata?.projectTask?.stage).toBe('development');
+  });
+
+  it('announces project takeover once after three failed automatic attempts', async () => {
+    const team = await fixture.createTeamChannel();
+    const lead = await fixture.addAgent(team.channel.id, 'Lead');
+    await fixture.addAgent(team.channel.id, 'Codex工程师');
+    await fixture.addAgent(team.channel.id, 'Codex审计官');
+    await db
+      .update(channels)
+      .set({ metadata: { coordinatorAgentId: lead.agentId, inviterAgentId: lead.agentId } })
+      .where(eq(channels.id, team.channel.id));
+    const request = await team.asOwner.send(team.channel.id, {
+      content: '【项目：RetryLoop】 finish the migration',
+      mentions: [lead.id],
+      requestKey: crypto.randomUUID(),
+      routing: 'fallback',
+    });
+    const [queued] = await jobsOf(db, request.id);
+    let current = (await execution.claim(team.channel.id, queued.id, lease))!.job;
+    const projectFailures = async () =>
+      (
+        await db
+          .select()
+          .from(channelMessages)
+          .where(eq(channelMessages.channelId, team.channel.id))
+      ).filter((message) => message.requestKey?.startsWith('project-failure:'));
+
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await execution.accepted(team.channel.id, current.id);
+      await execution.fail(team.channel.id, current.id, { message: 'stream disconnected' });
+      await execution.releaseWriter(team.channel.id, current.id);
+      await recovery.scheduleRecovery(team.channel.id, current.id, {
+        ...policy,
+        now: dueAt(policy.delaysMs[attempt - 1]),
+      });
+      expect(await projectFailures()).toEqual([]);
+      current = (await execution.claim(team.channel.id, current.id, lease))!.job;
+    }
+
+    await execution.accepted(team.channel.id, current.id);
+    await execution.fail(team.channel.id, current.id, { message: 'stream disconnected' });
+    await execution.releaseWriter(team.channel.id, current.id);
+    await expect(
+      recovery.scheduleRecovery(team.channel.id, current.id, policy),
+    ).resolves.toMatchObject({
+      attempt: 3,
+      state: 'exhausted',
+    });
+    const notices = await projectFailures();
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({
+      content: expect.stringContaining('任务异常中断'),
+      routingStatus: 'reply',
+      threadId: null,
+    });
+
+    await expect(
+      recovery.scheduleRecovery(team.channel.id, current.id, policy),
+    ).resolves.toMatchObject({
+      commanderNotified: false,
+      reason: 'already_terminal',
+      state: 'skipped',
+    });
+    expect(await projectFailures()).toHaveLength(1);
+    expect(await execution.claim(team.channel.id, current.id, lease)).toBeNull();
+  });
+
+  it('uses one commander takeover for a failed project worker', async () => {
+    const team = await fixture.createTeamChannel();
+    const lead = await fixture.addAgent(team.channel.id, 'Lead');
+    const engineer = await fixture.addAgent(team.channel.id, 'Codex工程师');
+    await fixture.addAgent(team.channel.id, 'Codex审计官');
+    await db
+      .update(channels)
+      .set({ metadata: { coordinatorAgentId: lead.agentId, inviterAgentId: lead.agentId } })
+      .where(eq(channels.id, team.channel.id));
+    const request = await team.asOwner.send(team.channel.id, {
+      content: '【项目：WorkerTakeover】 finish the migration',
+      mentions: [lead.id],
+      requestKey: crypto.randomUUID(),
+      routing: 'fallback',
+    });
+    const [queued] = await jobsOf(db, request.id);
+    await execution.claim(team.channel.id, queued.id, lease);
+    await execution.accepted(team.channel.id, queued.id);
+    await execution.saveDraft(
+      team.channel.id,
+      queued.id,
+      '【派单】 @Codex工程师 continue implementation',
+    );
+    const handoff = await execution.publish(team.channel.id, queued.id);
+    await execution.releaseWriter(team.channel.id, queued.id);
+    await execution.deliverReplyMentions(team.channel.id, handoff);
+    const [workerJob] = await jobsOf(db, handoff);
+    expect(workerJob.memberId).toBe(engineer.id);
+    let current = (await execution.claim(team.channel.id, workerJob.id, lease))!.job;
+
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await execution.accepted(team.channel.id, current.id);
+      await execution.fail(team.channel.id, current.id, { message: 'stream disconnected' });
+      await execution.releaseWriter(team.channel.id, current.id);
+      await recovery.scheduleRecovery(team.channel.id, current.id, {
+        ...policy,
+        now: dueAt(policy.delaysMs[attempt - 1]),
+      });
+      current = (await execution.claim(team.channel.id, current.id, lease))!.job;
+    }
+
+    await execution.accepted(team.channel.id, current.id);
+    await execution.fail(team.channel.id, current.id, { message: 'stream disconnected' });
+    await execution.releaseWriter(team.channel.id, current.id);
+    await expect(
+      recovery.scheduleRecovery(team.channel.id, current.id, policy),
+    ).resolves.toMatchObject({
+      commanderNotified: true,
+      state: 'exhausted',
+    });
+    const messages = await db
+      .select()
+      .from(channelMessages)
+      .where(eq(channelMessages.channelId, team.channel.id));
+    expect(
+      messages.filter((message) => message.requestKey?.startsWith('project-failure:')),
+    ).toEqual([]);
+    const takeover = messages.filter((message) =>
+      message.requestKey?.startsWith('recovery-commander:'),
+    );
+    expect(takeover).toHaveLength(1);
+    expect(takeover[0]).toMatchObject({
+      metadata: { recoveryNotice: { jobId: current.id } },
+      mentions: [lead.id],
+    });
+
+    await expect(
+      recovery.scheduleRecovery(team.channel.id, current.id, policy),
+    ).resolves.toMatchObject({ commanderNotified: false, state: 'skipped' });
+    expect(
+      (
+        await db
+          .select()
+          .from(channelMessages)
+          .where(eq(channelMessages.channelId, team.channel.id))
+      ).filter((message) => message.requestKey?.startsWith('recovery-commander:')),
+    ).toHaveLength(1);
+  });
+
+  it('validates a private device grant against the source checkout for a recovered worktree', async () => {
+    const team = await fixture.createTeamChannel();
+    await db.insert(devices).values({
+      deviceId: 'private-worktree-device',
+      identitySource: 'fallback',
+      userId: fixture.memberId,
+      visibility: 'private',
+      workspaceId: fixture.workspaceId,
+    });
+    const agent = await fixture.addAgent(
+      team.channel.id,
+      'Coder',
+      deviceConfig('/repo', 'private-worktree-device', fixture.memberId),
+    );
+    await db
+      .update(channelMemberGrants)
+      .set({ decidedAt: new Date(), status: 'approved' })
+      .where(eq(channelMemberGrants.memberId, agent.id));
+    const request = await team.asOwner.send(team.channel.id, {
+      content: '【项目：PrivateWorktree】 continue here',
+      mentions: [agent.id],
+      requestKey: crypto.randomUUID(),
+      routing: 'fallback',
+    });
+    const [queued] = await jobsOf(db, request.id);
+    expect(await execution.claim(team.channel.id, queued.id, lease)).toBeNull();
+    expect(await jobById(db, queued.id)).toMatchObject({ blockedCode: 'directory_locked' });
+
+    const candidate = await execution.worktreeCandidate(team.channel.id, queued.id);
+    await execution.assignWorktree(team.channel.id, candidate!, '/worktrees/private-project');
+    const original = (await execution.claim(team.channel.id, queued.id, lease))!.job;
+    expect(original.workingDirectory).toBe('/worktrees/private-project');
+    await execution.accepted(team.channel.id, queued.id);
+    await execution.fail(team.channel.id, queued.id, { message: 'stream disconnected' });
+    await execution.releaseWriter(team.channel.id, queued.id);
+    await recovery.scheduleRecovery(team.channel.id, queued.id, {
+      ...policy,
+      now: dueAt(),
+    });
+
+    const recovered = await execution.claim(team.channel.id, queued.id, lease);
+    expect(recovered?.job).toMatchObject({
+      blockedCode: null,
+      recoveryState: 'active',
+      workingDirectory: '/worktrees/private-project',
+    });
+    expect(recovered?.job.executionConfig?.workingDirectory).toBe('/worktrees/private-project');
   });
 });

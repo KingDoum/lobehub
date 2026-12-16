@@ -7,11 +7,18 @@ import type {
   ChannelMemberItem,
   ChannelThreadItem,
 } from '../../schemas';
-import { channelJobs, channelMembers, channelMessages, channelThreads } from '../../schemas';
+import {
+  channelJobs,
+  channelMembers,
+  channelMessages,
+  channelThreads,
+  channels,
+} from '../../schemas';
 import type { Transaction } from '../../type';
 import { appendMessage, deliver } from './delivery';
 import { ChannelError } from './error';
 import { channelCollaborationPolicy } from './policy';
+import { announceProjectTaskFailure } from './projectTask';
 import { audit } from './transaction';
 import { advanceOperation, releaseOutcome } from './writer';
 
@@ -34,17 +41,20 @@ export interface ScheduleChannelRecoveryInput {
 export type ScheduleChannelRecoveryResult =
   | {
       attempt: number;
+      commanderNotified: boolean;
       delayMs: number;
       job: ChannelJobItem;
       state: 'scheduled';
     }
   | {
       attempt: number;
+      commanderNotified: boolean;
       job: ChannelJobItem;
       nested: boolean;
       state: 'exhausted';
     }
   | {
+      commanderNotified?: boolean;
       reason: 'already_scheduled' | 'already_terminal' | 'disabled' | 'not_failed' | 'stopped';
       state: 'skipped';
     };
@@ -112,6 +122,7 @@ export const releaseChannelWriter = async (tx: Transaction, job: ChannelJobItem)
         : {
             leaseExpiresAt: null,
             leaseOwner: null,
+            ...channelRecoveryEvaluationFields(job, status),
             publicationRevoked: outcome.revoke || job.publicationRevoked,
             status,
             writerHeld: false,
@@ -127,6 +138,38 @@ export const releaseChannelWriter = async (tx: Transaction, job: ChannelJobItem)
 export const channelRecoverySuccessFields = (job: Pick<ChannelJobItem, 'recoveryAttempt'>) =>
   job.recoveryAttempt > 0 ? { recoveryNextAt: null, recoveryState: 'succeeded' as const } : {};
 
+/** A failed physical release becomes the durable input to recovery evaluation. */
+export const channelRecoveryEvaluationFields = (
+  job: Pick<ChannelJobItem, 'recoveryCommanderNotifiedAt' | 'recoveryState'>,
+  status: ChannelJobItem['status'],
+) =>
+  status === 'failed' &&
+  (!job.recoveryState ||
+    job.recoveryState === 'active' ||
+    (job.recoveryState === 'exhausted' && !job.recoveryCommanderNotifiedAt))
+    ? { recoveryState: 'pending' as const }
+    : {};
+
+/** A failed release awaits this evaluation. Only the current Channel worker may clear it. */
+export const clearPendingChannelRecovery = async (
+  tx: Transaction,
+  channelId: string,
+  jobId: string,
+) => {
+  const [job] = await tx
+    .select({ recoveryState: channelJobs.recoveryState })
+    .from(channelJobs)
+    .where(and(eq(channelJobs.channelId, channelId), eq(channelJobs.id, jobId)));
+  if (!job || job.recoveryState !== 'pending') return false;
+  await tx
+    .update(channelJobs)
+    .set({ recoveryNextAt: null, recoveryState: null })
+    .where(eq(channelJobs.id, jobId));
+  await announceProjectTaskFailure(tx, channelId, jobId);
+  await audit(tx, channelId, 'job_recovery_evaluated', jobId, { recoverable: false });
+  return true;
+};
+
 const isNestedRecoveryNotice = async (
   tx: Transaction,
   channelId: string,
@@ -139,6 +182,12 @@ const isNestedRecoveryNotice = async (
     .limit(1);
   return !!request?.metadata?.recoveryNotice;
 };
+
+async function notifyExhaustedCommander(tx: Transaction, channelId: string, jobId: string) {
+  const [channel] = await tx.select().from(channels).where(eq(channels.id, channelId));
+  if (!channel) return { notified: false as const, reason: 'ineligible' as const };
+  return notifyChannelRecoveryCommander(tx, channel, jobId, { automatic: true });
+}
 
 export const scheduleChannelRecovery = async (
   tx: Transaction,
@@ -154,9 +203,38 @@ export const scheduleChannelRecovery = async (
   if (job.status !== 'failed' || job.publishedMessageId)
     return { reason: 'not_failed', state: 'skipped' };
   if (job.recoveryState === 'stopped') return { reason: 'stopped', state: 'skipped' };
-  if (job.recoveryState && recoveryTerminalStates.has(job.recoveryState))
-    return { reason: 'already_terminal', state: 'skipped' };
-  if (input.maxAttempts <= 0) return { reason: 'disabled', state: 'skipped' };
+  if (job.recoveryState && recoveryTerminalStates.has(job.recoveryState)) {
+    const exhausted = job.recoveryState === 'exhausted';
+    const notification =
+      exhausted && !job.writerHeld
+        ? await notifyExhaustedCommander(tx, channelId, jobId)
+        : undefined;
+    const commanderNotified = notification?.notified ?? false;
+    if (
+      exhausted &&
+      notification &&
+      !notification.notified &&
+      notification.reason !== 'already_notified'
+    )
+      await announceProjectTaskFailure(tx, channelId, jobId);
+    return { commanderNotified, reason: 'already_terminal', state: 'skipped' };
+  }
+  if (input.maxAttempts <= 0) {
+    if (job.recoveryState === 'pending') {
+      await tx
+        .update(channelJobs)
+        .set({
+          ...failureFields(input.failure),
+          recoveryMaxAttempts: 0,
+          recoveryNextAt: null,
+          recoveryState: null,
+        })
+        .where(eq(channelJobs.id, job.id));
+      await audit(tx, channelId, 'job_recovery_evaluated', job.id, { recovery: 'disabled' });
+    }
+    if (!job.writerHeld) await announceProjectTaskFailure(tx, channelId, job.id);
+    return { reason: 'disabled', state: 'skipped' };
+  }
   if (job.writerHeld && job.recoveryState === 'scheduled')
     return { reason: 'already_scheduled', state: 'skipped' };
 
@@ -179,7 +257,19 @@ export const scheduleChannelRecovery = async (
       attempt: job.recoveryAttempt,
       maxAttempts: input.maxAttempts,
     });
-    return { attempt: job.recoveryAttempt, job: exhausted, nested, state: 'exhausted' };
+    const notification = !job.writerHeld
+      ? await notifyExhaustedCommander(tx, channelId, job.id)
+      : undefined;
+    const commanderNotified = notification?.notified ?? false;
+    if (notification && !notification.notified && notification.reason !== 'already_notified')
+      await announceProjectTaskFailure(tx, channelId, job.id);
+    return {
+      attempt: job.recoveryAttempt,
+      commanderNotified,
+      job: exhausted,
+      nested,
+      state: 'exhausted',
+    };
   }
 
   const delayMs = input.delaysMs[Math.min(attempt - 1, input.delaysMs.length - 1)] ?? 0;
@@ -210,7 +300,7 @@ export const scheduleChannelRecovery = async (
       workingDirectory: scheduled.workingDirectory,
       waitingForWriter: true,
     });
-    return { attempt, delayMs, job: scheduled, state: 'scheduled' };
+    return { attempt, commanderNotified: false, delayMs, job: scheduled, state: 'scheduled' };
   }
 
   const [scheduled] = await tx
@@ -249,7 +339,7 @@ export const scheduleChannelRecovery = async (
     topicId: scheduled.topicId,
     workingDirectory: scheduled.workingDirectory,
   });
-  return { attempt, delayMs, job: scheduled, state: 'scheduled' };
+  return { attempt, commanderNotified: false, delayMs, job: scheduled, state: 'scheduled' };
 };
 
 export const exhaustChannelRecovery = async (
@@ -261,20 +351,44 @@ export const exhaustChannelRecovery = async (
     maxAttempts: number;
     now?: Date;
   },
-): Promise<{ changed: boolean; nested: boolean }> => {
+): Promise<{ changed: boolean; commanderNotified: boolean; nested: boolean }> => {
   const [job] = await tx
     .select()
     .from(channelJobs)
     .where(and(eq(channelJobs.channelId, channelId), eq(channelJobs.id, jobId)));
+  if (job?.recoveryState === 'exhausted') {
+    const nested = await isNestedRecoveryNotice(tx, channelId, job.messageId);
+    const notification = !job.writerHeld
+      ? await notifyExhaustedCommander(tx, channelId, job.id)
+      : undefined;
+    const commanderNotified = notification?.notified ?? false;
+    if (notification && !notification.notified && notification.reason !== 'already_notified')
+      await announceProjectTaskFailure(tx, channelId, job.id);
+    return { changed: false, commanderNotified, nested };
+  }
+  if (job?.recoveryState === 'pending' && job.recoveryAttempt <= 0) {
+    const nested = await isNestedRecoveryNotice(tx, channelId, job.messageId);
+    await tx
+      .update(channelJobs)
+      .set({
+        ...failureFields(input.failure),
+        recoveryMaxAttempts: input.maxAttempts,
+        recoveryNextAt: null,
+        recoveryState: null,
+      })
+      .where(eq(channelJobs.id, job.id));
+    await audit(tx, channelId, 'job_recovery_evaluated', job.id, { recoverable: false });
+    await announceProjectTaskFailure(tx, channelId, job.id);
+    return { changed: false, commanderNotified: false, nested };
+  }
   if (
     !job ||
     job.status !== 'failed' ||
     job.recoveryAttempt <= 0 ||
-    job.recoveryState === 'exhausted' ||
     job.recoveryState === 'stopped' ||
     job.recoveryState === 'succeeded'
   )
-    return { changed: false, nested: false };
+    return { changed: false, commanderNotified: false, nested: false };
   const nested = await isNestedRecoveryNotice(tx, channelId, job.messageId);
   await tx
     .update(channelJobs)
@@ -291,7 +405,13 @@ export const exhaustChannelRecovery = async (
     maxAttempts: input.maxAttempts,
     nonRetryable: true,
   });
-  return { changed: true, nested };
+  const notification = !job.writerHeld
+    ? await notifyExhaustedCommander(tx, channelId, job.id)
+    : undefined;
+  const commanderNotified = notification?.notified ?? false;
+  if (notification && !notification.notified && notification.reason !== 'already_notified')
+    await announceProjectTaskFailure(tx, channelId, job.id);
+  return { changed: true, commanderNotified, nested };
 };
 
 const resumeFields = () => ({
@@ -472,7 +592,8 @@ export const notifyChannelRecoveryCommander = async (
     job.writerHeld ||
     job.status === 'running' ||
     job.status === 'completed' ||
-    job.recoveryState === 'succeeded'
+    !job.recoveryState ||
+    !['active', 'exhausted', 'scheduled', 'stopped'].includes(job.recoveryState)
   )
     return { notified: false, reason: 'ineligible' };
   if (job.recoveryCommanderNotifiedAt) return { notified: false, reason: 'already_notified' };

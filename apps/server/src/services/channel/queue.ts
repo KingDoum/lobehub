@@ -20,7 +20,11 @@ export const wakeChannel = async (channelId: string, delay = 0) => {
   const queue = new QueueService();
   const local = queue.getImpl();
   if (local instanceof LocalQueueServiceImpl) {
-    const key = `${channelId}:${delay ? 'reconcile' : 'now'}`;
+    const dueAt = Date.now() + delay;
+    // Keep each delayed deadline, so an earlier recovery is not hidden behind a later wake.
+    // Calls for the same second share one timer and the database still enforces each job's due
+    // time when that wake advances the Channel.
+    const key = `${channelId}:${delay ? `reconcile:${Math.floor(dueAt / 1000)}` : 'now'}`;
     if (localWakeups.has(key)) return key;
     localWakeups.set(
       key,
@@ -40,7 +44,9 @@ export const wakeChannel = async (channelId: string, delay = 0) => {
   return queue.scheduleMessage({
     delay,
     ...(delay
-      ? { deduplicationId: `channel:${channelId}:${Math.floor((Date.now() + delay) / 60_000)}` }
+      ? {
+          deduplicationId: `channel:${channelId}:${Math.floor((Date.now() + delay) / 1000)}`,
+        }
       : {}),
     endpoint: new URL(
       '/api/agent/channel/advance',

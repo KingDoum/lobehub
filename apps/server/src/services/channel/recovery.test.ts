@@ -79,4 +79,17 @@ describe('Whether a failed Channel reply may recover automatically', () => {
   ] as const)('never retries %s', (_name, evidence, kind) => {
     expect(isRecoverableChannelFailure(evidence, { kind, retryable: true })).toBe(false);
   });
+
+  it.each([
+    'stream disconnected before completion; cancelled by user',
+    'stream disconnected before completion; 403 权限不足',
+    'stream disconnected before completion; insufficient_quota',
+  ])('does not let a transient prefix mask a terminal condition: %s', (message) => {
+    expect(
+      isRecoverableChannelFailure(facts({ message, retryable: true }), {
+        kind: 'network',
+        retryable: true,
+      }),
+    ).toBe(false);
+  });
 });

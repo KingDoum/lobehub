@@ -10,6 +10,7 @@ import { channelActions } from '@/store/channel';
 const RECOVERY_LABEL_KEYS = {
   active: 'recovery.active',
   exhausted: 'recovery.exhausted',
+  pending: 'recovery.pending',
   scheduled: 'recovery.scheduled',
   stopped: 'recovery.stopped',
   succeeded: 'recovery.succeeded',
@@ -62,7 +63,7 @@ export const RecoveryStatus = ({
     job.canManageRecovery && recovery.state === 'scheduled' && !!recovery.nextAttemptAt;
   const canNotify =
     job.canManageRecovery &&
-    recovery.state !== 'succeeded' &&
+    ['active', 'exhausted', 'scheduled', 'stopped'].includes(recovery.state) &&
     !recovery.commanderNotifiedAt &&
     job.status !== 'completed';
 

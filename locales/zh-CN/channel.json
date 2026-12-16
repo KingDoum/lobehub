@@ -279,6 +279,7 @@
   "recovery.exhausted": "自动恢复已耗尽",
   "recovery.nextAttempt": "下次恢复 {{time}}",
   "recovery.notifyCommander": "通知指挥官",
+  "recovery.pending": "正在检查自动恢复",
   "recovery.scheduled": "已安排自动恢复",
   "recovery.stop": "停止恢复",
   "recovery.stopped": "恢复已停止",

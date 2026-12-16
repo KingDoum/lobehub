@@ -96,6 +96,7 @@ const coordinator = (count = 3, recovering = false, members: unknown[] = []) => 
   const select = vi
     .fn()
     .mockReturnValueOnce(query([{ id: 'channel', workspaceId: null }]))
+    .mockReturnValueOnce(query([]))
     .mockReturnValueOnce(query(members));
   return new ChannelCoordinator({ select } as never);
 };
@@ -312,14 +313,20 @@ describe('Channel concurrent startup', () => {
       inFlight: [],
     });
     const query = (rows: unknown[]) => {
-      const result = Object.assign(Promise.resolve(rows), { from: vi.fn(), where: vi.fn() });
-      result.from.mockReturnValue(result);
-      result.where.mockReturnValue(result);
+      const result = Object.assign(Promise.resolve(rows), {
+        from: vi.fn(),
+        limit: vi.fn(),
+        orderBy: vi.fn(),
+        where: vi.fn(),
+      });
+      for (const method of ['from', 'where', 'orderBy', 'limit'] as const)
+        result[method].mockReturnValue(result);
       return result;
     };
     const select = vi
       .fn()
       .mockReturnValueOnce(query([{ id: 'channel', workspaceId: 'workspace' }]))
+      .mockReturnValueOnce(query([]))
       .mockReturnValueOnce(query([{ config: {}, id: 'agent' }]))
       .mockReturnValueOnce(query([{ userId: 'requester' }]));
     getScopedOnlineDevices.mockResolvedValue([{ deviceId: 'agent-device', online: false }]);

@@ -418,7 +418,8 @@ export type ChannelJobStatus =
   'cancelled' | 'completed' | 'failed' | 'merged' | 'queued' | 'running' | 'silent';
 
 /** Lifecycle of the bounded automatic recovery of a failed Channel reply. */
-export type ChannelRecoveryState = 'active' | 'exhausted' | 'scheduled' | 'stopped' | 'succeeded';
+export type ChannelRecoveryState =
+  'active' | 'exhausted' | 'pending' | 'scheduled' | 'stopped' | 'succeeded';
 
 /** Public, persisted recovery state of one Channel reply. */
 export interface ChannelJobRecovery {

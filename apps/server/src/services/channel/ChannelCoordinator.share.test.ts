@@ -144,6 +144,7 @@ const coordinator = () => {
     .mockReturnValueOnce(
       query([{ id: 'channel', projectId: 'visitor-project', workspaceId: null }]),
     )
+    .mockReturnValueOnce(query([]))
     .mockReturnValueOnce(query([]));
   return new ChannelCoordinator({ select } as never);
 };

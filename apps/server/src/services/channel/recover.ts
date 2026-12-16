@@ -23,6 +23,7 @@ export const recoverChannels = async (db: LobeChatDatabase) => {
             eq(channelJobs.status, 'queued'),
             eq(channelJobs.status, 'running'),
             eq(channelJobs.writerHeld, true),
+            eq(channelJobs.recoveryState, 'pending'),
           ),
         ),
       )

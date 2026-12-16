@@ -1,10 +1,11 @@
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 
 import { channelJobs } from '../../schemas';
 import type { LobeChatDatabase } from '../../type';
 import { ChannelError } from './error';
 import { ChannelRepository } from './index';
 import {
+  clearPendingChannelRecovery,
   continueChannelRecovery,
   exhaustChannelRecovery,
   notifyChannelRecoveryCommander,
@@ -91,4 +92,22 @@ export class ChannelRecoveryExecutionRepository {
     withChannelLock(this.db, channelId, (tx, channel) =>
       notifyChannelRecoveryCommander(tx, channel, jobId, options),
     );
+
+  /** Failed releases whose recovery classification may have been interrupted before reporting. */
+  pendingEvaluations = (channelId: string) =>
+    this.db
+      .select({ id: channelJobs.id })
+      .from(channelJobs)
+      .where(
+        and(
+          eq(channelJobs.channelId, channelId),
+          eq(channelJobs.recoveryState, 'pending'),
+          eq(channelJobs.writerHeld, false),
+        ),
+      )
+      .orderBy(asc(channelJobs.updatedAt))
+      .limit(100);
+
+  clearPendingEvaluation = (channelId: string, jobId: string) =>
+    withChannelLock(this.db, channelId, (tx) => clearPendingChannelRecovery(tx, channelId, jobId));
 }
