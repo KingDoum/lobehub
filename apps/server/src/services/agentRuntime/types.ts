@@ -616,6 +616,8 @@ export interface OperationCreationParams {
   deviceAccessPolicy?: { canUseDevice: boolean; reason: DeviceAccessReason };
   /** Device system info for placeholder variable replacement in Local System systemRole */
   deviceSystemInfo?: Record<string, string>;
+  /** Keep local-system and AUV disabled across native device switches. */
+  disableLocalSystem?: boolean;
   /** Tri-state disabled plugin identifiers, kept on `state.world` for the context rules. */
   disabledPluginIds?: string[];
   /** Discord context for injecting channel/guild info into agent system message */

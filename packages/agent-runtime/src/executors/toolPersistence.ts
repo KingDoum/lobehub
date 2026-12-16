@@ -40,7 +40,8 @@ const getErrorMessage = (error: unknown): string => {
 
 // Execution-entry denial is free; withholding an already executed result is not.
 export const isBlockedBeforeExecution = (result: ToolRunResult) =>
-  result.state?.type === 'blocked' && result.state.phase !== 'afterToolCall';
+  result.resultBlocked === true ||
+  (result.state?.type === 'blocked' && result.state.phase !== 'afterToolCall');
 
 export const toolResultMetadata = (result: ToolRunResult) => ({
   toolExecutionTimeMs: result.executionTime ?? 0,

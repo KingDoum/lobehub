@@ -228,7 +228,7 @@ export async function prepareStepInput(
   // nothing and puts the device's working directory and system info into
   // the prompt variables (`serverCallLlmContextBuilder`).
   //
-  // A run whose plan still leaves the device open (unrouted, not locked)
+  // A run whose plan still leaves the device open or switchable
   // keeps the remote-device picker for its whole lifetime, so it must keep
   // following it: re-read on every step and let the latest activation win.
   // Binding only once made every later `activateDevice` report success
@@ -252,7 +252,22 @@ export async function prepareStepInput(
       currentState,
       canReuseEntryMessages ? stepEntryMessages : undefined,
     );
-    if (deviceContext && deviceContext.activeDeviceId !== currentState.binding?.device?.id) {
+    if (deviceContext?.status === 'unavailable') {
+      // The selected target cannot be verified. Keep the previous target out
+      // of the execution context so a failed switch never falls back to it.
+      currentState.binding = { ...currentState.binding, device: undefined };
+      currentState.principal = {
+        ...currentState.principal,
+        actor: { ...currentState.principal?.actor, deviceScope: undefined },
+      };
+      log(
+        '[%s][%d] Pre-step: selected device %s unavailable (%s)',
+        operationId,
+        stepIndex,
+        deviceContext.deviceId,
+        deviceContext.reason,
+      );
+    } else if (deviceContext) {
       currentState.binding = {
         ...currentState.binding,
         device: {

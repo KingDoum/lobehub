@@ -21,6 +21,7 @@ import type { ExecutionPlan } from '@/helpers/executionTarget';
 import type { RuntimeExecutorContext } from '../context';
 import { buildToolDiscoveryConfig, log } from '../executorHelpers';
 import { resolveRunActiveDeviceId } from '../executors/resolveRunActiveDeviceId';
+import { refreshDeviceTools } from './refreshDeviceTools';
 
 export interface ServerCallLlmTooling {
   /**
@@ -110,6 +111,7 @@ export const resolveServerCallLlmTooling = (
     state.activatedStepTools ?? [],
     allowedToolNames,
   );
+  resolved = refreshDeviceTools(resolved, state, allowedToolNames);
 
   // Resolved per step (not once per operation) so tools the activator loads
   // mid-run are covered too.

@@ -228,7 +228,7 @@ export interface OperationPrepResult {
   allMessages: any[];
   /** Full manifests of tools this run starts narrowed (`OperationToolSet.deferredManifestMap`). */
   deferredManifestMap?: Record<string, LobeToolManifest>;
-  deviceSystemInfo: Record<string, string>;
+  deviceSystemInfo: Record<string, any>;
   expertise?: Awaited<ReturnType<typeof buildExpertiseContextSnapshot>>;
   initialContext: AgentRuntimeContext;
   operationSkillSet?: OperationSkillSet;
@@ -515,7 +515,7 @@ export const prepareOperation = async (
   // belong in this helper, not in the activeDeviceId resolution block.
   const fetchDeviceSystemInfoForTemplate = async (
     deviceId: string | undefined,
-  ): Promise<Record<string, string>> => {
+  ): Promise<Record<string, any>> => {
     if (!deviceId) return {};
     try {
       // Tool discovery already asked this device for the same answer earlier
@@ -546,6 +546,7 @@ export const prepareOperation = async (
         // Keep the syntax guidance consistent with the shell named above —
         // the system role references both placeholders in one sentence.
         shellSyntaxGuidance: getShellSyntaxGuidance(defaultShell),
+        supportedTools: systemInfo.supportedTools,
         userDataPath: systemInfo.userDataPath,
         videosPath: systemInfo.videosPath,
         // `workingDirectory` is intentionally NOT taken from the live device
@@ -556,7 +557,7 @@ export const prepareOperation = async (
       };
       return Object.fromEntries(
         Object.entries(reported).filter(([, value]) => value !== undefined),
-      ) as Record<string, string>;
+      ) as Record<string, any>;
     } catch (error) {
       log('execAgent: failed to fetch device system info: %O', error);
       return {};

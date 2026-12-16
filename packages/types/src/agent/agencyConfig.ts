@@ -508,7 +508,16 @@ export type ExecutionPlanUnroutedReason =
  * applied; degraded to `none` when device access is denied) — consumers must
  * read it instead of re-resolving `agencyConfig.executionTarget`.
  */
-export type ExecutionPlan = { target: DeviceExecutionTarget } &
+export type ExecutionPlan = {
+  /**
+   * The native Agent may choose another device after this plan was resolved.
+   * This is separate from `kind`: a routed device can still be a starting
+   * point, while an explicit device, fixed workspace policy, visitor or bot
+   * remains locked to the one it was resolved to.
+   */
+  deviceSwitching?: 'allowed';
+  target: DeviceExecutionTarget;
+} &
   /** route execution / device tools to this device (the local machine is a registered device) */
   (
     | { deviceId: string; kind: 'device' }

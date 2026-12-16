@@ -964,6 +964,7 @@ export const execAgentTurn = async (
         botPlatformContext,
         clientIp,
         disabledPluginIds,
+        disableLocalSystem,
         discordContext,
         enableExpertise,
         additionalContexts,

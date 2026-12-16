@@ -34,13 +34,14 @@ const deps = {
   userId: 'user-1',
 } as any;
 
-const ctx = (agencyConfig: Record<string, unknown>) =>
+const ctx = (agencyConfig: Record<string, unknown>, overrides: Record<string, unknown> = {}) =>
   ({
     agentConfig: { agencyConfig },
     assistantMessageId: 'asst-1',
     canUseDevice: true,
     runFacts: { deviceSystemInfo: mocks.deviceSystemInfo },
     topicId: 'topic-1',
+    ...overrides,
   }) as any;
 
 const input = (overrides: Record<string, unknown> = {}) =>
@@ -108,6 +109,66 @@ describe('resolveDevicePlan — web default for an agent with no stored target',
       devices,
     );
     expect(visitor.executionPlan).toEqual({ kind: 'none', target: 'none' });
+  });
+});
+
+describe('resolveDevicePlan — device switching boundary', () => {
+  const devices = {
+    gatewayConfigured: true,
+    onlineDevices: [online('nas'), online('work')],
+  };
+  const routedAuto = (overrides: Record<string, unknown> = {}) =>
+    ctx(
+      { executionTarget: 'auto' },
+      {
+        userMessageMetadata: { sourceDevice: { id: 'nas' } },
+        ...overrides,
+      },
+    );
+
+  it('allows a first-party native auto run to keep choosing devices', async () => {
+    const result = await resolveDevicePlan(
+      deps,
+      ctx({ executionTarget: 'auto' }, { userMessageMetadata: { sourceDevice: { id: 'nas' } } }),
+      input(),
+      devices,
+    );
+
+    expect(result.executionPlan).toEqual({
+      deviceId: 'nas',
+      deviceSwitching: 'allowed',
+      kind: 'device',
+      target: 'auto',
+    });
+    expect(result.deviceLocked).toBe(false);
+  });
+
+  it.each([
+    {
+      context: routedAuto(),
+      name: 'fixed policy',
+      runInput: input({ isFixedDeviceTarget: true }),
+    },
+    {
+      context: routedAuto({ shareGate: { shareConfig: { toolGrants: [] } } }),
+      name: 'share visitor',
+      runInput: input(),
+    },
+    {
+      context: routedAuto(),
+      name: 'external bot',
+      runInput: input({ botContext: { platform: 'test' } }),
+    },
+    {
+      context: routedAuto(),
+      name: 'explicitly pinned topic',
+      runInput: input({ topicBoundDeviceId: 'work' }),
+    },
+  ])('does not open switching for a $name', async ({ context, runInput }) => {
+    const result = await resolveDevicePlan(deps, context, runInput, devices);
+
+    expect(result.executionPlan).not.toHaveProperty('deviceSwitching');
+    expect(result.deviceLocked).toBe(true);
   });
 });
 

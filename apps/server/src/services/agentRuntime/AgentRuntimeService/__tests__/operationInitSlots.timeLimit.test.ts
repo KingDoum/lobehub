@@ -33,3 +33,11 @@ describe('buildPreInitState time limit', () => {
     expect(buildPreInitState({ ...baseParams, timeLimitMs: 0 }, {}).timeLimit).toBeUndefined();
   });
 });
+
+describe('buildPreInitState permissions', () => {
+  it('freezes disableLocalSystem in the run policy snapshot', () => {
+    const state = buildPreInitState({ ...baseParams, disableLocalSystem: true }, {});
+
+    expect(state.principal?.policy?.disableLocalSystem).toBe(true);
+  });
+});

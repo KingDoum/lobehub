@@ -245,6 +245,16 @@ describe('AiAgentService.execAgent - device tool pipeline ()', () => {
   });
 
   describe('RemoteDevice flows through ToolsEngine pipeline', () => {
+    it('carries startup-disabled local tools into the operation permission snapshot', async () => {
+      mockGetAgentConfig.mockResolvedValue(createBaseAgentConfig());
+
+      await service.execAgent({ agentId: 'agent-1', disableLocalSystem: true, prompt: 'Hello' });
+
+      expect(mockCreateOperation).toHaveBeenCalledWith(
+        expect.objectContaining({ disableLocalSystem: true }),
+      );
+    });
+
     it('should defer the RemoteDevice schema on the first turn', async () => {
       mockGetAgentConfig.mockResolvedValue(createBaseAgentConfig());
 
@@ -696,6 +706,7 @@ describe('AiAgentService.execAgent - device tool pipeline ()', () => {
       homePath: '/Users/me',
       musicPath: '/Users/me/Music',
       picturesPath: '/Users/me/Pictures',
+      supportedTools: [AuvManifest.identifier],
       userDataPath: '/Users/me/Library/Application Support',
       videosPath: '/Users/me/Movies',
       workingDirectory: '/',
@@ -745,6 +756,7 @@ describe('AiAgentService.execAgent - device tool pipeline ()', () => {
         homePath: '/Users/me',
         hostname: 'workspace-mac',
         platform: 'darwin',
+        supportedTools: [AuvManifest.identifier],
       });
     });
 

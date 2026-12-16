@@ -546,3 +546,58 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 **rebase 风险**：中。`recordMentions` 与 `detectMissedHandoff` 是上游 `execution.ts` 的活跃区域，冲突时以「先补唤醒、后收口」的顺序约束为准。
 
 **回退**：`handoffDetection` 默认关闭；不配置 `CHANNEL_*` 时策略解析等于原常量。
+
+## P-24 原生 Agent 会话内切换设备
+
+原生 Agent 在 `auto` 模式下可以保持一个会话，通过现有 `activateDevice` 在设备间切换。显式设备、topic 固定设备、工作区固定策略、分享访客和外部 Bot 不获得该能力。
+
+**文件**：`packages/types/src/agent/{agencyConfig,executionTargetRules}.ts`、`src/helpers/executionTarget.ts`、`apps/server/src/services/aiAgent/pipeline/toolDiscovery/devicePlan.ts`、`apps/server/src/services/aiAgent/pipeline/approvalResume.ts`、`apps/server/src/services/agentRuntime/HumanInterventionHandler.ts`、`apps/server/src/services/agentRuntime/AgentRuntimeService/{resolveActivatedDeviceContext.ts,executeStep/prepare.ts}`、`apps/server/src/modules/AgentRuntime/adapters/{ServerToolTransport.ts,refreshDeviceTools.ts}`、`apps/server/src/services/toolExecution/{builtin.ts,serverRuntimes/remoteDevice.ts}`、`packages/agent-runtime/src/executors/{batchLanes,humanApprove,tool,toolPersistence}.ts`、`packages/agent-runtime/src/transport/tool.ts`、`packages/builtin-tool-remote-device/src/{ExecutionRuntime/index.ts,manifest.ts,systemRole.ts}` 及对应测试。
+
+**改动**：
+
+1. `ExecutionPlan` 增加 `deviceSwitching: 'allowed'`。只有第一方原生 Agent 的未固定 `auto` 计划会得到该标记；已路由设备因此可以保留后续选择能力，其余既有锁定规则不变。
+2. `activateDevice` 仍作为唯一切换入口。成功结果同时保存目标设备的平台、实时系统信息和默认目录；下一模型步骤据此替换 `binding.device` 与设备池范围，不再把首台设备的目录或系统信息带到另一台设备。
+3. 设备选择在模型步骤边界生效。同一批工具调用里，选择设备之后的调用不再并发落到旧设备或新设备，而是返回明确结果，要求模型下一步重新发起。失败的选择同样形成边界，禁止静默回落到旧设备。
+4. 需要审批的调用保存批准时的设备、设备池范围和目录。恢复时按该快照派发；设备离线或权限不再允许时由网关拒绝，不会改投当前设备。普通调用仍读取本步骤绑定。
+5. 设备工具规则只在计划允许时保留选择器；内置执行器在锁定计划上再次拒绝 `activateDevice`，避免模型绕过工具发现权限。
+
+**验证**：
+
+- 计划与权限：`executionTargetRules.test.ts` 5 passed、`executionTarget.test.ts` 113 passed、`devicePlan.test.ts` 12 passed、`index.branches.test.ts` 40 passed、`execAgent.deviceToolPipeline.test.ts` 26 passed；覆盖可切换、显式请求、固定策略、分享访客、外部 Bot 与 topic 固定设备。
+- 运行时：`tool.batch.test.ts` 29 passed、`executeStep.test.ts` 与 `HumanInterventionHandler.test.ts` 所在回归组 46 passed、远端设备执行测试 11 passed；覆盖同批调用隔离、已路由计划换设备后刷新目录、审批调用保存目标，以及切换结果携带实时系统信息。
+- 类型：`pnpm exec tsrs --noEmit -p tsconfig.type-check.json --checkers 4` 通过。
+- Lint：本机 `oxlint` 以 `Illegal instruction`（退出码 132）退出，未得到有效 lint 结果；当前环境也没有 `bun`，因此未运行 `bun run check`。
+- 未验证：当前工作区没有两台已连接设备，尚未完成真实 `nas → work → nas` 产品实测与验收证据；以上结果证明协议和状态边界，不替代双设备验收。
+
+**首轮返工（独立审计退回项）**：
+
+1. 设备激活记录同时带有本轮 `operationId`，步骤准备只采用本轮的最近一次激活，上一轮记录不能覆盖本轮初始路由。
+2. 激活上下文重新查询设备在线状态、权限池和实时系统信息，并按主题、设备及 Agent 配置解析默认目录。切回 NAS 时恢复配置目录，不采用守护进程当前的临时目录。
+3. 在线设备无法返回系统信息时，激活和步骤恢复均按不可用处理。步骤准备清除旧设备绑定，工具刷新移除该设备的执行工具，只保留可在下一步重新选择设备的选择器。
+4. 设备工具按本步骤已核验设备的实时能力重建。支持的工具在切换后保留或加入，不支持的工具在模型调用前移除；本地工具不因目标类型是 `auto` 被误删。
+5. 进入审批时为每个待批调用保存设备、权限池和目录。批准、批量恢复和运行时继续执行都按该调用的快照选择目标；设备后来离线或失去权限时保留原目标交给网关拒绝，不改投当前设备。
+6. 同批设备选择后的调用统一携带框架级“派发前阻止”标记。运行时不调用工具、不计重试和费用，但仍生成明确结果，要求模型在下一步重新调用。
+
+返工回归分别位于 `resolveActivatedDeviceContext.test.ts`、`executeStep.test.ts`、`refreshDeviceTools.test.ts`、`humanApprove.test.ts`、`HumanInterventionHandler.test.ts`、`execAgent.resumeApproval.test.ts`、`resolveRunActiveDeviceId.test.ts` 与 `tool.batch.test.ts`。刷新测试先复现了本地工具被误删，再修正规则并提供“切换保留”和“目标不可用时保留选择器”两个用例。
+
+**返工复测**：服务端六个相关测试文件 70 passed；`packages/agent-runtime` 的审批与批次测试 40 passed；`packages/builtin-tool-remote-device` 12 passed；仓库级 `tsrs` 类型检查通过。`oxlint` 仍以 `Illegal instruction`（退出码 132）退出，当前环境缺少 `bun`，未得到 lint 结果。真实双设备与部署后验收仍未执行。
+
+**第二轮返工（独立复审三项 P1）**：
+
+1. 审批恢复只采用数据库里该工具消息保存的原始快照。快照读取异常、设备运行缺少可信绑定、或快照的 `toolCallId` 与待批准调用不一致时均保持待审批状态，不写批准结果，也不派发；不再回退到 `pendingToolsCalling` 或当前设备。连续审批仍逐条读取各自快照，原设备离线时保留原目标交给网关拒绝。
+2. 未记录 `boundDeviceId` 的话题不再凭同平台绝对路径沿用旧目录。回到 NAS 时，话题残留的 `/srv/work` 不会覆盖目标设备配置的 `/vol1/1000/docker`。
+3. 初始设备系统信息快照保留实时上报的 `supportedTools`，首个模型步骤不会误删原设备支持的 AUV。设备能力刷新继续遵守 `forceFinish`、步骤工具名白名单、禁用插件和 `deviceLocked`，不会在过滤后重新加回受限工具。
+
+修复前将上述三个实现临时恢复到 `HEAD` 验证，三个新增反例分别以 `'/srv/work' !== '/vol1/1000/docker'`、快照异常仍返回 `human_approved_tool`、初始快照缺少 `supportedTools` 失败；恢复修复后三例通过。完整回归为服务端 7 个文件 105 passed，`packages/agent-runtime` 的审批与批次测试 2 个文件 40 passed，`git diff --check` 通过。仓库级 `tsrs` 本次因环境中两份 Drizzle 类型实例产生无关报错（退出码 2），涉及本轮改动的路径没有诊断；`oxlint` 仍以 `Illegal instruction`（退出码 132）退出。真实双设备与部署后验收仍未执行。
+
+**最终裁决修正**：
+
+1. 单次与批量审批恢复都在落库前校验设备工具的可信快照；`deviceBinding.deviceId` 缺失时直接拒绝，不进入批准写库或执行上下文。原地审批、恢复上下文和最终工具载荷共用同一解析入口。
+2. 共享目录解析恢复原行为，继续服务异构 Agent 的历史未绑定设备话题；只有原生 Agent 的中途切换上下文显式要求 `topicDeviceId` 精确匹配。
+3. `disableLocalSystem` 随操作创建写入 `principal.policy` 冻结快照，并从 `execAgent` 透传到运行时；动态设备工具刷新同时遵守该权限与本步骤白名单，禁用后切换设备不会重新加入 local-system 或 AUV。
+
+补齐了单次/批量缺失绑定、异构历史目录兼容和禁用本地工具后切换设备的反例。修复前对应 5 项断言全部失败；修复后同一组通过，服务端 8 个相关文件 112 passed，`packages/agent-runtime` 的审批与批次测试 40 passed，Prettier 与 `git diff --check` 通过。仓库级 `tsrs` 仍受环境中的重复 Drizzle 类型实例影响退出 2，本次涉及路径没有诊断；`oxlint` 仍以 `Illegal instruction`（退出码 132）退出。真实双设备与部署后验收仍未执行。
+
+**rebase 风险**：中。`ExecutionPlan`、工具调用载荷与运行时批次执行属于共享契约；冲突时须保留“设备选择只在步骤边界生效、审批调用固定原目标”两条约束。
+
+**回退**：删除 `deviceSwitching` 的生成即恢复全部运行锁定到单台设备；已有显式设备、访客和 Bot 路径不依赖新行为。

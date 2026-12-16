@@ -62,6 +62,7 @@ export const buildPreInitState = (
     botContext,
     botPlatformContext,
     deviceAccessPolicy,
+    disableLocalSystem,
     disabledPluginIds,
     discordContext,
     enableExpertise,
@@ -171,7 +172,11 @@ export const buildPreInitState = (
       audit: { clientIp: appContext?.clientIp, userAgent: appContext?.userAgent },
       // What the run may do, decided once here: device access and the
       // approval mode its tool calls answer to.
-      policy: { deviceAccess: deviceAccessPolicy, userIntervention: userInterventionConfig },
+      policy: {
+        deviceAccess: deviceAccessPolicy,
+        ...(disableLocalSystem && { disableLocalSystem }),
+        userIntervention: userInterventionConfig,
+      },
     },
     // Compat mirrors for a rolling deploy: a worker still running the
     // pre-slot build reads only these, and a missing approval mode defaults

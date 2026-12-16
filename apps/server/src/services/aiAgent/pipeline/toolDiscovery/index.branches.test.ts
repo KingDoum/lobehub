@@ -546,7 +546,7 @@ describe('discoverTools — turn-scoped builtins', () => {
 });
 
 describe('discoverTools — device routing', () => {
-  it('routes to the single online device and strips the device picker', async () => {
+  it('routes a native auto run to one device and keeps switching available', async () => {
     deviceGatewayState.isConfigured = true;
     vi.mocked(getScopedOnlineDevices).mockResolvedValue([
       { deviceId: 'dev-1', online: true, scope: 'personal' },
@@ -557,12 +557,16 @@ describe('discoverTools — device routing', () => {
       canUseDevice: true,
     }).promise;
 
-    expect(result.executionPlan).toMatchObject({ deviceId: 'dev-1', kind: 'device' });
+    expect(result.executionPlan).toMatchObject({
+      deviceId: 'dev-1',
+      deviceSwitching: 'allowed',
+      kind: 'device',
+    });
     expect(result.activeDeviceId).toBe('dev-1');
     expect(result.activeDeviceScope).toBe('personal');
     expect(result.onlineDevices.map((d) => d.deviceId)).toEqual(['dev-1']);
-    // A routed run is device-locked: the picker never reaches the model.
-    expect(result.toolManifestMap[RemoteDeviceManifest.identifier]).toBeUndefined();
+    // The first route is a starting point, not a lock on the device.
+    expect(result.toolManifestMap[RemoteDeviceManifest.identifier]).toBeDefined();
   });
 
   it("routes an unset target to the user's only online own device", async () => {

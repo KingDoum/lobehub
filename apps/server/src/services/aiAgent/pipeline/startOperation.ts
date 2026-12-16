@@ -59,6 +59,7 @@ export interface StartOperationInput {
   clientProtocol?: 1 | 2;
   /** Tri-state disabled plugin identifiers, kept on the world slot for the context rules. */
   disabledPluginIds?: string[];
+  disableLocalSystem?: boolean;
   discordContext?: any;
   enableExpertise: boolean;
   evalContext?: InternalExecAgentParams['evalContext'];
@@ -147,6 +148,7 @@ export const startOperation = async (
     botPlatformContext,
     clientIp,
     disabledPluginIds,
+    disableLocalSystem,
     discordContext,
     enableExpertise,
     additionalContexts,
@@ -375,6 +377,7 @@ export const startOperation = async (
       botContext,
       botPlatformContext,
       deviceAccessPolicy: { canUseDevice, reason: deviceAccessReason },
+      disableLocalSystem,
       discordContext,
       additionalContexts,
       evalContext,

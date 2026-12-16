@@ -139,6 +139,13 @@ export const ExtendedHumanInterventionConfigSchema = z.union([
 
 export interface LobeChatPluginApi {
   /**
+   * A successful call changes where later calls execute. The runtime finishes
+   * this call before any sibling in the same model response and does not run
+   * those siblings against the old or new target. The model retries them after
+   * the next step has refreshed the target, system information and directory.
+   */
+  changesExecutionBinding?: boolean;
+  /**
    * Default execution timeout in milliseconds for this API.
    *
    * Used as the fallback when the LLM does not supply `arguments.timeout`.

@@ -15,12 +15,24 @@ const toWorkingDirConfig = (
  * holds on that machine. `topicDeviceId` (`topic.metadata.boundDeviceId`) names
  * it when known; for older topics without one, a Windows drive/UNC path on a
  * non-Windows device is the tell-tale that the pin came from elsewhere.
+ * Native mid-run device switches can additionally require an exact recorded
+ * owner, because two machines may both have the same POSIX path.
  */
 const topicPinFitsDevice = (
   pinnedPath: string | undefined,
-  params: { deviceId?: string; devicePlatform?: string | null; topicDeviceId?: string },
+  params: {
+    deviceId?: string;
+    devicePlatform?: string | null;
+    requireTopicDeviceMatch?: boolean;
+    topicDeviceId?: string;
+  },
 ): boolean => {
-  if (params.deviceId && params.topicDeviceId && params.deviceId !== params.topicDeviceId)
+  if (
+    params.deviceId &&
+    (params.requireTopicDeviceMatch
+      ? params.deviceId !== params.topicDeviceId
+      : !!params.topicDeviceId && params.deviceId !== params.topicDeviceId)
+  )
     return false;
   if (
     pinnedPath &&
@@ -66,6 +78,8 @@ export const resolveDeviceWorkingDirectoryConfig = (params: {
   initialWorkingDirectoryConfig?: WorkingDirConfig;
   /** Repos this run carries (`topic.metadata.repos`, seeded from a Task's own selection). */
   repos?: string[];
+  /** Native mid-run switches require a recorded topic owner, not a path heuristic. */
+  requireTopicDeviceMatch?: boolean;
   topicDeviceId?: string;
   topicWorkingDirectory?: string;
   topicWorkingDirectoryConfig?: WorkingDirConfig;

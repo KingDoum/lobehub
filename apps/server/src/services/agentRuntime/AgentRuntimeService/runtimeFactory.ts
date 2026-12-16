@@ -1,10 +1,5 @@
 import type { AgentRunLlmExecutor, AgentState } from '@lobechat/agent-runtime';
-import {
-  AgentRuntime,
-  findInMessages,
-  GeneralChatAgent,
-  resolveRunRootAgentId,
-} from '@lobechat/agent-runtime';
+import { AgentRuntime, GeneralChatAgent, resolveRunRootAgentId } from '@lobechat/agent-runtime';
 import {
   AGENT_ACCOUNT_OUTBOUND_AUDIT,
   createAgentAccountOutboundAudit,
@@ -33,6 +28,10 @@ import { createEvalConnectorHook } from './evalConnectorHook';
 import { createEvalToolGateHook } from './evalToolGateHook';
 import { DurableStatusUnavailableError } from './executionErrors';
 import { withGraphSteerReopen } from './graphSteerReopen';
+import {
+  findOperationActivation,
+  resolveActivatedDeviceContext,
+} from './resolveActivatedDeviceContext';
 import type { AgentRuntimeServiceContext } from './types';
 
 const log = debug('lobe-server:agent-runtime-service');
@@ -408,7 +407,7 @@ export async function createAgentRuntime(
 
 /**
  * Compute device context from DB messages at step boundary.
- * Uses findInMessages visitor to scan tool messages for device activation.
+ * Uses only activations stamped with this operation id.
  */
 export async function computeDeviceContext(
   deps: RuntimeFactoryDeps,
@@ -430,26 +429,14 @@ export async function computeDeviceContext(
         { allowShareVisitor: true },
       ));
 
-    return findInMessages(
-      dbMessages,
-      (msg) => {
-        const activeDeviceId = msg.pluginState?.metadata?.activeDeviceId;
-        if (activeDeviceId) {
-          const scope = msg.pluginState?.metadata?.activeDeviceScope;
-          return {
-            activeDeviceId,
-            activeDeviceScope:
-              scope === 'personal' || scope === 'workspace'
-                ? (scope as 'personal' | 'workspace')
-                : undefined,
-            devicePlatform: msg.pluginState?.metadata?.devicePlatform as string | undefined,
-            deviceSystemInfo: msg.pluginState?.metadata?.deviceSystemInfo as
-              Record<string, string> | undefined,
-          };
-        }
-      },
-      { role: 'tool' },
-    );
+    const activation = findOperationActivation(dbMessages, state.operationId);
+    if (!activation) return;
+    return resolveActivatedDeviceContext(activation, {
+      db: deps.serverDB,
+      state,
+      userId: deps.userId,
+      workspaceId: deps.workspaceId,
+    });
   } catch (error) {
     log('computeDeviceContext error: %O', error);
   }

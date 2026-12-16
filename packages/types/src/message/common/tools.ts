@@ -64,6 +64,17 @@ export interface ChatToolPayload {
   apiName: string;
   arguments: string;
   /**
+   * Execution target captured when a human-approved call is admitted. Device
+   * switches may happen before approval resumes, so the approved call keeps
+   * the target the user actually saw. Its absence means "use the run's
+   * current target" for calls that were not paused.
+   */
+  deviceBinding?: {
+    deviceId?: string;
+    deviceScope?: 'personal' | 'workspace';
+    workingDirectory?: string;
+  };
+  /**
    * Tool executor: dispatch target for this invocation.
    */
   executor?: ToolExecutor;

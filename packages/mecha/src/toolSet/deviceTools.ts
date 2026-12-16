@@ -38,7 +38,7 @@ export const deviceToolClients = (identifier: string): DeviceClient[] | undefine
 export interface DeviceToolWallParams {
   /** The run's access policy allows a device at all (external bot senders do not). */
   canUseDevice: boolean;
-  /** The run is committed to one device (routed, or bound but offline). */
+  /** The run has no device decision left; a switchable routed plan is not locked. */
   deviceLocked?: boolean;
   disableLocalSystem?: boolean;
   /**

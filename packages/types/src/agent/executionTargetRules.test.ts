@@ -2,6 +2,7 @@ import type * as BusinessConst from '@lobechat/business-const';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ExecutionPlan } from './agencyConfig';
+import { isDeviceLockedPlan, isDeviceSwitchablePlan } from './executionTargetRules';
 
 const offlineBoundDevice = {
   kind: 'device-unrouted',
@@ -55,5 +56,31 @@ describe('describeLockedDevicePicker', () => {
 
     expect(hint).toContain('managed cloud device "managed-a", which is starting');
     expect(hint).toContain('DEVICE_WAKING');
+  });
+});
+
+describe('device switching plans', () => {
+  it('allows a routed switchable plan to keep choosing devices', () => {
+    const plan: ExecutionPlan = {
+      deviceId: 'nas',
+      deviceSwitching: 'allowed',
+      kind: 'device',
+      target: 'auto',
+    };
+
+    expect(isDeviceSwitchablePlan(plan)).toBe(true);
+    expect(isDeviceLockedPlan(plan)).toBe(false);
+  });
+
+  it('keeps a waking switchable device locked until it is online', () => {
+    const plan: ExecutionPlan = {
+      deviceId: 'managed',
+      deviceSwitching: 'allowed',
+      kind: 'device-wakeable',
+      target: 'auto',
+    };
+
+    expect(isDeviceSwitchablePlan(plan)).toBe(true);
+    expect(isDeviceLockedPlan(plan)).toBe(true);
   });
 });

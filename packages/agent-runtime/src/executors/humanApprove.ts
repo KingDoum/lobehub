@@ -1,6 +1,20 @@
 import type { AgentRuntimeHost } from '../transport';
 import type { AgentEvent, AgentInstruction, AnyHookEvent, InstructionExecutor } from '../types';
 
+const captureDeviceBinding = (state: any) => {
+  const device = state.binding?.device;
+  if (!device?.id) return undefined;
+  return {
+    deviceId: device.id,
+    ...(state.principal?.actor?.deviceScope && {
+      deviceScope: state.principal.actor.deviceScope,
+    }),
+    ...(device.systemInfo?.workingDirectory && {
+      workingDirectory: device.systemInfo.workingDirectory,
+    }),
+  };
+};
+
 /**
  * `request_human_approve` executor — pauses the operation for human tool
  * approval (Tier A — the most critical executor that requires human
@@ -16,7 +30,7 @@ export const requestHumanApprove =
   async (instruction, state) => {
     const {
       parentMessageId,
-      pendingToolsCalling,
+      pendingToolsCalling: inputPendingToolsCalling,
       skipCreateToolMessage,
       supersedes: instructionSupersedes,
     } = instruction as Extract<AgentInstruction, { type: 'request_human_approve' }>;
@@ -26,6 +40,10 @@ export const requestHumanApprove =
     const groupId = operation.groupId ?? state.origin?.groupId;
     const threadId = operation.threadId ?? state.origin?.threadId;
     const topicId = operation.topicId ?? state.origin?.topicId;
+    const deviceBinding = captureDeviceBinding(state);
+    const pendingToolsCalling = inputPendingToolsCalling.map((tool: any) =>
+      deviceBinding && !tool.deviceBinding ? { ...tool, deviceBinding } : tool,
+    );
 
     // Publish human approval request event
     await transports.stream.publishEvent({
@@ -172,15 +190,20 @@ export const requestHumanApprove =
       // Stop target a stale run and make notification durability checks fail.
       const batchId = `${operationId}:${stepIndex}:${approvalAssistantMessageId}`;
       await Promise.all(
-        pendingToolsCalling.map((toolPayload, itemIndex) =>
-          transports.messages.updateToolIntervention(toolMessageIds[toolPayload.id], {
+        pendingToolsCalling.map(async (toolPayload, itemIndex) => {
+          await transports.messages.updateToolIntervention(toolMessageIds[toolPayload.id], {
             batchId,
             itemIndex,
             operationId,
             status: 'pending',
             stepIndex,
-          }),
-        ),
+          });
+          if (toolPayload.deviceBinding) {
+            await transports.messages.updatePluginState(toolMessageIds[toolPayload.id], {
+              deviceBinding: toolPayload.deviceBinding,
+            });
+          }
+        }),
       );
     } else {
       // Resolve the assistant message that owns these tool calls.
@@ -271,6 +294,9 @@ export const requestHumanApprove =
             status: 'pending',
             stepIndex,
           },
+          ...(toolPayload.deviceBinding && {
+            pluginState: { deviceBinding: toolPayload.deviceBinding },
+          }),
           role: 'tool',
           threadId,
           tool_call_id: toolPayload.id,
