@@ -13,6 +13,7 @@ import { channelActions } from '@/store/channel';
 import { ChannelStatus } from './ChannelStatus';
 import { channelJobStatus, channelJobTone, isChannelJobActive } from './jobStatus';
 import { memberAvatar, memberName } from './memberName';
+import { RecoveryStatus } from './RecoveryStatus';
 import { statusStyles, styles } from './styles';
 import { useOpenReplyAgent } from './useOpenReplyAgent';
 
@@ -141,6 +142,7 @@ export function ReplyDetail({
           {t('receipt.worktree', { branch: job.worktreeBranch })}
         </Text>
       )}
+      <RecoveryStatus channelId={channelId} job={job} />
       {job.status === 'failed' && (
         <Flexbox gap={4}>
           <Text weight={500}>{t('receipt.errorReason')}</Text>

@@ -837,7 +837,9 @@ export class ChannelCoordinator {
    * follows in the background.
    */
   private async reportFailure(channelId: string, jobId: string) {
-    const reported = await reportChannelReplyFailure(this.db, channelId, jobId);
+    const reported = await reportChannelReplyFailure(this.db, channelId, jobId, {
+      autoRecover: true,
+    });
     reported?.refinement?.catch(() => undefined);
   }
 

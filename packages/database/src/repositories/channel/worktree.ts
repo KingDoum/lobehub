@@ -68,7 +68,10 @@ export const assignedWorktree = (
  * so its branches run side by side in the directory itself rather than wait for it. Once the
  * marker goes stale the next claim waits again just long enough to retry the worktree.
  */
-export const sharesDirectory = (member: Pick<ChannelMemberItem, 'config' | 'metadata'>) => {
+export const sharesDirectory = (member: {
+  config?: { deviceId?: string; workingDirectory?: string } | null;
+  metadata: ChannelMemberItem['metadata'];
+}) => {
   const { deviceId, workingDirectory } = member.config ?? {};
   const unavailable = (member.metadata as ChannelMemberMetadata | null)?.worktreeUnavailable;
   return (

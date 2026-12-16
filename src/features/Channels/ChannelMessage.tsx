@@ -388,7 +388,7 @@ export const ChannelMessage = ({
             {!!message.works?.length && <ReplyWorks works={message.works} />}
             {shareRefusal && <ShareRefusalActions {...shareRefusal} />}
             {failures?.map((job) => (
-              <ReplyFailureCard job={job} key={job.id} />
+              <ReplyFailureCard channelId={detail.channel.id} job={job} key={job.id} />
             ))}
             {thread && (
               <ThreadPreviewCard

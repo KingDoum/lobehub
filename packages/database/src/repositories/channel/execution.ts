@@ -54,6 +54,7 @@ import {
   replyRequestKey,
   upsertReplyError,
 } from './replyError';
+import { channelRecoverySuccessFields, releaseChannelWriter } from './recovery';
 import { channelMentionHopLimit, findTextMentions, replyMentionHops } from './replyMentions';
 import type { ChannelRoutingDecision } from './routing';
 import { resolveRouting } from './routing';
@@ -68,13 +69,7 @@ import {
   findWorktreeCandidate,
   markWorktreeUnavailable,
 } from './worktree';
-import {
-  advanceOperation,
-  isolateWriter,
-  isOpenJob,
-  operationStatus,
-  releaseOutcome,
-} from './writer';
+import { advanceOperation, isolateWriter, isOpenJob, operationStatus } from './writer';
 
 export { releaseOutcome } from './writer';
 
@@ -807,7 +802,11 @@ export class ChannelExecutionRepository {
         }));
       await tx
         .update(channelJobs)
-        .set({ publishedMessageId: reply.id, status: 'completed' })
+        .set({
+          ...channelRecoverySuccessFields(job),
+          publishedMessageId: reply.id,
+          status: 'completed',
+        })
         .where(eq(channelJobs.id, job.id));
       await audit(tx, channelId, 'draft_published', job.id, { messageId: reply.id });
 
@@ -1049,7 +1048,12 @@ export class ChannelExecutionRepository {
       await tx
         .update(channelJobs)
         // An empty draft marks the run's input as consumed, so the topic carries on next time.
-        .set({ acceptedAt: job.acceptedAt ?? new Date(), draft: '', status: 'silent' })
+        .set({
+          acceptedAt: job.acceptedAt ?? new Date(),
+          draft: '',
+          ...channelRecoverySuccessFields(job),
+          status: 'silent',
+        })
         .where(eq(channelJobs.id, job.id));
       await audit(tx, channelId, 'stayed_silent', job.id, { reason });
       // A silent run publishes nothing, so this is the only place its discussion can be settled.
@@ -1069,19 +1073,7 @@ export class ChannelExecutionRepository {
       const job = await claimed(tx, channelId, jobId, true);
       if (!job.writerHeld) return;
 
-      const outcome = releaseOutcome(job);
-      const status = outcome.job && isOpenJob(job) ? outcome.job : job.status;
-      await tx
-        .update(channelJobs)
-        .set({
-          leaseExpiresAt: null,
-          leaseOwner: null,
-          publicationRevoked: outcome.revoke || job.publicationRevoked,
-          status,
-          writerHeld: false,
-        })
-        .where(eq(channelJobs.id, job.id));
-      await advanceOperation(tx, job, outcome.operation, outcome.error);
+      const status = await releaseChannelWriter(tx, job);
       await audit(tx, channelId, 'writer_released', job.id, { status });
       // A run released without a published reply ends its branch with nothing on the timeline.
       if (status === 'failed' && isOpenJob(job)) await settleEndedJob(tx, channel, job);

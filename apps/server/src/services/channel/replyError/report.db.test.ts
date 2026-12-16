@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChannelExecutionRepository } from '@/database/repositories/channel';
 import {
   createChannelFixture,
+  jobById,
   jobsOf,
   lease,
 } from '@/database/repositories/channel/__tests__/testUtils';
@@ -69,6 +70,35 @@ const abandoned = {
 };
 
 describe('reportChannelReplyFailure', () => {
+  it('schedules bounded recovery for a coordinator-reported stream interruption', async () => {
+    const { channel, job } = await failedReply({
+      error: {
+        message: 'stream disconnected before completion: response.failed event received',
+        type: 'ProviderStreamInterrupted',
+      },
+      model: 'gpt-5',
+      provider: 'openai',
+      status: 'error',
+    });
+
+    await reportChannelReplyFailure(db, channel.id, job.id, {
+      autoRecover: true,
+      createSummarizer: false,
+      notify,
+    });
+
+    expect(await jobById(db, job.id)).toMatchObject({
+      recoveryAttempt: 1,
+      recoveryLastErrorMessage:
+        'stream disconnected before completion: response.failed event received',
+      recoveryLastErrorType: 'ProviderStreamInterrupted',
+      recoveryLastFailureKind: 'network',
+      recoveryNextAt: expect.any(Date),
+      recoveryState: 'scheduled',
+      status: 'queued',
+    });
+  });
+
   it('stores the failure kind and classified error with the card', async () => {
     const { channel, job } = await failedReply({
       error: { message: 'blocked by the content filter', type: 'ContentModeration' },

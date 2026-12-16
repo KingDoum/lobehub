@@ -622,6 +622,27 @@ export const channelRouter = router({
       await ctx.channelService.resumeJob(input.channelId, input.jobId);
       return { success: true };
     }),
+  /** Runs a waiting or exhausted automatic recovery immediately. */
+  continueRecovery: channelProcedure
+    .input(z.object({ channelId, jobId: z.uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      await ctx.channelService.continueRecovery(input.channelId, input.jobId);
+      return { success: true };
+    }),
+  /** Stops the next automatic recovery attempt. */
+  stopRecovery: channelProcedure
+    .input(z.object({ channelId, jobId: z.uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      await ctx.channelService.stopRecovery(input.channelId, input.jobId);
+      return { success: true };
+    }),
+  /** Wakes the Channel commander once for a failed reply. */
+  notifyRecoveryCommander: channelProcedure
+    .input(z.object({ channelId, jobId: z.uuid() }))
+    .mutation(async ({ ctx, input }) => ({
+      data: await ctx.channelService.notifyRecoveryCommander(input.channelId, input.jobId),
+      success: true,
+    })),
   retryJob: channelProcedure
     .input(z.object({ channelId, jobId: z.uuid() }))
     .mutation(async ({ ctx, input }) => {

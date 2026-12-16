@@ -48,6 +48,12 @@ class ChannelService {
   /** Runs a failed reply again from the start; only its requester or an admin may. */
   retryJob = (channelId: string, jobId: string) =>
     lambdaClient.channel.retryJob.mutate({ channelId, jobId });
+  continueRecovery = (channelId: string, jobId: string) =>
+    lambdaClient.channel.continueRecovery.mutate({ channelId, jobId });
+  stopRecovery = (channelId: string, jobId: string) =>
+    lambdaClient.channel.stopRecovery.mutate({ channelId, jobId });
+  notifyRecoveryCommander = (channelId: string, jobId: string) =>
+    lambdaClient.channel.notifyRecoveryCommander.mutate({ channelId, jobId });
   archive = (channelId: string) => lambdaClient.channel.archive.mutate({ channelId });
   unarchive = (channelId: string) => lambdaClient.channel.unarchive.mutate({ channelId });
   archiveThread = (channelId: string, threadId: string) =>

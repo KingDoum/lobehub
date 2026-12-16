@@ -43,6 +43,7 @@ export interface ChannelReplyErrorFacts {
     ChannelJobItem,
     | 'acceptedAt'
     | 'blockedCode'
+    | 'channelId'
     | 'id'
     | 'messageId'
     | 'operationId'
@@ -169,6 +170,7 @@ export const readReplyErrorFacts = async (
       acceptedAt: job.acceptedAt,
       // A failed job keeps a code only when it never ran: its owner declined its requester.
       blockedCode: job.blockedCode,
+      channelId: job.channelId,
       id: job.id,
       messageId: job.messageId,
       operationId: job.operationId,

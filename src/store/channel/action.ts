@@ -501,6 +501,24 @@ class ChannelActionImpl {
     await channelService.stop(channelId, scope);
     await this.refreshDetail({ channelId, threadId: 'threadId' in scope ? scope.threadId : null });
   };
+  continueRecovery = async (channelId: string, jobId: string) => {
+    await channelService.continueRecovery(channelId, jobId);
+    await this.#refreshAfterWrite(() =>
+      Promise.all([this.refreshDetail({ channelId }), this.refreshList()]),
+    );
+  };
+  stopRecovery = async (channelId: string, jobId: string) => {
+    await channelService.stopRecovery(channelId, jobId);
+    await this.#refreshAfterWrite(() =>
+      Promise.all([this.refreshDetail({ channelId }), this.refreshList()]),
+    );
+  };
+  notifyRecoveryCommander = async (channelId: string, jobId: string) => {
+    await channelService.notifyRecoveryCommander(channelId, jobId);
+    await this.#refreshAfterWrite(() =>
+      Promise.all([this.refreshDetail({ channelId }), this.refreshList()]),
+    );
+  };
   stopRoundtable = async (channelId: string, threadId: string) => {
     await channelService.stopRoundtable(channelId, threadId);
     await this.#refreshAfterWrite(() =>

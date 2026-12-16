@@ -50,9 +50,24 @@ export async function claimProjectTask(
   member: ChannelMemberItem,
   request: ChannelMessageItem,
   requestId: string,
+  recoveryStage?: ChannelProjectTask['stage'],
 ) {
   const prior = thread.metadata?.projectTask;
-  if (prior?.requestId === requestId && prior.owner === member.id) return prior.stage;
+  if (prior?.requestId === requestId && prior.owner === member.id) {
+    if (
+      prior.stage === 'failed' &&
+      recoveryStage &&
+      !['blocked', 'done', 'failed', 'limit'].includes(recoveryStage)
+    ) {
+      await save(tx, thread, {
+        ...prior,
+        stage: recoveryStage,
+        updatedAt: new Date().toISOString(),
+      });
+      return recoveryStage;
+    }
+    return prior.stage;
+  }
   if (
     !request.userId ||
     !projectKey(request.content) ||

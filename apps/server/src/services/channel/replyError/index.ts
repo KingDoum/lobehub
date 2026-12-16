@@ -8,6 +8,7 @@ import { ChannelExecutionRepository } from '@/database/repositories/channel';
 import { userSettings } from '@/database/schemas';
 
 import { notifyChannel } from '../notify';
+import { scheduleAutomaticRecovery } from '../recovery';
 import { describeLastStep } from './lastStep';
 import { isChineseLocale, ruleBasedReplyError } from './rules';
 import type { ChannelReplyErrorSummarizer } from './summarizer';
@@ -19,6 +20,8 @@ import {
 const log = debug('lobe-server:channel:reply-error');
 
 export interface ReportChannelReplyFailureDeps {
+  /** Coordinator failures can enter bounded recovery once their writer has been released. */
+  autoRecover?: boolean;
   /** Builds the model refinement; `false` keeps the rule-based card. */
   createSummarizer?: ((facts: ChannelReplyErrorFacts) => ChannelReplyErrorSummarizer) | false;
   /** Skips the gateway invalidation, for storage tests. */
@@ -121,7 +124,22 @@ export const reportChannelReplyFailure = async (
     const draft = ruleBasedReplyError(facts, locale);
     const { kind } = draft;
     const posted = await executions.postReplyError(channelId, jobId, draft);
-    if (!posted?.changed) return posted && { messageId: posted.messageId };
+    const scheduleRecovery = async () => {
+      if (!deps.autoRecover) return;
+      try {
+        await scheduleAutomaticRecovery(db, facts, {
+          ...draft,
+          kind,
+          retryable: draft.error?.retryable,
+        });
+      } catch (error) {
+        console.error('[channel:recovery:schedule]', error);
+      }
+    };
+    if (!posted?.changed) {
+      if (posted) await scheduleRecovery();
+      return posted && { messageId: posted.messageId };
+    }
     log(
       'job %s failed (%s), card %s attempt %d',
       jobId,
@@ -130,6 +148,7 @@ export const reportChannelReplyFailure = async (
       posted.card.attempts,
     );
     await notify(db, channelId);
+    await scheduleRecovery();
 
     // An access card's sentence and its one action are the point; a model adds nothing to them.
     // A network card names what to check (network, proxy), which a model's rewording drops.

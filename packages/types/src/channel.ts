@@ -6,7 +6,7 @@ import {
 import type { ChannelAgentAccessCard } from './agentAccess';
 import type { ChannelMessageKind } from './channelAsk';
 import type { ChannelMessageCredential } from './channelCredential';
-import type { ChannelReplyError } from './channelReplyError';
+import type { ChannelReplyError, ChannelReplyFailureKind } from './channelReplyError';
 import type { ChannelReplyJob } from './channelView';
 import type { ChannelMessageVoice } from './channelVoice';
 import type { ContactCardType } from './contact';
@@ -246,6 +246,15 @@ export interface ChannelReplyErrorRef {
 
 /** Free-form public message state that does not need its own column. */
 export type ChannelMessageMetadata = Record<string, unknown> & {
+  /**
+   * Present on the reminder posted when automatic recovery cannot continue. Its job is not
+   * allowed to notify the commander again after it exhausts, so failures cannot form a wake loop.
+   */
+  recoveryNotice?: {
+    attempt: number;
+    automatic: boolean;
+    jobId: string;
+  };
   /** Present on the synthetic requests a Channel roundtable posts between participant turns. */
   roundtable?: {
     maxRounds?: number;
@@ -407,6 +416,27 @@ export type ChannelMessageRoutingSource = 'decision' | 'explicit' | 'fallback';
  */
 export type ChannelJobStatus =
   'cancelled' | 'completed' | 'failed' | 'merged' | 'queued' | 'running' | 'silent';
+
+/** Lifecycle of the bounded automatic recovery of a failed Channel reply. */
+export type ChannelRecoveryState = 'active' | 'exhausted' | 'scheduled' | 'stopped' | 'succeeded';
+
+/** Public, persisted recovery state of one Channel reply. */
+export interface ChannelJobRecovery {
+  /** Automatic recovery attempts started or scheduled for this delivery. */
+  attempt: number;
+  /** When the Channel commander was last woken about the exhausted recovery. */
+  commanderNotifiedAt: Date | null;
+  exhaustedAt: Date | null;
+  lastAttemptAt: Date | null;
+  lastErrorMessage: string | null;
+  lastErrorType: string | null;
+  lastFailureKind: ChannelReplyFailureKind | null;
+  maxAttempts: number;
+  /** When the next automatic attempt becomes claimable; null while running or terminal. */
+  nextAttemptAt: Date | null;
+  state: ChannelRecoveryState;
+  stoppedAt: Date | null;
+}
 
 /**
  * Why a job was woken, frozen when it is delivered.
