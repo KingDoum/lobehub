@@ -547,6 +547,12 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 
 **回退**：`handoffDetection` 默认关闭；不配置 `CHANNEL_*` 时策略解析等于原常量。
 
+## P-23 Codex 按需读取 LobeHub 技能库
+
+服务端分发 Codex 对话时，`apps/server/src/services/aiAgent/pipeline/heteroDispatch/prepare.ts` 通过 `codexSkills.ts` 将当前助手启用和本轮点选的库技能列入上下文。显式禁用优先，共享访客跳过。按本轮点选优先列出至多 40 条，每条描述至多 400 个字符，正文和附件通过 `lh skill` 按需读取。技能库查询失败时聊天继续。
+
+升级后运行 `prepare.parallelReads.test.ts`。在已连接设备的本人对话中启用 skill-creator，要求把周报流程做成技能，检查调用记录是否按库内 ID 读取正文，再确认禁用后新对话不再列出该技能。检查设备派发、沙箱和恢复分支是否仍携带 `agentSystemContext`。仅覆盖服务端分发路径。
+
 ## P-24 原生 Agent 会话内切换设备
 
 原生 Agent 在 `auto` 模式下可以保持一个会话，通过现有 `activateDevice` 在设备间切换。显式设备、topic 固定设备、工作区固定策略、分享访客和外部 Bot 不获得该能力。

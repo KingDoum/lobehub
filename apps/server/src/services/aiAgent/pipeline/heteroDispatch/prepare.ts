@@ -42,6 +42,7 @@ import { traceHeteroStage } from '../sendTracing';
 import { buildViewedGoalContextPrompt } from '../viewedGoalContext';
 import { buildViewedTaskContextPrompt, joinSystemContext } from '../viewedTaskContext';
 import { resolveDispatchCollaborationMode } from './codexCollaboration';
+import { buildCodexSkillContext } from './codexSkills';
 import { resolveDispatchPermissionMode } from './permissionMode';
 import { formatSourceDeviceContext } from './sourceDeviceContext';
 import type { HeteroDispatchDeps, HeteroDispatchInput } from './types';
@@ -300,7 +301,7 @@ export const prepareHeteroRun = async (
     githubToken,
     { conversationHistory, unansweredUserTurns },
     sandbox,
-    [viewedTaskContext, viewedGoalContext, projectContext],
+    [viewedTaskContext, viewedGoalContext, projectContext, skillContext],
     inlineImages,
   ] = await settleInOrder([
     githubTokenPromise,
@@ -322,6 +323,9 @@ export const prepareHeteroRun = async (
         // A share visitor must not read the owner's goal graph.
         ctx.shareGate ? undefined : buildViewedGoalContextPrompt(deps, appContext),
         buildHeteroProjectContext(deps, appContext?.projectId, agentConfig.id),
+        heteroType === 'codex' && !shareGate
+          ? buildCodexSkillContext(deps, agentConfig.plugins, userMessageMetadata?.selectedSkillIds)
+          : undefined,
       ]),
     ),
     // Images pasted into the message body ride in the markdown as file links,
@@ -353,6 +357,7 @@ export const prepareHeteroRun = async (
   const baseSystemContext = joinSystemContext(
     shareGate ? shareVisitorContextPrompt : undefined,
     providerContext,
+    skillContext,
     projectContext,
     viewedTaskContext,
     viewedGoalContext,

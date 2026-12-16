@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => {
 
   return {
     gated,
+    findSkills: vi.fn(),
     getFullFileUrl: vi.fn(),
     getGoalGraph: vi.fn(),
     getResumeSessionId: vi.fn(),
@@ -91,6 +92,12 @@ vi.mock('@/server/services/sandbox/session', () => ({
 vi.mock('../viewedTaskContext', async (importOriginal) => ({
   ...(await importOriginal<typeof ViewedTaskContextModule>()),
   buildViewedTaskContextPrompt: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock('@/database/models/agentSkill', () => ({
+  AgentSkillModel: vi.fn().mockImplementation(function () {
+    return { findAll: mocks.findSkills };
+  }),
 }));
 
 vi.mock('@/database/models/goalGraph', () => ({
@@ -489,5 +496,77 @@ describe('prepareHeteroRun — overlapping reads', () => {
       expect(mocks.getGoalGraph).not.toHaveBeenCalled();
       expect(prepared.agentSystemContext ?? '').not.toContain('<goal_overview>');
     });
+  });
+});
+
+describe('Codex library skill discovery', () => {
+  const codex = { ...input, heteroType: 'codex' as const };
+  const turn = {
+    ...ctx,
+    agentConfig: {
+      ...ctx.agentConfig,
+      plugins: [
+        { identifier: 'creator', mode: 'auto' },
+        { identifier: 'off', mode: 'disabled' },
+      ],
+    },
+    userMessageMetadata: { selectedSkillIds: ['chosen', 'off'] },
+  };
+
+  it('offers configured and selected skills by row id without bodies or disabled entries', async () => {
+    mocks.findSkills.mockResolvedValue({
+      data: ['creator', 'off', 'chosen', 'other'].map((identifier) => ({
+        content: 'BODY',
+        description: '创建技能',
+        id: `skl_${identifier}`,
+        identifier,
+        name: identifier,
+      })),
+    });
+    const { heteroParams } = await prepareHeteroRun(
+      createDeps().deps,
+      turn,
+      codex,
+      'op',
+      inSandbox,
+    );
+    expect(heteroParams.systemContext).toContain('skl_creator');
+    expect(heteroParams.systemContext).toContain('skl_chosen');
+    expect(heteroParams.systemContext).not.toMatch(/skl_off|skl_other|BODY/);
+    expect(heteroParams.systemContext).toContain('lh skill view');
+  });
+
+  it('does not query the owner library for a share visitor', async () => {
+    const { deps, messageModel, topicModel } = createDeps();
+    messageModel.query.mockResolvedValue([]);
+    topicModel.findById.mockResolvedValue({ metadata: {} });
+    mocks.getResumeSessionId.mockResolvedValue(undefined);
+    mocks.signHeteroOperationJWT.mockResolvedValue('jwt');
+    await prepareHeteroRun(
+      deps,
+      { ...turn, shareGate: { shareId: 'share-1', visitorUserId: 'visitor-1' } },
+      codex,
+      'op',
+      inSandbox,
+    );
+    expect(mocks.findSkills).not.toHaveBeenCalled();
+  });
+
+  it('does not query the library for another harness', async () => {
+    await prepareHeteroRun(createDeps().deps, turn, input, 'op', inSandbox);
+    expect(mocks.findSkills).not.toHaveBeenCalled();
+  });
+
+  it('keeps chat working when the library is unavailable', async () => {
+    mocks.findSkills.mockRejectedValueOnce(new Error('unavailable'));
+    const { heteroParams } = await prepareHeteroRun(
+      createDeps().deps,
+      turn,
+      codex,
+      'op',
+      inSandbox,
+    );
+    expect(mocks.findSkills).toHaveBeenCalledOnce();
+    expect(heteroParams.systemContext ?? '').not.toContain('skl_creator');
   });
 });
