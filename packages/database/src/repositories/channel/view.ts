@@ -376,6 +376,17 @@ const publicJobColumns = {
   threadId: channelJobs.threadId,
   status: channelJobs.status,
   blockedCode: channelJobs.blockedCode,
+  recoveryState: channelJobs.recoveryState,
+  recoveryAttempt: channelJobs.recoveryAttempt,
+  recoveryMaxAttempts: channelJobs.recoveryMaxAttempts,
+  recoveryNextAt: channelJobs.recoveryNextAt,
+  recoveryLastAttemptAt: channelJobs.recoveryLastAttemptAt,
+  recoveryLastFailureKind: channelJobs.recoveryLastFailureKind,
+  recoveryLastErrorMessage: channelJobs.recoveryLastErrorMessage,
+  recoveryLastErrorType: channelJobs.recoveryLastErrorType,
+  recoveryExhaustedAt: channelJobs.recoveryExhaustedAt,
+  recoveryStoppedAt: channelJobs.recoveryStoppedAt,
+  recoveryCommanderNotifiedAt: channelJobs.recoveryCommanderNotifiedAt,
   // Only a bounded diagnostic message crosses the public boundary, never the raw error.
   errorMessage: sql<string | null>`CASE WHEN ${channelJobs.status} = 'failed'
       THEN left(${agentOperations.error}->>'message', 2000) ELSE NULL END`,
@@ -446,7 +457,40 @@ const readJobs = async (tx: Transaction, where: SQL | undefined, limit: number) 
     .where(where)
     .orderBy(desc(channelJobs.createdAt))
     .limit(limit);
-  return rows.map(redactSharedRunError);
+  return rows.map((row) => {
+    const {
+      recoveryAttempt,
+      recoveryCommanderNotifiedAt,
+      recoveryExhaustedAt,
+      recoveryLastAttemptAt,
+      recoveryLastErrorMessage,
+      recoveryLastErrorType,
+      recoveryLastFailureKind,
+      recoveryMaxAttempts,
+      recoveryNextAt,
+      recoveryState,
+      recoveryStoppedAt,
+      ...job
+    } = redactSharedRunError(row);
+    return {
+      ...job,
+      recovery: recoveryState
+        ? {
+            attempt: recoveryAttempt,
+            commanderNotifiedAt: recoveryCommanderNotifiedAt,
+            exhaustedAt: recoveryExhaustedAt,
+            lastAttemptAt: recoveryLastAttemptAt,
+            lastErrorMessage: recoveryLastErrorMessage,
+            lastErrorType: recoveryLastErrorType,
+            lastFailureKind: recoveryLastFailureKind,
+            maxAttempts: recoveryMaxAttempts,
+            nextAttemptAt: recoveryNextAt,
+            state: recoveryState,
+            stoppedAt: recoveryStoppedAt,
+          }
+        : null,
+    };
+  });
 };
 
 interface MemberDevice {
@@ -638,6 +682,7 @@ export const viewerJobs = (
 ) =>
   jobs.map(({ requesterMemberId, topicId, topicOwnerId, topicTitle, ...job }) => ({
     ...job,
+    canManageRecovery: canStop(requesterMemberId),
     canStop: canStop(requesterMemberId),
     ...(topicId && topicOwnerId === viewerUserId ? { topicId, topicTitle } : {}),
   }));

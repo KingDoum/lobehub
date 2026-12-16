@@ -7,13 +7,14 @@ import AgentAvatar from '@/components/AgentAvatar';
 import { ChatItem } from '@/features/Conversation/ChatItem';
 
 import { receiptErrorText, replyEntries } from './MessageReceipts';
+import { RecoveryStatus } from './RecoveryStatus';
 import { styles } from './styles';
 
 /** Marks a failure card, so the header's failure list can scroll to it. */
 export const REPLY_FAILURE_ATTRIBUTE = 'data-channel-reply-failure';
 
 /** Why a reply failed, mounted under the Agent's message like a chat's error card. */
-export function ReplyFailureCard({ job }: { job: ChannelPublicJob }) {
+export function ReplyFailureCard({ channelId, job }: { channelId: string; job: ChannelPublicJob }) {
   const { t } = useTranslation('channel');
   return (
     <Alert
@@ -32,6 +33,7 @@ export function ReplyFailureCard({ job }: { job: ChannelPublicJob }) {
           <Text fontSize={12} type="secondary">
             {t('receipt.failedHint')}
           </Text>
+          <RecoveryStatus channelId={channelId} job={job} />
         </Flexbox>
       }
     />
@@ -56,7 +58,7 @@ export function ReplyFailureRow({ detail, job }: { detail: ChannelDetail; job: C
         avatarProps={{ shape: 'circle', size: 36 }}
         gap={4}
         id={`reply-failure-${job.id}`}
-        message={<ReplyFailureCard job={job} />}
+        message={<ReplyFailureCard channelId={detail.channel.id} job={job} />}
         paddingBlock={8}
         placement="left"
         style={{ paddingInlineStart: 48 }}

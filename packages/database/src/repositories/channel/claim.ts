@@ -1,4 +1,9 @@
-import type { ChannelExecutionConfig, ChannelJobBlockCode, LobeAgentConfig } from '@lobechat/types';
+import type {
+  ChannelExecutionConfig,
+  ChannelJobBlockCode,
+  ChannelMemberConfig,
+  LobeAgentConfig,
+} from '@lobechat/types';
 import { channelMessageDeletedAt } from '@lobechat/types';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import type { PartialDeep } from 'type-fest';
@@ -196,8 +201,9 @@ const deviceBlock = async (
   channel: ChannelItem,
   member: ChannelMemberItem,
   job: Pick<ChannelJobItem, 'requesterMemberId'>,
+  config: ChannelMemberConfig | null | undefined = member.config,
 ): Promise<Block | undefined> => {
-  const { deviceId, deviceOwnerId, workingDirectory } = member.config ?? {};
+  const { deviceId, deviceOwnerId, workingDirectory } = config ?? {};
   if (workingDirectory && !deviceId)
     return { code: 'unavailable', reason: 'A working directory requires a device' };
   if (!deviceId) return;
@@ -388,6 +394,8 @@ export const claimJob = async (
     await cancel(tx, job, 'thread_archived');
     return null;
   }
+  const recovering = job.recoveryState === 'scheduled' && job.recoveryAttempt > 0;
+  if (recovering && job.recoveryNextAt && job.recoveryNextAt.getTime() > Date.now()) return null;
 
   // A deferred follow-up waits for the message's primary responder, then sees its reply.
   const primary = job.wake?.afterMemberId
@@ -594,7 +602,7 @@ export const claimJob = async (
     .select()
     .from(channelMembers)
     .where(and(eq(channelMembers.id, job.memberId), eq(channelMembers.status, 'active')));
-  if (!member?.config) return null;
+  if (!member || (!recovering && !member.config)) return null;
 
   const [busy] = await tx
     .select({ id: channelJobs.id })
@@ -613,21 +621,31 @@ export const claimJob = async (
     return null;
   }
 
-  const resolved = await resolveExecutionConfig(
-    tx,
-    channel,
-    member,
-    requester.userId,
-    options.serverDefaultAgentConfig,
-    access,
-  );
+  const resolved = recovering
+    ? job.executionConfig
+    : await resolveExecutionConfig(
+        tx,
+        channel,
+        member,
+        requester.userId,
+        options.serverDefaultAgentConfig,
+        access,
+      );
+  if (recovering && !resolved) {
+    await block(tx, job, 'unavailable', 'The saved recovery environment is unavailable');
+    return null;
+  }
   // A branch that moved into its own worktree runs there; the grant still covers the
   // configured directory it was cut from.
   const isolated =
-    !!thread?.metadata?.projectKey && !!member.config.deviceId && !!member.config.workingDirectory;
-  const worktree = assignedWorktree(member, job.threadId);
+    !recovering &&
+    !!thread?.metadata?.projectKey &&
+    !!member.config?.deviceId &&
+    !!member.config.workingDirectory;
+  const assigned = assignedWorktree(member, job.threadId);
+  const worktree = recovering ? undefined : assigned;
   const executionConfig =
-    resolved && worktree
+    resolved && !recovering && worktree
       ? { ...resolved, workingDirectory: worktree.path, worktreeBranch: worktree.branch }
       : resolved;
   if (!executionConfig) {
@@ -635,13 +653,29 @@ export const claimJob = async (
     return null;
   }
 
+  // A worktree is authorised by the checkout it was cut from. Re-validate that source grant
+  // while the recovered run continues in the assigned working tree.
+  const recoveryGrantConfig =
+    recovering &&
+    assigned &&
+    executionConfig &&
+    executionConfig.deviceId === assigned.deviceId &&
+    executionConfig.workingDirectory === assigned.path
+      ? { ...executionConfig, workingDirectory: assigned.sourceDirectory }
+      : executionConfig;
   const blocked =
-    (await deviceBlock(tx, channel, member, job)) ??
-    (isolated && !worktree
+    (await deviceBlock(tx, channel, member, job, recovering ? recoveryGrantConfig : undefined)) ??
+    (!recovering && isolated && !worktree
       ? { code: 'directory_locked' as const, reason: 'Project requires an isolated Git worktree' }
-      : !isolated && sharesDirectory(member)
+      : sharesDirectory(
+            recovering ? { config: executionConfig, metadata: member.metadata } : member,
+          )
         ? undefined
-        : await directoryBlock(tx, member.config.deviceId, executionConfig.workingDirectory));
+        : await directoryBlock(
+            tx,
+            executionConfig.deviceId ?? member.config?.deviceId,
+            executionConfig.workingDirectory,
+          ));
   if (blocked) {
     await block(tx, job, blocked.code, blocked.reason);
     return null;
@@ -657,9 +691,15 @@ export const claimJob = async (
 
   // A resumed reply continues the topic its failed run worked in, when it still can.
   const resumed = await resumableTopic(tx, job, member, scope, executionConfig);
+  if (recovering && job.topicId && !resumed) {
+    await block(tx, job, 'unavailable', 'The saved conversation is unavailable');
+    return null;
+  }
 
   // A device picked in the Channel, else the one the Agent's own settings route the run to.
-  const channelDeviceId = member.config?.deviceId;
+  const channelDeviceId = recovering
+    ? (job.deviceId ?? executionConfig.deviceId)
+    : member.config?.deviceId;
   const routed =
     options.onlineDeviceIds && !channelDeviceId
       ? await options.routedDevice?.(
@@ -696,7 +736,7 @@ export const claimJob = async (
     if (offlineDeviceId === channelDeviceId)
       options.onPickedDeviceOffline?.({
         deviceId: channelDeviceId,
-        ownerId: member.config.deviceOwnerId,
+        ownerId: executionConfig.deviceOwnerId,
       });
     await block(
       tx,
@@ -732,6 +772,7 @@ export const claimJob = async (
       member,
       request,
       manifest.requestMessageId,
+      recovering ? job.manifest?.projectStage : undefined,
     );
   }
   // Same shape as ordinary runs (`op_{ts}_{agentId}_{topicId}_{rand}`): trace storage
@@ -755,12 +796,17 @@ export const claimJob = async (
       blockedCode: null,
       blockedReason: null,
       // Only a device picked in the Channel; a wait marker from `block` must not linger.
-      deviceId: member.config!.deviceId ?? null,
+      deviceId: recovering ? job.deviceId : (member.config!.deviceId ?? null),
       executionConfig,
       leaseExpiresAt: new Date(now.getTime() + options.leaseMs),
       leaseOwner: options.leaseOwner,
       manifest,
       operationId,
+      ...(recovering && {
+        recoveryLastAttemptAt: now,
+        recoveryNextAt: null,
+        recoveryState: 'active' as const,
+      }),
       topicId: topic.id,
       status: 'running',
       workingDirectory: executionConfig.workingDirectory,

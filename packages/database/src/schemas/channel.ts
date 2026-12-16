@@ -24,6 +24,8 @@ import type {
   ChannelMessageRoutingSource,
   ChannelMessageRoutingStatus,
   ChannelMetadata,
+  ChannelRecoveryState,
+  ChannelReplyFailureKind,
   ChannelStatus,
   ChannelThreadMetadata,
   ChannelThreadStatus,
@@ -669,6 +671,19 @@ export const channelJobs = pgTable(
     blockedReason: text('blocked_reason'),
     /** Machine-readable cause for `blockedReason`; clients must not parse the text. */
     blockedCode: text('blocked_code').$type<ChannelJobBlockCode>(),
+    /** Bounded automatic recovery of a retryable failure; null until a failure qualifies. */
+    recoveryState: text('recovery_state').$type<ChannelRecoveryState>(),
+    recoveryAttempt: integer('recovery_attempt').notNull().default(0),
+    recoveryMaxAttempts: integer('recovery_max_attempts').notNull().default(0),
+    /** Earliest claim time for a scheduled recovery; persisted so a restart cannot lose it. */
+    recoveryNextAt: timestamptz('recovery_next_at'),
+    recoveryLastAttemptAt: timestamptz('recovery_last_attempt_at'),
+    recoveryLastFailureKind: text('recovery_last_failure_kind').$type<ChannelReplyFailureKind>(),
+    recoveryLastErrorMessage: text('recovery_last_error_message'),
+    recoveryLastErrorType: text('recovery_last_error_type'),
+    recoveryExhaustedAt: timestamptz('recovery_exhausted_at'),
+    recoveryStoppedAt: timestamptz('recovery_stopped_at'),
+    recoveryCommanderNotifiedAt: timestamptz('recovery_commander_notified_at'),
 
     // Execution, set when the job is claimed
     /** Actual claim time under the Channel lock; delayed routing can invert request order. */
@@ -724,6 +739,9 @@ export const channelJobs = pgTable(
     index('channel_jobs_channel_version_idx').on(t.channelId, t.version),
     uniqueIndex('channel_jobs_delivery_unique').on(t.messageId, t.memberId),
     index('channel_jobs_channel_status_idx').on(t.channelId, t.status),
+    index('channel_jobs_recovery_due_idx')
+      .on(t.recoveryNextAt)
+      .where(sql`${t.recoveryState} = 'scheduled'`),
     index('channel_jobs_continuation_idx').on(
       t.memberId,
       t.requesterMemberId,

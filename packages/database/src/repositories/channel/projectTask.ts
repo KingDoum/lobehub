@@ -7,7 +7,13 @@ import type {
   ChannelMessageItem,
   ChannelThreadItem,
 } from '../../schemas';
-import { channelMembers, channelThreads } from '../../schemas';
+import {
+  channelJobs,
+  channelMembers,
+  channelMessages,
+  channels,
+  channelThreads,
+} from '../../schemas';
 import type { Transaction } from '../../type';
 import { appendMessage, memberNotMuted } from './delivery';
 import { channelCollaborationPolicy } from './policy';
@@ -50,9 +56,24 @@ export async function claimProjectTask(
   member: ChannelMemberItem,
   request: ChannelMessageItem,
   requestId: string,
+  recoveryStage?: ChannelProjectTask['stage'],
 ) {
   const prior = thread.metadata?.projectTask;
-  if (prior?.requestId === requestId && prior.owner === member.id) return prior.stage;
+  if (prior?.requestId === requestId && prior.owner === member.id) {
+    if (
+      prior.stage === 'failed' &&
+      recoveryStage &&
+      !['blocked', 'done', 'failed', 'limit'].includes(recoveryStage)
+    ) {
+      await save(tx, thread, {
+        ...prior,
+        stage: recoveryStage,
+        updatedAt: new Date().toISOString(),
+      });
+      return recoveryStage;
+    }
+    return prior.stage;
+  }
   if (
     !request.userId ||
     !projectKey(request.content) ||
@@ -169,14 +190,58 @@ export async function failProjectTask(
   )
     return;
   await save(tx, thread, { ...task, stage: 'failed', updatedAt: new Date().toISOString() });
-  const actor = (await team(tx, channel.id)).find((m) => m.id === task.owner);
+}
+
+/**
+ * Posts the project handoff warning once recovery is conclusively exhausted. Intermediate
+ * automatic attempts keep the task at `failed`, but do not tell a person to take over work that
+ * the next attempt will continue.
+ */
+export async function announceProjectTaskFailure(
+  tx: Transaction,
+  channelId: string,
+  jobId: string,
+) {
+  const [row] = await tx
+    .select({ channel: channels, job: channelJobs })
+    .from(channelJobs)
+    .innerJoin(channels, eq(channels.id, channelJobs.channelId))
+    .where(and(eq(channelJobs.channelId, channelId), eq(channelJobs.id, jobId)));
+  if (!row || row.channel.isDeleted || row.channel.status !== 'active' || !row.job.threadId)
+    return false;
+  const [thread] = await tx
+    .select()
+    .from(channelThreads)
+    .where(and(eq(channelThreads.channelId, channelId), eq(channelThreads.id, row.job.threadId)));
+  const task = thread?.metadata?.projectTask;
+  if (
+    !task ||
+    thread.isDeleted ||
+    thread.status !== 'active' ||
+    task.stage !== 'failed' ||
+    task.requestId !== row.job.messageId ||
+    task.owner !== row.job.memberId
+  )
+    return false;
+
+  const requestKey = `project-failure:${row.job.messageId}:${task.owner}`;
+  const [existing] = await tx
+    .select({ id: channelMessages.id })
+    .from(channelMessages)
+    .where(
+      and(eq(channelMessages.channelId, channelId), eq(channelMessages.requestKey, requestKey)),
+    )
+    .limit(1);
+  if (existing) return false;
+  const actor = (await team(tx, channelId)).find((m) => m.id === task.owner);
   if (actor?.agentId)
     await appendMessage(tx, {
-      channelId: channel.id,
+      channelId,
       agentId: actor.agentId,
-      requestKey: `project-failure:${job.messageId}:${task.owner}`,
+      requestKey,
       threadId: null,
       routingStatus: 'reply',
       content: `<#${thread.id}> 任务异常中断，请查看线程并重新派单。`,
     });
+  return !!actor?.agentId;
 }

@@ -134,6 +134,7 @@ it.each(['limit', 'blocked', 'failed'])('stops once with an actionable %s state'
   if (stage === 'failed') {
     await execution.fail(id, worker.id, { message: 'worker exited' });
     await execution.fail(id, worker.id, { message: 'worker exited' });
+    await execution.announceProjectFailure(id, worker.id);
   } else {
     const mid = await finish(
       worker.id,

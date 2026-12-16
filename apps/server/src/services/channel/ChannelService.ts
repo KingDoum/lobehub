@@ -37,6 +37,7 @@ import { decideDeviceGrant, listDeviceGrants } from '@/database/repositories/cha
 import { createNamedThread } from '@/database/repositories/channel/namedThread';
 import { findProjectMainChannelId } from '@/database/repositories/channel/projectMainChannel';
 import { frequentReactions, setReaction } from '@/database/repositories/channel/reactions';
+import { ChannelRecoveryRepository } from '@/database/repositories/channel/recoveryRepository';
 import {
   findShareVisitorTopic,
   listShareVisitorConversations,
@@ -86,6 +87,7 @@ export class ChannelService {
   private readonly agentService: AgentService;
   private readonly deviceModel: DeviceModel;
   private readonly projectModel: ProjectModel;
+  private readonly recoveryRepository: ChannelRecoveryRepository;
 
   constructor(
     private readonly db: LobeChatDatabase,
@@ -98,6 +100,7 @@ export class ChannelService {
     this.agentService = new AgentService(db, userId, workspaceId);
     this.deviceModel = new DeviceModel(db, userId, workspaceId);
     this.projectModel = new ProjectModel(db, userId, workspaceId, projectOptions);
+    this.recoveryRepository = new ChannelRecoveryRepository(db, userId, workspaceId);
   }
 
   private async resolveAgent(
@@ -830,6 +833,27 @@ export class ChannelService {
     const job = await this.repository.retryJob(channelId, jobId, 'resume');
     await Promise.all([wakeChannel(channelId), this.changed(channelId)]);
     return job;
+  };
+
+  /** Runs a waiting or exhausted automatic recovery now, preserving its saved environment. */
+  continueRecovery = async (channelId: string, jobId: string) => {
+    const job = await this.recoveryRepository.continueRecovery(channelId, jobId);
+    await Promise.all([wakeChannel(channelId), this.changed(channelId)]);
+    return job;
+  };
+
+  /** Stops the next automatic attempt; a running reply still has to be stopped explicitly. */
+  stopRecovery = async (channelId: string, jobId: string) => {
+    const job = await this.recoveryRepository.stopRecovery(channelId, jobId);
+    await this.changed(channelId);
+    return job;
+  };
+
+  /** Wakes the Channel commander about a failed reply, at most once per recovery. */
+  notifyRecoveryCommander = async (channelId: string, jobId: string) => {
+    const result = await this.recoveryRepository.notifyRecoveryCommander(channelId, jobId);
+    if (result.notified) await Promise.all([wakeChannel(channelId), this.changed(channelId)]);
+    return result;
   };
 
   /** A muted Agent answers only @mentions; muting also stops what it is answering now. */

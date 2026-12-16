@@ -16,6 +16,7 @@ const stopColumns = {
   id: channelJobs.id,
   publicationRevoked: channelJobs.publicationRevoked,
   publishedMessageId: channelJobs.publishedMessageId,
+  recoveryState: channelJobs.recoveryState,
   writerHeld: channelJobs.writerHeld,
 };
 interface StopCandidate {
@@ -23,6 +24,7 @@ interface StopCandidate {
   id: string;
   publicationRevoked: boolean;
   publishedMessageId: string | null;
+  recoveryState: ChannelJobItem['recoveryState'];
   writerHeld: boolean;
 }
 
@@ -97,6 +99,27 @@ export const stopScope = async (
     .set({ status: 'cancelled' })
     .where(and(inArray(channelJobs.id, jobIds), inArray(channelJobs.status, OPEN_JOB_STATUSES)))
     .returning({ id: channelJobs.id });
+
+  // A person stopping an active or waiting recovery wins over both a timer and an intent saved
+  // while the old writer was still held. Release will not turn this row back into the queue.
+  const stoppedRecoveryIds = jobs
+    .filter(
+      (job) =>
+        job.recoveryState === 'active' ||
+        job.recoveryState === 'exhausted' ||
+        job.recoveryState === 'pending' ||
+        job.recoveryState === 'scheduled',
+    )
+    .map((job) => job.id);
+  if (stoppedRecoveryIds.length)
+    await tx
+      .update(channelJobs)
+      .set({
+        recoveryNextAt: null,
+        recoveryState: 'stopped',
+        recoveryStoppedAt: new Date(),
+      })
+      .where(inArray(channelJobs.id, stoppedRecoveryIds));
 
   const revocable = jobs
     .filter(

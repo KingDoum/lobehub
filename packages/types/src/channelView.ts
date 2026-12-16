@@ -1,6 +1,7 @@
 import type { ChannelAgentAccessCard } from './agentAccess';
 import type {
   ChannelJobBlockCode,
+  ChannelJobRecovery,
   ChannelJobStatus,
   ChannelLastMessage,
   ChannelListItem,
@@ -106,6 +107,8 @@ export interface ChannelPublicMessage {
 
 export interface ChannelPublicJob {
   blockedCode: ChannelJobBlockCode | null;
+  /** Server-computed for the requester or an admin: may continue, stop, or escalate recovery. */
+  canManageRecovery?: boolean;
   /** Server-computed for the current member: its requester or an admin. */
   canStop: boolean;
   /**
@@ -123,6 +126,8 @@ export interface ChannelPublicJob {
   /** The acknowledgement the reply posted before its run, so its outcome can show under it. */
   openingMessageId?: string | null;
   publicationRevoked: boolean;
+  /** Bounded automatic recovery state, absent for replies that never entered recovery. */
+  recovery?: ChannelJobRecovery | null;
   /**
    * The request a reply still at work answers, as a bounded quote: who asked and what. Only on
    * queued and running replies; null when that message is gone, absent from older servers.
