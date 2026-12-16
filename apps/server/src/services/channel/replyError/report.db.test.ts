@@ -13,9 +13,9 @@ import {
 } from '@/database/repositories/channel/__tests__/testUtils';
 import { agentOperations, channelJobs, channelMessages } from '@/database/schemas';
 
-import { reportChannelReplyFailure } from '.';
 import { ChannelCoordinator } from '../ChannelCoordinator';
 import { recoverChannels } from '../recover';
+import { reportChannelReplyFailure } from '.';
 
 const notifyChannel = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const wakeChannel = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));

@@ -11,8 +11,8 @@ import {
   channelJobs,
   channelMembers,
   channelMessages,
-  channelThreads,
   channels,
+  channelThreads,
 } from '../../schemas';
 import type { Transaction } from '../../type';
 import { appendMessage, deliver } from './delivery';

@@ -5,7 +5,7 @@ import type { ChannelReplyErrorFacts } from '@/database/repositories/channel';
 import { ChannelRecoveryExecutionRepository } from '@/database/repositories/channel/recoveryRepository';
 
 import { wakeChannel } from './queue';
-import { channelRecoveryPolicy, type ChannelRecoveryPolicy } from './recoveryPolicy';
+import { type ChannelRecoveryPolicy, channelRecoveryPolicy } from './recoveryPolicy';
 
 const MANUAL_STOP =
   /\b(?:abort(?:ed)?|cancel(?:led|ed)?|stop(?:ped)?)\s+by\s+(?:the\s+)?user\b|\buser\s+(?:abort|stop|cancel)/i;

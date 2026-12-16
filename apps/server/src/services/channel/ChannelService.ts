@@ -831,7 +831,7 @@ export class ChannelService {
   /** Stops the next automatic attempt; a running reply still has to be stopped explicitly. */
   stopRecovery = async (channelId: string, jobId: string) => {
     const job = await this.recoveryRepository.stopRecovery(channelId, jobId);
-    await Promise.all([this.changed(channelId)]);
+    await this.changed(channelId);
     return job;
   };
 

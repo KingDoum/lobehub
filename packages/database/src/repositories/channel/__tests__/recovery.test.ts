@@ -8,8 +8,8 @@ import {
   channelJobs,
   channelMemberGrants,
   channelMessages,
-  channelThreads,
   channels,
+  channelThreads,
   devices,
 } from '../../../schemas';
 import { ChannelExecutionRepository } from '..';

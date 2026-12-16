@@ -45,6 +45,11 @@ import {
 } from './opening';
 import { mentionHopLimit } from './policy';
 import { advanceProjectTask, announceProjectTaskFailure } from './projectTask';
+import {
+  channelRecoveryEvaluationFields,
+  channelRecoverySuccessFields,
+  releaseChannelWriter,
+} from './recovery';
 import type { ChannelReplyErrorDraft } from './replyError';
 import {
   findReplyError,
@@ -54,11 +59,6 @@ import {
   replyRequestKey,
   upsertReplyError,
 } from './replyError';
-import {
-  channelRecoveryEvaluationFields,
-  channelRecoverySuccessFields,
-  releaseChannelWriter,
-} from './recovery';
 import { channelMentionHopLimit, findTextMentions, replyMentionHops } from './replyMentions';
 import type { ChannelRoutingDecision } from './routing';
 import { resolveRouting } from './routing';
