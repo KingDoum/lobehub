@@ -323,6 +323,11 @@ function MobileChannelList() {
             <Text ellipsis>{t('proposal.review', { name: p.proposer, title: p.title })}</Text>
           </Button>
         ))}
+        {proposals.hasMore && (
+          <Button loading={proposals.isLoadingMore} onClick={() => void proposals.loadMore()}>
+            {t('proposal.loadMore')}
+          </Button>
+        )}
       </Flexbox>
       {community.length > 0 && (
         <Group defaultOpen count={community.length} title={t('mobile.groups.channels')}>

@@ -151,7 +151,7 @@ export class ChannelHistoryService {
     requestKey: string,
   ): Promise<ChannelConnectorRequestResult> => {
     await assertChannelEnabled(this.userId);
-    const request = resolveConnectorRequest(params);
+    const request = { ...resolveConnectorRequest(params), requesterUserId: this.userId };
     const message = await this.repository.postConnectorRequest(
       this.operationId,
       request,

@@ -40,6 +40,11 @@ import { userProfileSelectors } from '@/store/user/selectors';
 import { actionMessagePreview, readActionMessage } from './actionMessage';
 import { ActionMessageCard } from './ActionMessageCard';
 import { AskCard } from './AskCard';
+import {
+  AgentAccessRequestCard,
+  ConnectorRequestCard,
+  DeviceGrantRequestCard,
+} from './ChannelRequestCards';
 import { authorAvatar, isCurrentUserAuthor, memberName } from './memberName';
 import { CHANNEL_MENTION_TAG, remarkChannelMentions } from './mentionMarkdown';
 import { MessageAttachments } from './MessageAttachments';
@@ -169,6 +174,7 @@ export const ChannelMessage = ({
     : message.surfaces?.length
       ? message.content.slice(0, message.surfacesBodyLength ?? message.content.length)
       : message.content;
+  const hasRequestCard = Boolean(message.agentAccess || message.deviceGrant || message.connector);
   // A reply sent from a card's button reads as the form it submitted, not the payload it carries.
   const submittedAction =
     message.author.type === 'user' && body.includes('<a2ui_action>')
@@ -365,6 +371,7 @@ export const ChannelMessage = ({
                   </Text>
                 )}
                 {body &&
+                  !hasRequestCard &&
                   (collapsible ? (
                     <CollapsibleContent
                       hideCollapseToggle
@@ -380,6 +387,28 @@ export const ChannelMessage = ({
                     <MessageText content={body} names={mentionNames} />
                   ))}
               </>
+            )}
+            {message.agentAccess && (
+              <AgentAccessRequestCard
+                card={message.agentAccess}
+                channelId={detail.channel.id}
+                disabled={detail.channel.status === 'archived'}
+                threadId={threadId}
+              />
+            )}
+            {message.deviceGrant && (
+              <DeviceGrantRequestCard
+                card={message.deviceGrant}
+                channelId={detail.channel.id}
+                disabled={detail.channel.status === 'archived'}
+                threadId={threadId}
+              />
+            )}
+            {message.connector && (
+              <ConnectorRequestCard
+                disabled={detail.channel.status === 'archived'}
+                request={message.connector}
+              />
             )}
             {!!message.surfaces?.length && (
               <MessageSurfaces detail={detail} message={message} threadId={threadId} />

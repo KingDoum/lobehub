@@ -573,6 +573,20 @@ const EnabledChannelSection = ({
                 }
               />
             ))}
+          {!projectId && showRequests && channelProposals.loadMoreError && (
+            <AsyncError
+              error={channelProposals.loadMoreError}
+              variant={'inline'}
+              onRetry={() => void channelProposals.loadMore()}
+            />
+          )}
+          {!projectId && showRequests && channelProposals.hasMore && (
+            <NavItem
+              icon={ChevronDown}
+              title={t('proposal.loadMore')}
+              onClick={() => void channelProposals.loadMore()}
+            />
+          )}
           {!channels && !sync.error && <SkeletonList rows={3} />}
           {!!sync.error && (
             <AsyncError

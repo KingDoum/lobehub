@@ -11,11 +11,13 @@ import { lambdaClient } from '@/libs/trpc/client';
 import { useToolStore } from '@/store/tool';
 import { connectorSelectors } from '@/store/tool/slices/connector';
 
-interface AddConnectorModalProps {
+interface ConnectorModalProps {
   /** If provided, opens in edit mode pre-filling the form from the existing connector. */
   connectorId?: string;
   onClose: () => void;
   open: boolean;
+  /** Pre-fill a new custom connector requested from a Channel card. */
+  prefill?: { name?: string; url?: string };
 }
 
 interface OAuthPopupResult {
@@ -68,7 +70,7 @@ const waitForOAuthPopup = (popup: Window, connectorId: string): Promise<OAuthPop
     }, 800);
   });
 
-const AddConnectorModal = memo<AddConnectorModalProps>(({ open, onClose, connectorId }) => {
+const AddConnectorModal = memo<ConnectorModalProps>(({ open, onClose, connectorId, prefill }) => {
   const { t } = useTranslation('tool');
 
   const createConnector = useToolStore((s) => s.createConnector);
@@ -90,14 +92,23 @@ const AddConnectorModal = memo<AddConnectorModalProps>(({ open, onClose, connect
 
   // Pre-fill form when opening in edit mode
   useEffect(() => {
-    if (open && isEditMode && existingConnector) {
+    if (!open) return;
+    if (isEditMode && existingConnector) {
       setName(existingConnector.name);
       setUrl(existingConnector.mcpServerUrl ?? '');
       setClientId('');
       setClientSecret('');
       setShowAdvanced(false);
+      return;
     }
-  }, [open, isEditMode, existingConnector]);
+    if (prefill) {
+      setName(prefill.name ?? '');
+      setUrl(prefill.url ?? '');
+      setClientId('');
+      setClientSecret('');
+      setShowAdvanced(false);
+    }
+  }, [existingConnector, isEditMode, open, prefill]);
 
   // Show the exact redirect URI the SERVER will use (APP_URL-based), so what the
   // user registers matches what is sent at authorize time. Fall back to the

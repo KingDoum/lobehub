@@ -36,6 +36,7 @@ export interface NotificationMetadata {
   actor?: NotificationActor;
   agent?: NotificationAgent;
   channelProposal?: ChannelProposal;
+  channelProposalStatus?: 'approved' | 'pending' | 'rejected';
   /**
    * Link to the resource-transfer request this notification is about. Inbox
    * surfaces use it to pair the immutable row with the live request: while

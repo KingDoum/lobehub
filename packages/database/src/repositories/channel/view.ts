@@ -18,6 +18,7 @@ import {
   defaultChannelAgentDirectory,
   type LobeAgentAgencyConfig,
   resolveAgentAgencyConfig,
+  visibleChannelConnectorRequest,
 } from '@lobechat/types';
 import {
   and,
@@ -122,7 +123,7 @@ const redactCardError = ({ error: _error, ...card }: ChannelReplyError): Channel
 export const publicMessage = (
   row: MessageRow,
   fileIds: string[],
-  options: { redactCardError?: boolean } = {},
+  options: { redactCardError?: boolean; viewerUserId?: string | null } = {},
 ) => {
   const {
     senderAgentAvatar,
@@ -154,7 +155,13 @@ export const publicMessage = (
         : null,
     card: contactCardOf(message.metadata) ?? null,
     // An Agent asking the reader to connect a connector it needs.
-    connector: (isAgent && channelMessageConnector(message.metadata)) || null,
+    connector:
+      (isAgent &&
+        visibleChannelConnectorRequest(
+          channelMessageConnector(message.metadata),
+          options.viewerUserId,
+        )) ||
+      null,
     deletedAt: channelMessageDeletedAt(message.metadata),
     editedAt: channelMessageEditedAt(message.metadata),
     // A shared Agent's post for a visitor who is not in this Channel: whom it was sent for.
@@ -928,6 +935,7 @@ export const readChannelView = async (
           ...withRelayAvatar(
             publicMessage(rootMessage, files.get(rootMessage.id) ?? [], {
               redactCardError: sharedCards.has(rootMessage.id),
+              viewerUserId,
             }),
             relayAvatars,
           ),
@@ -944,6 +952,7 @@ export const readChannelView = async (
       ...withRelayAvatar(
         publicMessage(message, files.get(message.id) ?? [], {
           redactCardError: sharedCards.has(message.id),
+          viewerUserId,
         }),
         relayAvatars,
       ),

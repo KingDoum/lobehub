@@ -3,8 +3,16 @@ import { eq, sql } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { getTestDB } from '../../../core/getTestDB';
-import { agentOperations, channelJobs, messages, workspaceMembers } from '../../../schemas';
+import {
+  agentOperations,
+  channelJobs,
+  channelThreads,
+  messages,
+  workspaceMembers,
+} from '../../../schemas';
 import { ChannelExecutionRepository, ChannelHistoryRepository } from '..';
+import { answerAsk } from '../ask';
+import { dismissThreadUpdate, threadInbox } from '../threadInbox';
 import { createChannelFixture, jobsOf, lease } from './testUtils';
 
 const db = await getTestDB();
@@ -57,6 +65,53 @@ const setup = async () => {
 };
 
 describe('Channel Threads from a run', () => {
+  it('shows the requester the latest result, with independent dismissal', async () => {
+    const state = await setup();
+    const root = await state.say('Fix it');
+    const a = await state.run({ rootMessageId: root.id });
+    const inbox = () => threadInbox(db, fixture.memberId, fixture.workspaceId);
+    const id = state.channel.id;
+    await execution.accepted(id, a.claim.job.id);
+    await execution.saveDraft(id, a.claim.job.id, 'Fixed');
+    const result = await execution.publish(id, a.claim.job.id);
+    expect(await inbox()).toMatchObject([{ id: result, preview: 'Fixed', done: false }]);
+    expect(await threadInbox(db, fixture.memberId)).toEqual([]);
+    expect(await threadInbox(db, fixture.ownerId, fixture.workspaceId)).toEqual([]);
+    await db
+      .update(channelThreads)
+      .set({
+        metadata: sql`jsonb_build_object('projectKey','Project A','projectTask',jsonb_build_object('stage','done','requestId',${result}::text))`,
+      })
+      .where(eq(channelThreads.id, a.threadId!));
+    expect(await inbox()).toMatchObject([{ id: result, project: 'Project A', done: true }]);
+    await state.asMember.write(id, (tx, access) => dismissThreadUpdate(tx, access, result));
+    expect(await inbox()).toEqual([]);
+  });
+  it('keeps pending questions private and sends answers to the original thread', async () => {
+    const state = await setup();
+    const root = await state.say('Choose');
+    const inbox = () => threadInbox(db, fixture.memberId, fixture.workspaceId);
+    const id = state.channel.id;
+    const b = await state.run({ rootMessageId: root.id });
+    await state.history.ask(b.operationId, {
+      questions: [{ question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] }],
+    });
+    await execution.accepted(id, b.claim.job.id);
+    await execution.saveDraft(id, b.claim.job.id, 'Choose');
+    const messageId = await execution.publish(id, b.claim.job.id);
+    expect(await inbox()).toMatchObject([{ id: messageId, ask: { status: 'pending' } }]);
+    expect(await threadInbox(db, fixture.ownerId, fixture.workspaceId)).toEqual([]);
+    const { reply } = await state.asMember.write(id, (tx, access) =>
+      answerAsk(tx, access, {
+        messageId,
+        answers: [{ selected: ['A'] }],
+        requestKey: 'inbox-answer',
+      }),
+    );
+    expect(reply.threadId).toBe(b.threadId);
+    expect(await inbox()).toEqual([]);
+  });
+
   it('lists Threads with the Agent’s reply in each and the running reply’s latest steps', async () => {
     const state = await setup();
     const rootA = await state.say('Write the report');

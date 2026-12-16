@@ -6,6 +6,7 @@ import type {
   ChannelStartedRoundtable,
   ChannelStartRoundtableParams,
   ChannelVisibility,
+  PendingChannelProposalPage,
   ShareVisitorConversation,
   ShareVisitorTopicGroup,
 } from '@lobechat/types';
@@ -37,8 +38,17 @@ export interface ChannelViewParams {
 }
 
 class ChannelService {
+  threadInbox = () => lambdaClient.channel.threadInbox.query();
+  dismissThreadUpdate = (channelId: string, messageId: string) =>
+    lambdaClient.channel.dismissThreadUpdate.mutate({ channelId, messageId });
   proposals = () => lambdaClient.channel.proposals.query();
+  proposalsPage = (input: { cursor?: string; limit?: number } = {}) =>
+    lambdaClient.channel.proposalsPage.query(input) as Promise<PendingChannelProposalPage>;
   rejectProposal = (id: string) => lambdaClient.channel.rejectProposal.mutate({ id });
+  decideAgentAccess = (grantId: string, decision: 'approve' | 'deny') =>
+    lambdaClient.channel.decideAgentAccess.mutate({ decision, grantId });
+  decideDeviceGrant = (grantId: string, decision: 'approve' | 'reject' | 'revoke') =>
+    lambdaClient.channel.decideDeviceGrant.mutate({ decision, grantId });
   answerAsk = (input: {
     answers: ChannelAskAnswerItem[];
     channelId: string;

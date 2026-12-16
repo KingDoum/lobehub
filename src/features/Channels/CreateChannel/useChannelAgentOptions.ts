@@ -15,6 +15,14 @@ export interface ChannelAgentOption extends SidebarAgentItem {
   runtime?: string;
 }
 
+export const isChannelAgentOption = (
+  item: Pick<SidebarAgentItem, 'slug' | 'type' | 'visibility'>,
+  inWorkspace: boolean,
+) =>
+  item.type === 'agent' &&
+  item.slug !== INBOX_SESSION_ID &&
+  !(inWorkspace && item.visibility === 'private');
+
 /** Same rule as `ChannelService.resolveAgent`: anything but Native needs a device. */
 const agentRuntime = (agent: SidebarAgentItem) =>
   agent.heterogeneousType ||
@@ -58,12 +66,7 @@ export const useChannelAgentOptions = (projectId?: string) => {
   const project = useProjectAgents(projectId);
   const agents: ChannelAgentOption[] | undefined = ready
     ? items
-        .filter(
-          (item) =>
-            item.type === 'agent' &&
-            item.slug !== INBOX_SESSION_ID &&
-            !(inWorkspace && item.visibility === 'private'),
-        )
+        .filter((item) => isChannelAgentOption(item, inWorkspace))
         .map((item) => ({ ...item, runtime: agentRuntime(item) }))
     : undefined;
   return {

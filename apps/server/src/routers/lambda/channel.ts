@@ -10,7 +10,12 @@ import {
 } from '@/business/server/trpc-middlewares/workspaceAuth';
 import { SCOPE_READ_MAX_LIMIT, SignalDecisionModel } from '@/database/models/signalDecision';
 import { ChannelError } from '@/database/repositories/channel';
-import { closeProposal, pendingProposals } from '@/database/repositories/channel/proposal';
+import {
+  closeProposal,
+  pendingProposalPage,
+  pendingProposals,
+} from '@/database/repositories/channel/proposal';
+import { threadInbox } from '@/database/repositories/channel/threadInbox';
 import type { LobeChatDatabase } from '@/database/type';
 import { router } from '@/libs/trpc/lambda';
 import type { AuthContext } from '@/libs/trpc/lambda/context';
@@ -301,14 +306,34 @@ export const channelRouter = router({
       data: await ctx.channelService.addUser(input.channelId, input.userId),
       success: true,
     })),
+  threadInbox: channelProcedure.query(({ ctx }) =>
+    threadInbox(ctx.serverDB, ctx.userId, ctx.workspaceId),
+  ),
+  dismissThreadUpdate: channelProcedure
+    .input(z.object({ channelId, messageId: z.uuid() }))
+    .mutation(({ ctx, input }) =>
+      ctx.channelService.dismissThreadUpdate(input.channelId, input.messageId),
+    ),
   proposals: channelProcedure.query(({ ctx }) =>
     pendingProposals(ctx.serverDB, ctx.userId, ctx.workspaceId),
   ),
+  proposalsPage: channelProcedure
+    .input(
+      z
+        .object({
+          cursor: z.string().min(1).max(256).optional(),
+          limit: z.number().int().min(1).max(50).optional(),
+        })
+        .optional(),
+    )
+    .query(({ ctx, input }) =>
+      pendingProposalPage(ctx.serverDB, ctx.userId, ctx.workspaceId, input ?? {}),
+    ),
   rejectProposal: channelProcedure
     .input(z.object({ id: z.string().uuid() }))
     .mutation(({ ctx, input }) => {
       if (ctx.oidcAuth?.purpose === 'hetero-operation') throw new TRPCError({ code: 'FORBIDDEN' });
-      return closeProposal(ctx.serverDB, ctx.userId, ctx.workspaceId, input.id);
+      return closeProposal(ctx.serverDB, ctx.userId, ctx.workspaceId, input.id, 'rejected');
     }),
   create: channelProcedure
     .use(({ ctx, next }) => {

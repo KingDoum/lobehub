@@ -31,6 +31,7 @@ import { canSubmitChannelMembers, toChannelAgentSelection } from './agentEnviron
 import { defaultChannelTitle } from './channelTitle';
 import { MemberSelection } from './MemberSelection';
 import { usePersonName } from './PeopleOptions';
+import { unavailableChannelAgentIds } from './proposalAvailability';
 import { getChannelSaveErrorKey } from './saveError';
 import { useChannelAgentOptions } from './useChannelAgentOptions';
 
@@ -164,6 +165,7 @@ export function CreateChannel({
   const joiningProject = options.project
     ? agentNames.filter((_, index) => !options.project!.memberIds.includes(agents[index].agentId))
     : [];
+  const unavailableAgentIds = unavailableChannelAgentIds(agents, options.agents);
   const canSubmit =
     (!proposal || agents.length > 0) &&
     agents.every(
@@ -326,6 +328,11 @@ export function CreateChannel({
             : t('invite.joinProjectNoticeUnnamed', {
                 names: joiningProject.join(t('autoTitle.separator')),
               })}
+        </Text>
+      )}
+      {proposal && unavailableAgentIds.length > 0 && (
+        <Text fontSize={12} type="secondary">
+          {t('proposal.unavailableAgents')}
         </Text>
       )}
       {error !== undefined && (

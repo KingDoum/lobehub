@@ -48,6 +48,8 @@ export interface ChannelConnectorRequest {
   name: string;
   /** Why the Agent needs it, in its own words; null when it gave none. */
   reason: string | null;
+  /** The person whose connectors the Agent asked to use. */
+  requesterUserId?: string | null;
   source: ChannelConnectorSource;
   /** The MCP server of a `custom` connector; null for catalog sources. */
   url: string | null;
@@ -131,10 +133,23 @@ export const channelMessageConnector = (
     identifier: request.identifier,
     name: typeof request.name === 'string' && request.name ? request.name : request.identifier,
     reason: typeof request.reason === 'string' && request.reason ? request.reason : null,
+    requesterUserId: typeof request.requesterUserId === 'string' ? request.requesterUserId : null,
     source: request.source as ChannelConnectorSource,
     url: custom ? (request.url as string) : null,
   };
 };
+
+/**
+ * A connector card belongs only to the run's requester. Requests stored before the requester was
+ * recorded keep their text fallback because the reader cannot be identified safely.
+ */
+export const visibleChannelConnectorRequest = (
+  request: ChannelConnectorRequest | undefined,
+  viewerUserId?: string | null,
+) =>
+  request && request.requesterUserId && request.requesterUserId === viewerUserId
+    ? request
+    : undefined;
 
 export const channelSurfacesText = (surfaces: ChannelMessageSurface[]) => surfacesToText(surfaces);
 

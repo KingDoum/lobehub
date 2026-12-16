@@ -60,7 +60,7 @@ import {
   listUnjoinedOpenChannels,
   readOpenChannel,
 } from './projectAccess';
-import { closeProposal } from './proposal';
+import { claimProposalForChannel, findProposalChannel as findChannel } from './proposal';
 import { joinPublicChannel, listJoinableChannels } from './publicAccess';
 import { type ChannelRetryMode, retryJob } from './retry';
 import { retryRouting } from './routing';
@@ -159,8 +159,15 @@ export class ChannelRepository {
   create = async (params: CreateChannelInput) =>
     this.db.transaction(async (tx) => {
       const { agentId } = params;
-      if (params.proposalId)
-        await closeProposal(tx, this.userId, this.workspaceId, params.proposalId);
+      if (params.proposalId) {
+        const existing = await claimProposalForChannel(
+          tx,
+          this.userId,
+          this.workspaceId,
+          params.proposalId,
+        );
+        if (existing) return existing;
+      }
       if (
         agentId !== undefined &&
         (!agentId.trim() ||
@@ -183,7 +190,10 @@ export class ChannelRepository {
       }
       const insert = tx.insert(channels).values({
         agentId,
-        metadata: params.metadata,
+        metadata: {
+          ...(params.metadata ?? {}),
+          ...(params.proposalId && { channelProposalId: params.proposalId }),
+        },
         projectId: params.projectId,
         userId: this.userId,
         title: params.title,
@@ -844,6 +854,9 @@ export class ChannelRepository {
 
     return row;
   };
+
+  /** The Channel approved from an Agent proposal, for idempotent recovery. */
+  findProposal = (id: string) => findChannel(this.db, this.userId, this.workspaceId, id);
 
   /** The caller's direct conversation with an Agent in this scope, trashed or not. */
   findDirectAccess = (agentId: string): Promise<ChannelAccess | undefined> =>

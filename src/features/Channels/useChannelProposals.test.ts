@@ -10,8 +10,12 @@ import { channelService } from '@/services/channel';
 import {
   CHANNEL_PROPOSALS_REFRESH_INTERVAL,
   markChannelProposalResolved,
+  refreshChannelProposals,
 } from './channelProposals';
-import { useChannelProposals } from './useChannelProposals';
+import {
+  resetChannelProposalPagesForTests,
+  useChannelProposals,
+} from './useChannelProposals';
 
 const workspace = vi.hoisted(() => ({ current: 'workspace-a' as string | null }));
 
@@ -20,7 +24,7 @@ vi.mock('@/business/client/hooks/useActiveWorkspaceId', () => ({
   useActiveWorkspaceId: () => workspace.current,
 }));
 vi.mock('@/services/channel', () => ({
-  channelService: { proposals: vi.fn() },
+  channelService: { proposalsPage: vi.fn() },
 }));
 
 const proposal = (id: string): PendingChannelProposal => ({
@@ -29,6 +33,11 @@ const proposal = (id: string): PendingChannelProposal => ({
   opening: 'Start',
   proposer: 'Agent One',
   title: `Channel ${id}`,
+});
+
+const page = (items: PendingChannelProposal[], nextCursor: string | null = null) => ({
+  items,
+  nextCursor,
 });
 
 const settle = () =>
@@ -61,7 +70,8 @@ const createWrapper = () => {
 describe('useChannelProposals', () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    vi.mocked(channelService.proposals).mockReset();
+    resetChannelProposalPagesForTests();
+    vi.mocked(channelService.proposalsPage).mockReset();
     workspace.current = 'workspace-a';
   });
 
@@ -72,7 +82,7 @@ describe('useChannelProposals', () => {
 
   it('shares one pending list between the home and sidebar entries', async () => {
     const pending = proposal('proposal-1');
-    vi.mocked(channelService.proposals).mockResolvedValue([pending]);
+    vi.mocked(channelService.proposalsPage).mockResolvedValue(page([pending]));
     const wrapper = createWrapper();
 
     const home = renderHook(() => useChannelProposals(), { wrapper });
@@ -81,10 +91,10 @@ describe('useChannelProposals', () => {
 
     expect(home.result.current.proposals).toEqual([pending]);
     expect(sidebar.result.current.proposals).toEqual([pending]);
-    expect(channelService.proposals).toHaveBeenCalledTimes(1);
+    expect(channelService.proposalsPage).toHaveBeenCalledTimes(1);
 
     // The server has committed the decision when the cache update runs.
-    vi.mocked(channelService.proposals).mockResolvedValue([]);
+    vi.mocked(channelService.proposalsPage).mockResolvedValue(page([]));
     await act(async () => {
       await markChannelProposalResolved(workspace.current, pending.id);
     });
@@ -94,15 +104,15 @@ describe('useChannelProposals', () => {
   });
 
   it('settles as an empty list and exposes request failures with a retry', async () => {
-    vi.mocked(channelService.proposals)
-      .mockResolvedValueOnce([])
+    vi.mocked(channelService.proposalsPage)
+      .mockResolvedValueOnce(page([]))
       .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce([proposal('proposal-2')]);
+      .mockResolvedValueOnce(page([proposal('proposal-2')]));
     const wrapper = createWrapper();
     const first = renderHook(() => useChannelProposals(), { wrapper });
     await settle();
     expect(first.result.current.proposals).toEqual([]);
-    expect(first.result.current.data).toEqual([]);
+    expect(first.result.current.data).toEqual(page([]));
     first.unmount();
 
     const second = renderHook(() => useChannelProposals(), { wrapper: createWrapper() });
@@ -117,7 +127,9 @@ describe('useChannelProposals', () => {
 
   it('picks up a decision made on another client on the next poll', async () => {
     const pending = proposal('proposal-3');
-    vi.mocked(channelService.proposals).mockResolvedValueOnce([pending]).mockResolvedValueOnce([]);
+    vi.mocked(channelService.proposalsPage)
+      .mockResolvedValueOnce(page([pending]))
+      .mockResolvedValueOnce(page([]));
     const wrapper = createWrapper();
     const first = renderHook(() => useChannelProposals(), { wrapper });
     const second = renderHook(() => useChannelProposals(), { wrapper });
@@ -137,12 +149,12 @@ describe('useChannelProposals', () => {
   it('does not paint the previous workspace while the next workspace loads', async () => {
     const first = proposal('workspace-a-proposal');
     let answerSecond = () => {};
-    vi.mocked(channelService.proposals)
-      .mockResolvedValueOnce([first])
+    vi.mocked(channelService.proposalsPage)
+      .mockResolvedValueOnce(page([first]))
       .mockImplementationOnce(
         () =>
           new Promise((resolve) => {
-            answerSecond = () => resolve([]);
+            answerSecond = () => resolve(page([]));
           }),
       );
     const wrapper = createWrapper();
@@ -155,6 +167,95 @@ describe('useChannelProposals', () => {
     expect(hook.result.current.proposals).toEqual([]);
 
     await act(async () => answerSecond());
-    expect(hook.result.current.data).toEqual([]);
+    expect(hook.result.current.data).toEqual(page([]));
+  });
+
+  it('loads later pages into the shared cache without duplicating proposals', async () => {
+    const first = proposal('proposal-page-1');
+    const second = proposal('proposal-page-2');
+    vi.mocked(channelService.proposalsPage)
+      .mockResolvedValueOnce(page([first], 'cursor-1'))
+      .mockResolvedValueOnce(page([first], 'cursor-1'))
+      .mockResolvedValueOnce(page([second, first]));
+    const wrapper = createWrapper();
+    const home = renderHook(() => useChannelProposals(), { wrapper });
+    const sidebar = renderHook(() => useChannelProposals(), { wrapper });
+    await settle();
+
+    expect(home.result.current.hasMore).toBe(true);
+    await act(async () => {
+      await home.result.current.loadMore();
+    });
+
+    expect(channelService.proposalsPage).toHaveBeenLastCalledWith({ cursor: 'cursor-1' });
+    expect(home.result.current.proposals).toEqual([first, second]);
+    expect(sidebar.result.current.proposals).toEqual([first, second]);
+    expect(home.result.current.hasMore).toBe(false);
+  });
+
+  it('keeps loaded pages through polling, revalidation and approval refreshes', async () => {
+    const first = Array.from({ length: 50 }, (_, index) => proposal(`loaded-page-${index + 1}`));
+    const second = proposal('loaded-page-51');
+    const expectedIds = [...first.map(({ id }) => id), second.id];
+    vi.mocked(channelService.proposalsPage).mockImplementation((options) =>
+      Promise.resolve(options?.cursor ? page([second]) : page(first, 'cursor-1')),
+    );
+    const wrapper = createWrapper();
+    const hook = renderHook(() => useChannelProposals(), { wrapper });
+    await settle();
+
+    await act(async () => {
+      await hook.result.current.loadMore();
+    });
+    expect(hook.result.current.proposals.map(({ id }) => id)).toEqual(expectedIds);
+
+    const callsBeforePoll = vi.mocked(channelService.proposalsPage).mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CHANNEL_PROPOSALS_REFRESH_INTERVAL);
+    });
+    expect(vi.mocked(channelService.proposalsPage).mock.calls.length).toBe(
+      callsBeforePoll + 2,
+    );
+    expect(hook.result.current.proposals.map(({ id }) => id)).toEqual(expectedIds);
+
+    // Window focus and manual revalidation both invoke this same SWR fetcher.
+    const callsBeforeRevalidation = vi.mocked(channelService.proposalsPage).mock.calls.length;
+    await act(async () => {
+      await hook.result.current.mutate();
+    });
+    expect(vi.mocked(channelService.proposalsPage).mock.calls.length).toBe(
+      callsBeforeRevalidation + 2,
+    );
+    expect(hook.result.current.proposals.map(({ id }) => id)).toEqual(expectedIds);
+
+    const callsBeforeApprovalRefresh = vi.mocked(channelService.proposalsPage).mock.calls.length;
+    await act(async () => {
+      await refreshChannelProposals();
+    });
+    expect(vi.mocked(channelService.proposalsPage).mock.calls.length).toBe(
+      callsBeforeApprovalRefresh + 2,
+    );
+    expect(hook.result.current.proposals.map(({ id }) => id)).toEqual(expectedIds);
+  });
+
+  it('does not clear a new workspace when an old approval settles after switching', async () => {
+    const oldWorkspace = proposal('proposal-old-workspace');
+    const newWorkspace = proposal('proposal-new-workspace');
+    vi.mocked(channelService.proposalsPage)
+      .mockResolvedValueOnce(page([oldWorkspace]))
+      .mockResolvedValueOnce(page([newWorkspace]));
+    const wrapper = createWrapper();
+    const hook = renderHook(() => useChannelProposals(), { wrapper });
+    await settle();
+
+    workspace.current = 'workspace-b';
+    hook.rerender();
+    await settle();
+    expect(hook.result.current.proposals).toEqual([newWorkspace]);
+
+    await act(async () => {
+      await markChannelProposalResolved('workspace-a', oldWorkspace.id);
+    });
+    expect(hook.result.current.proposals).toEqual([newWorkspace]);
   });
 });

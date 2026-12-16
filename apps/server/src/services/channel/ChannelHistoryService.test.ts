@@ -91,7 +91,11 @@ describe('ChannelHistoryService.requestConnector', () => {
     });
     expect(mocks.postConnectorRequest).toHaveBeenCalledWith(
       'op_1',
-      expect.objectContaining({ identifier: 'github', source: 'lobehub' }),
+      expect.objectContaining({
+        identifier: 'github',
+        requesterUserId: 'usr_1',
+        source: 'lobehub',
+      }),
       'connector:op_1:call_1',
     );
     expect(mocks.notifyChannel).toHaveBeenCalledWith({}, 'chn_1');

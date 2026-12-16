@@ -40,6 +40,42 @@ const publishedReply = async (workspace = true) => {
 };
 
 describe('Channel public view', () => {
+  it('only exposes connector request actions to the requester', async () => {
+    const { asMember, asOwner, channel } = await fixture.createTeamChannel();
+    const agent = await fixture.addAgent(channel.id, 'Connector user');
+    const connectorOf = async (model: ChannelRepository, messageId: string) =>
+      (await model.detail(channel.id)).messages.find(({ id }) => id === messageId)?.connector;
+    const post = (requestKey: string, requesterUserId?: string) =>
+      asMember.postAgentMessage(channel.id, {
+        agentId: agent.agentId!,
+        content: '[Connector request] GitHub',
+        metadata: {
+          connector: {
+            agentId: agent.agentId!,
+            auth: null,
+            identifier: 'github',
+            name: 'GitHub',
+            reason: null,
+            ...(requesterUserId && { requesterUserId }),
+            source: 'lobehub',
+            url: null,
+          },
+        },
+        requestKey,
+      });
+
+    const legacy = await post('legacy-connector');
+    expect(await connectorOf(asMember, legacy.id)).toBeNull();
+    expect(await connectorOf(asOwner, legacy.id)).toBeNull();
+
+    const owned = await post('owned-connector', fixture.memberId);
+    expect(await connectorOf(asMember, owned.id)).toMatchObject({
+      identifier: 'github',
+      requesterUserId: fixture.memberId,
+    });
+    expect(await connectorOf(asOwner, owned.id)).toBeNull();
+  });
+
   it('returns an ordered page without exposing execution config, private topics or drafts', async () => {
     const { asOwner, channel } = await fixture.createTeamChannel();
     const agent = await fixture.addAgent(channel.id, 'Researcher');

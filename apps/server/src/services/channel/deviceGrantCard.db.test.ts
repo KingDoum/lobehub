@@ -110,6 +110,9 @@ describe('device request cards', () => {
       fixture.workspaceId,
     ).detail(direct.id);
     expect(messages[0].deviceGrant).toMatchObject({ grantId: grant.id, status: 'pending' });
+    await expect(
+      new ChannelRepository(db, fixture.ownerId, fixture.workspaceId).detail(direct.id),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
   it('refreshes the card when the owner decides, and asks no one about a decided request', async () => {

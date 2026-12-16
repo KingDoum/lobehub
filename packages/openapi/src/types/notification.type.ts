@@ -74,6 +74,7 @@ const NotificationMetadataSchema = z
       .strict()
       .optional(),
     channelProposal: channelProposalSchema.optional(),
+    channelProposalStatus: z.enum(['approved', 'pending', 'rejected']).optional(),
     /** The resource-transfer request this notification is about. */
     transfer: z.object({ requestId: z.string() }).strict().optional(),
   } satisfies Record<keyof NotificationMetadata, z.ZodType>)

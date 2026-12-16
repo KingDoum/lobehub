@@ -8,6 +8,11 @@ export interface PendingChannelProposal extends ChannelProposal {
   proposer: string;
 }
 
+export interface PendingChannelProposalPage {
+  items: PendingChannelProposal[];
+  nextCursor: string | null;
+}
+
 export const validChannelModel = (model: string) =>
   /^[\dA-Za-z][\w./:-]{0,127}$/.test(model) && model !== 'default' && model !== 'codex';
 

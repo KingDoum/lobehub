@@ -1,4 +1,4 @@
-import { ActionIcon, createStaticStyles, cx, Flexbox } from '@lobehub/ui';
+import { ActionIcon, Button, createStaticStyles, cx, Flexbox } from '@lobehub/ui';
 import dayjs from 'dayjs';
 import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
 import { Fragment, memo, type ReactNode, useLayoutEffect, useMemo, useState } from 'react';
@@ -18,9 +18,11 @@ import { homeType } from '@/features/Home/components/homeType';
 import RailCard from '@/features/Home/components/RailCard';
 import { useHomeSpacing } from '@/features/Home/homeDensity';
 import Recommendations, { useRecommendationsVisible } from '@/features/Recommendations';
+import { useClientDataSWR } from '@/libs/swr';
 // Direct module import, not the feature barrel: home must not pull the whole
 // acceptance workspace into its chunk for one hook.
 import { useCacheScope } from '@/libs/swr/useCacheScope';
+import { channelService } from '@/services/channel';
 import { useBriefStore } from '@/store/brief';
 import { briefListSelectors, briefNewsSelectors } from '@/store/brief/selectors';
 import { useGlobalStore } from '@/store/global';
@@ -44,6 +46,7 @@ import { ownsRailSections } from './railSectionPlacement';
 import RunningTasksCard from './RunningTasksCard';
 import { filterMyInboxTopics } from './scopeTogglePlacement';
 import { arrangeDayNews, splitBriefs } from './splitBriefs';
+import { ThreadInboxCard } from './ThreadInboxCard';
 import UnreadTopicList from './UnreadTopicList';
 import { useHomeInboxTopics } from './useHomeInboxTopics';
 
@@ -147,6 +150,7 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   const isMain = variant === 'main';
   const showRailSections = ownsRailSections({ inlineRail, variant });
   const { t } = useTranslation('home');
+  const { t: tChannel } = useTranslation('channel');
   const { contentGap } = useDensityTokens();
   const { blockGap } = useHomeSpacing();
   const { t: tCommon } = useTranslation('common');
@@ -220,6 +224,15 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   const channelProposals = useChannelProposals({
     enabled: isLogin === true && channelsEnabled && !hideNeedsYou && !isRail,
   });
+  const threadInbox = useClientDataSWR<Awaited<ReturnType<typeof channelService.threadInbox>>>(
+    isLogin && myId && channelsEnabled && !hideNeedsYou && !isRail
+      ? ['channel/threadInbox', myId, channelProposals.workspaceId]
+      : null,
+    channelService.threadInbox,
+    { refreshInterval: 15000, revalidateOnFocus: true, revalidateOnReconnect: true },
+  );
+  const notices = threadInbox.data ?? [];
+
   const recommendationsVisible = useRecommendationsVisible();
   const hiddenWidgets = useGlobalStore(systemStatusSelectors.hiddenHomeWidgets);
 
@@ -255,7 +268,13 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   const blockState = resolveInboxBlockState({
     hasError: Boolean(briefsSWR.error),
     hasProposalContent:
-      channelsEnabled && Boolean(channelProposals.proposals.length || channelProposals.error),
+      channelsEnabled &&
+      Boolean(
+        notices.length ||
+        threadInbox.error ||
+        channelProposals.proposals.length ||
+        channelProposals.error,
+      ),
     hiddenWidgets,
     hideNeedsYou,
     isBriefsInit,
@@ -264,7 +283,7 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   });
 
   const channelProposalError = channelsEnabled ? channelProposals.error : undefined;
-  const needsYouCount = needsYou.length + channelProposals.proposals.length;
+  const needsYouCount = needsYou.length + channelProposals.proposals.length + notices.length;
   const proposalCards = channelProposals.proposals.map((proposal) => (
     <ChannelProposalCard
       key={proposal.id}
@@ -308,7 +327,39 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
           onRetry={() => void channelProposals.mutate()}
         />
       )}
+      {threadInbox.error && (
+        <AsyncError
+          error={threadInbox.error}
+          variant="inline"
+          onRetry={() => void threadInbox.mutate()}
+        />
+      )}
+      {notices.map((item) => (
+        <ThreadInboxCard
+          item={item}
+          key={item.id}
+          onHandled={() =>
+            void threadInbox.mutate((current) => current?.filter((row) => row.id !== item.id))
+          }
+        />
+      ))}
       {proposalCards}
+      {channelProposals.loadMoreError && (
+        <AsyncError
+          error={channelProposals.loadMoreError}
+          variant={'inline'}
+          onRetry={() => void channelProposals.loadMore()}
+        />
+      )}
+      {channelProposals.hasMore && (
+        <Button
+          loading={channelProposals.isLoadingMore}
+          size={'small'}
+          onClick={() => void channelProposals.loadMore()}
+        >
+          {tChannel('proposal.loadMore')}
+        </Button>
+      )}
       {!isBriefsInit && briefsSWR.error && !briefsSWR.isLoading && (
         <AsyncError
           error={briefsSWR.error}
@@ -324,7 +375,7 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
     </Flexbox>
   );
   const needsYouRefreshing = briefsRefreshing || channelProposals.isValidating;
-  const hasNeedsYou = needsYouCount > 0 || Boolean(channelProposalError);
+  const hasNeedsYou = needsYouCount > 0 || Boolean(channelProposalError || threadInbox.error);
 
   // A goal feed failure must not be silent: without this the card just vanishes,
   // which is indistinguishable from having no open goals — the one reading a

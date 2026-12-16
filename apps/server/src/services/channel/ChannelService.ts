@@ -43,6 +43,7 @@ import {
   listShareVisitorTopics,
   readShareVisitorChannel,
 } from '@/database/repositories/channel/shareVisitors';
+import { dismissThreadUpdate } from '@/database/repositories/channel/threadInbox';
 import { agents, users } from '@/database/schemas';
 import { AgentService } from '@/server/services/agent';
 import { deviceGateway } from '@/server/services/deviceGateway';
@@ -240,6 +241,16 @@ export class ChannelService {
     title: string;
     userIds?: string[];
   }) => {
+    if (input.proposalId) {
+      const existing = await this.repository.findProposal(input.proposalId);
+      if (existing) {
+        await Promise.all([
+          this.changed(existing.channel.id),
+          announceDeviceGrants(this.db, existing.channel.id),
+        ]);
+        return this.withDisplayTitle(existing);
+      }
+    }
     if (input.projectId && (input.coordinatorAgentId || input.maxMentionHops || input.proposalId))
       throw new ChannelError('BAD_REQUEST', 'Use a regular group for collaboration settings');
     if (
@@ -787,6 +798,9 @@ export class ChannelService {
    * Answers an Agent's question as the person it asked; the answer wakes that Agent, or resumes
    * the run blocked on it.
    */
+  dismissThreadUpdate = (channelId: string, messageId: string) =>
+    this.repository.write(channelId, (tx, access) => dismissThreadUpdate(tx, access, messageId));
+
   answerAsk = async (channelId: string, input: ChannelAskAnswerInput) => {
     const { ask, reply } = await this.repository.write(channelId, (tx, access) =>
       answerAsk(tx, access, input, channelContacts),

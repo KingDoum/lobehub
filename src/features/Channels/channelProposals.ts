@@ -1,4 +1,4 @@
-import type { PendingChannelProposal } from '@lobechat/types';
+import type { PendingChannelProposalPage } from '@lobechat/types';
 
 import { getActiveWorkspaceId } from '@/business/client/hooks/useActiveWorkspaceId';
 import { mutate } from '@/libs/swr';
@@ -24,8 +24,11 @@ export const markChannelProposalResolved = (workspaceId: string | null, proposal
 
   const update = mutate(
     CHANNEL_PROPOSALS_KEY,
-    (proposals: PendingChannelProposal[] | undefined) =>
-      proposals?.filter((proposal) => proposal.id !== proposalId),
+    (page: PendingChannelProposalPage | undefined) =>
+      page && {
+        ...page,
+        items: page.items.filter((proposal) => proposal.id !== proposalId),
+      },
     { revalidate: false },
   ).catch(() => {});
 

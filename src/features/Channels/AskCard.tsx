@@ -144,7 +144,7 @@ const OptionRow = ({
     )}
   >
     <span {...stylex.props(styles.letter, picked && styles.letterPicked)}>
-      {picked ? <Icon icon={Check} size={14} /> : letterOf(index)}
+      {picked ? <Icon icon={Check} /> : letterOf(index)}
     </span>
     <span {...stylex.props(styles.label)}>
       <span>{label}</span>
@@ -264,7 +264,6 @@ export const AskCard = ({
   detail: ChannelDetail;
   message: ChannelPublicMessage;
 }) => {
-  const { t } = useTranslation('channel');
   const userId = useUserStore(userProfileSelectors.userId);
   const requester = detail.members.find((member) => member.id === ask.requesterMemberId);
   const canAnswer =
@@ -272,6 +271,37 @@ export const AskCard = ({
     !message.deletedAt &&
     !!requester &&
     isCurrentUserMember(requester, userId);
+  return (
+    <ChannelQuestionForm
+      ask={ask}
+      canAnswer={canAnswer}
+      channelId={detail.channel.id}
+      members={detail.members}
+      messageId={message.id}
+      threadId={message.threadId}
+    />
+  );
+};
+
+export const ChannelQuestionForm = ({
+  ask,
+  canAnswer,
+  channelId,
+  messageId,
+  threadId,
+  members = [],
+  onSubmitted,
+}: {
+  ask: ChannelAsk;
+  canAnswer: boolean;
+  channelId: string;
+  messageId: string;
+  threadId: string | null;
+  members?: ChannelDetail['members'];
+  onSubmitted?: () => void;
+}) => {
+  const { t } = useTranslation('channel');
+  const requester = members.find((member) => member.id === ask.requesterMemberId);
   const [drafts, setDrafts] = useState<Draft[]>(() => ask.questions.map(emptyDraft));
   const [submitting, setSubmitting] = useState(false);
 
@@ -280,12 +310,13 @@ export const AskCard = ({
     try {
       await channelActions.answerAsk({
         answers,
-        channelId: detail.channel.id,
-        messageId: message.id,
+        channelId,
+        messageId,
         // One answer per question: a retry of the same answer returns what it posted.
-        requestKey: `ask-answer:${message.id}`,
-        threadId: message.threadId,
+        requestKey: `ask-answer:${messageId}`,
+        threadId,
       });
+      onSubmitted?.();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('ask.failed'));
     } finally {
@@ -329,7 +360,7 @@ export const AskCard = ({
           {ask.status === 'answered'
             ? t('ask.answeredBy', {
                 name: memberName(
-                  detail.members.find((member) => member.id === ask.answer?.memberId),
+                  members.find((member) => member.id === ask.answer?.memberId),
                   t('deletedMember'),
                 ),
               })

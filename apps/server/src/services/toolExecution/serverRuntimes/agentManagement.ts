@@ -429,7 +429,7 @@ export const agentManagementRuntime: ServerRuntimeRegistration = {
             parsed.data,
           );
           return {
-            content: `Channel proposal ${id} is pending approval in mobile Channels. No channel has been created.`,
+            content: `Channel proposal ${id} is pending approval in Channels. No channel has been created.`,
             state: { proposalId: id, status: 'pending' },
             success: true,
           };

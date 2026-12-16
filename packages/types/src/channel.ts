@@ -142,6 +142,8 @@ export type ChannelMemberMetadata = Record<string, unknown> & {
 
 /** Free-form channel state that does not need its own column. */
 export type ChannelMetadata = Record<string, unknown> & {
+  /** The Agent-created proposal this Channel was approved from. */
+  channelProposalId?: string;
   /**
    * The Channel a project starts with. Clients show it under the project's name (see
    * `ChannelListItem.displayTitle`) while its own `title` stays as stored; renaming keeps the mark.
