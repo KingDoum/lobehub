@@ -191,6 +191,28 @@ describe('Bounded automatic Channel recovery', () => {
     expect(await execution.claim(channel.id, original.id, lease)).toBeNull();
   });
 
+  it('lets a person stop a released failure before recovery classification runs', async () => {
+    const { asOwner, channel, original } = await interruptedReply(undefined, {
+      released: false,
+    });
+    await execution.releaseWriter(channel.id, original.id);
+    expect(await jobById(db, original.id)).toMatchObject({ recoveryState: 'pending' });
+
+    await asOwner.stop(channel.id, { jobId: original.id });
+    expect(await jobById(db, original.id)).toMatchObject({
+      recoveryNextAt: null,
+      recoveryState: 'stopped',
+      recoveryStoppedAt: expect.any(Date),
+    });
+    expect((await recovery.pendingEvaluations(channel.id)).map(({ id }) => id)).not.toContain(
+      original.id,
+    );
+    await expect(recovery.scheduleRecovery(channel.id, original.id, policy)).resolves.toMatchObject(
+      { reason: 'stopped', state: 'skipped' },
+    );
+    expect(await execution.claim(channel.id, original.id, lease)).toBeNull();
+  });
+
   it('persists permanent failure of a retry before the commander can be woken', async () => {
     const { channel, original } = await interruptedReply(undefined, { released: false });
     const commander = await fixture.addAgent(channel.id, 'Commander');

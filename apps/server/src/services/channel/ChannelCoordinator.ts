@@ -284,8 +284,14 @@ export class ChannelCoordinator {
       // A release persists this marker in the same transaction as writerHeld=false. If the
       // process died before its usual report, this worker retries that classification without
       // requiring a person to open or retry the reply.
-      if (!(await this.reportFailure(channelId, id))) {
-        await recovery.clearPendingEvaluation(channelId, id);
+      try {
+        if (!(await this.reportFailure(channelId, id))) {
+          await recovery.clearPendingEvaluation(channelId, id);
+        }
+      } catch (error) {
+        // A database, notification or scheduling fault is temporary input loss: leave pending
+        // in place so the next advance retries it instead of classifying it as terminal.
+        console.error('[channel:recovery:evaluate]', id, error);
       }
     }
     if (!channel.isDeleted && channel.status === 'active')

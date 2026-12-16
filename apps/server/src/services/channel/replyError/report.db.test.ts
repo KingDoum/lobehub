@@ -17,9 +17,10 @@ import { reportChannelReplyFailure } from '.';
 import { ChannelCoordinator } from '../ChannelCoordinator';
 import { recoverChannels } from '../recover';
 
+const notifyChannel = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const wakeChannel = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 
-vi.mock('../notify', () => ({ notifyChannel: vi.fn() }));
+vi.mock('../notify', () => ({ notifyChannel }));
 vi.mock('../queue', () => ({
   registerLocalChannelAdvance: vi.fn(),
   wakeChannel,
@@ -28,7 +29,10 @@ vi.mock('../queue', () => ({
 const db = await getTestDB();
 const fixture = createChannelFixture(db, 'channel-reply-error-report');
 const execution = new ChannelExecutionRepository(db);
-beforeEach(fixture.setup);
+beforeEach(async () => {
+  notifyChannel.mockReset().mockResolvedValue(undefined);
+  await fixture.setup();
+});
 afterEach(fixture.cleanup);
 
 const notify = vi.fn().mockResolvedValue(undefined);
@@ -104,6 +108,28 @@ describe('reportChannelReplyFailure', () => {
       status: 'queued',
     });
     expect(await cardIn(channel.id)).toHaveLength(1);
+  });
+
+  it('keeps the pending marker when reporting fails and retries on the next advance', async () => {
+    const { channel, job } = await failedReply({
+      error: { message: 'stream disconnected', type: 'ProviderStreamInterrupted' },
+      status: 'error',
+    });
+    notifyChannel.mockRejectedValueOnce(new Error('notification storage unavailable'));
+
+    await new ChannelCoordinator(db).advance(channel.id);
+    expect(await jobById(db, job.id)).toMatchObject({
+      recoveryState: 'pending',
+      status: 'failed',
+      writerHeld: false,
+    });
+
+    await new ChannelCoordinator(db).advance(channel.id);
+    expect(await jobById(db, job.id)).toMatchObject({
+      recoveryAttempt: 1,
+      recoveryState: 'scheduled',
+      status: 'queued',
+    });
   });
 
   it('includes an unevaluated failure in the existing restart recovery sweep', async () => {

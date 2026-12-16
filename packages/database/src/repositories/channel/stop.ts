@@ -107,6 +107,7 @@ export const stopScope = async (
       (job) =>
         job.recoveryState === 'active' ||
         job.recoveryState === 'exhausted' ||
+        job.recoveryState === 'pending' ||
         job.recoveryState === 'scheduled',
     )
     .map((job) => job.id);

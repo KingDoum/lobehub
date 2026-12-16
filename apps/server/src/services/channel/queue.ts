@@ -21,10 +21,9 @@ export const wakeChannel = async (channelId: string, delay = 0) => {
   const local = queue.getImpl();
   if (local instanceof LocalQueueServiceImpl) {
     const dueAt = Date.now() + delay;
-    // Keep each delayed deadline, so an earlier recovery is not hidden behind a later wake.
-    // Calls for the same second share one timer and the database still enforces each job's due
-    // time when that wake advances the Channel.
-    const key = `${channelId}:${delay ? `reconcile:${Math.floor(dueAt / 1000)}` : 'now'}`;
+    // Keep each delayed deadline to the millisecond. Coarser buckets let a later recovery in
+    // the same second inherit an earlier timer and wait for the next lease-length sweep.
+    const key = `${channelId}:${delay ? `reconcile:${dueAt}` : 'now'}`;
     if (localWakeups.has(key)) return key;
     localWakeups.set(
       key,
@@ -45,7 +44,7 @@ export const wakeChannel = async (channelId: string, delay = 0) => {
     delay,
     ...(delay
       ? {
-          deduplicationId: `channel:${channelId}:${Math.floor((Date.now() + delay) / 1000)}`,
+          deduplicationId: `channel:${channelId}:${Date.now() + delay}`,
         }
       : {}),
     endpoint: new URL(

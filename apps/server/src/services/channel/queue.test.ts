@@ -54,12 +54,15 @@ describe('wakeChannel without QStash', () => {
     registerLocalChannelAdvance(advance);
 
     await wakeChannel('chn_000000000003', 60_000);
+    await wakeChannel('chn_000000000003', 15_500);
     await wakeChannel('chn_000000000003', 15_000);
     await vi.advanceTimersByTimeAsync(14_999);
     expect(advance).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(advance).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(45_000);
+    await vi.advanceTimersByTimeAsync(500);
     expect(advance).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(44_500);
+    expect(advance).toHaveBeenCalledTimes(3);
   });
 });

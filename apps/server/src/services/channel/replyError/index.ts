@@ -138,6 +138,9 @@ export const reportChannelReplyFailure = async (
         });
       } catch (error) {
         console.error('[channel:recovery:schedule]', error);
+        // The coordinator must keep the durable pending marker so its next sweep retries this
+        // transient write. Other report callers keep the existing best-effort contract.
+        if (deps.autoRecover) throw error;
       }
     };
     if (!posted?.changed) {
@@ -198,5 +201,6 @@ export const reportChannelReplyFailure = async (
     return { messageId: posted.messageId, refinement };
   } catch (error) {
     console.error('[channel:replyError]', error);
+    if (deps.autoRecover) throw error;
   }
 };
