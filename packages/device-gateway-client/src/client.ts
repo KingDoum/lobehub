@@ -455,7 +455,6 @@ export class GatewayClient extends EventEmitter {
 
   private handleOpen = () => {
     this.logger.info(`WebSocket connected, sending auth... (${this.describeTokenExpiry()})`);
-    this.reconnectDelay = INITIAL_RECONNECT_DELAY;
     this.setStatus('authenticating');
 
     // Send token as first message instead of in URL
@@ -473,6 +472,7 @@ export class GatewayClient extends EventEmitter {
 
       switch (message.type) {
         case 'auth_success': {
+          this.reconnectDelay = INITIAL_RECONNECT_DELAY;
           this.logger.info('Authentication successful');
           this.clearConnectWatchdog();
           this.setStatus('connected');
@@ -483,6 +483,16 @@ export class GatewayClient extends EventEmitter {
 
         case 'auth_failed': {
           const reason = (message as any).reason || 'Unknown reason';
+          // The gateway may lose its Docker DNS resolver while validating the token.
+          if (
+            this.autoReconnect &&
+            /(?:dial tcp: lookup |getaddrinfo EAI_AGAIN|dial tcp [^ ]+: connect: connection refused|dial tcp [^ ]+: i\/o timeout)/i.test(
+              reason,
+            )
+          ) {
+            this.forceReconnect('Gateway network unavailable during authentication, retrying');
+            break;
+          }
           this.logger.error(`Authentication failed: ${reason}`);
           this.emit('auth_failed', reason);
           this.disconnect();
