@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+
 import { defineConfig } from './src/libs/next/config/define-config';
 
 const isVercel = !!process.env.VERCEL_ENV;
@@ -22,4 +25,13 @@ const nextConfig = defineConfig({
   ...(isVercel ? vercelConfig : {}),
 });
 
-export default nextConfig;
+// Local NAS policy also covers direct CLI and acceptance dev-next invocations.
+export default function config(phase: string) {
+  if (
+    (phase === 'phase-development-server' || phase === 'phase-production-build') &&
+    existsSync(`${homedir()}/.config/lobehub/no-next`)
+  ) {
+    throw new Error('[NAS] Next.js compilation disabled. Use a separate builder or CI.');
+  }
+  return nextConfig;
+}
