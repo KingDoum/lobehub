@@ -404,7 +404,7 @@ describe('deliverBackgroundSubAgentResults', () => {
       pending: [finished('a')],
     });
     deps.agentOperationModel.findById.mockResolvedValue({
-      error: { message: 'queue unavailable', type: 'QueueDispatchError' },
+      error: { message: 'queue unavailable', type: 'QueueDispatchRejected' },
       id: 'op_bg_1',
       status: 'error',
     });
@@ -423,10 +423,26 @@ describe('deliverBackgroundSubAgentResults', () => {
     );
   });
 
+  it('observes an ambiguous timeout instead of rotating to a second operation', async () => {
+    const deps = createDeps({ existingOperation: true, pending: [finished('a')] });
+    deps.agentOperationModel.findById.mockResolvedValue({
+      error: { message: 'publish timeout', type: 'QueueDispatchError' },
+      id: 'op_bg_timeout',
+      status: 'error',
+    });
+
+    await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
+
+    expect(deps.execAgent).not.toHaveBeenCalled();
+    expect(deps.messageModel.retryBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+    expect(deps.messageModel.completeBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+    expect(deps.messageModel.awaitBackgroundSubAgentDelivery).toHaveBeenCalled();
+  });
+
   it('rotates after execAgent records a queue dispatch failure before throwing', async () => {
     const deps = createDeps({ pending: [finished('a')] });
     const dispatchFailure = {
-      error: { message: 'publish rejected', type: 'QueueDispatchError' },
+      error: { message: 'publish rejected', type: 'QueueDispatchRejected' },
       id: 'op_bg_failed',
       status: 'error',
     };

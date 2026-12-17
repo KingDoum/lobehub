@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 
-import { agentOperations, messagePlugins, messages } from '../../schemas';
+import { agentOperations, files, messagePlugins, messages, messagesFiles } from '../../schemas';
 import { buildWorkspaceWhere } from '../../utils/workspace';
 import { nonNull } from '../utils/rows';
 import { MessageScope } from './scope';
@@ -47,7 +47,7 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
             'waiting_for_client',
             'done',
           ]),
-          sql`coalesce(${agentOperations.error}->>'type', '') != 'QueueDispatchError'`,
+          sql`coalesce(${agentOperations.error}->>'type', '') != 'QueueDispatchRejected'`,
           buildWorkspaceWhere(
             { userId: this.userId, workspaceId: this.workspaceId },
             agentOperations,
@@ -78,6 +78,56 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
           this.ownership(),
         ),
       );
+  };
+
+  /** Verify the completed operation really persisted an owned assistant result. */
+  hasPersistedBackgroundSubAgentResult = async (params: {
+    assistantMessageId?: string;
+    operationId: string;
+  }): Promise<boolean> => {
+    if (!params.assistantMessageId) return false;
+    const [operation] = await this.db
+      .select({ topicId: agentOperations.topicId })
+      .from(agentOperations)
+      .where(
+        and(
+          eq(agentOperations.id, params.operationId),
+          buildWorkspaceWhere(
+            { userId: this.userId, workspaceId: this.workspaceId },
+            agentOperations,
+          ),
+        ),
+      );
+    if (!operation?.topicId) return false;
+
+    const [assistant] = await this.db
+      .select({ content: messages.content })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.id, params.assistantMessageId),
+          eq(messages.topicId, operation.topicId),
+          eq(messages.role, 'assistant'),
+          sql`${messages.metadata}->>'operationId' = ${params.operationId}`,
+          this.ownership(),
+        ),
+      );
+    if (!assistant) return false;
+    if (assistant.content?.trim()) return true;
+
+    const [attachment] = await this.db
+      .select({ id: messagesFiles.fileId })
+      .from(messagesFiles)
+      .innerJoin(
+        files,
+        and(
+          eq(files.id, messagesFiles.fileId),
+          buildWorkspaceWhere({ userId: this.userId, workspaceId: this.workspaceId }, files),
+        ),
+      )
+      .where(eq(messagesFiles.messageId, params.assistantMessageId))
+      .limit(1);
+    return Boolean(attachment);
   };
 
   /**

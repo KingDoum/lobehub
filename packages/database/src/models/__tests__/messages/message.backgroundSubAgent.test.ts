@@ -469,6 +469,49 @@ describe('MessageModel background sub-agent calls', () => {
     });
   });
 
+  describe('hasPersistedBackgroundSubAgentResult', () => {
+    it('requires an owned assistant row tied to the operation and persisted content', async () => {
+      await serverDB.insert(agentOperations).values({
+        id: 'op_persisted_result',
+        status: 'done',
+        topicId: query.topicId,
+        userId,
+      });
+      await serverDB.insert(messages).values({
+        content: 'Persisted answer',
+        id: 'persisted-assistant',
+        metadata: { operationId: 'op_persisted_result' },
+        role: 'assistant',
+        topicId: query.topicId,
+        userId,
+      });
+
+      expect(
+        await messageModel.hasPersistedBackgroundSubAgentResult({
+          assistantMessageId: 'persisted-assistant',
+          operationId: 'op_persisted_result',
+        }),
+      ).toBe(true);
+      expect(
+        await new MessageModel(serverDB, otherUserId).hasPersistedBackgroundSubAgentResult({
+          assistantMessageId: 'persisted-assistant',
+          operationId: 'op_persisted_result',
+        }),
+      ).toBe(false);
+
+      await serverDB
+        .update(messages)
+        .set({ content: '' })
+        .where(eq(messages.id, 'persisted-assistant'));
+      expect(
+        await messageModel.hasPersistedBackgroundSubAgentResult({
+          assistantMessageId: 'persisted-assistant',
+          operationId: 'op_persisted_result',
+        }),
+      ).toBe(false);
+    });
+  });
+
   describe('background delivery start authorization', () => {
     it('cancel wins atomically before execution entry and leaves execution at zero', async () => {
       await seedCall({
@@ -574,13 +617,10 @@ describe('MessageModel background sub-agent calls', () => {
         nextAttemptAt: '2026-10-01T00:01:00.000Z',
         nextOperationId: 'op_bg_second',
       });
-      await messageModel.claimBackgroundSubAgentDelivery(
-        ['retry-auth'],
-        {
-          ...claim('worker-2', '2026-10-01T00:02:00.000Z'),
-          operationId: 'op_bg_second',
-        },
-      );
+      await messageModel.claimBackgroundSubAgentDelivery(['retry-auth'], {
+        ...claim('worker-2', '2026-10-01T00:02:00.000Z'),
+        operationId: 'op_bg_second',
+      });
 
       expect(
         await messageModel.authorizeBackgroundSubAgentDeliveryStart(

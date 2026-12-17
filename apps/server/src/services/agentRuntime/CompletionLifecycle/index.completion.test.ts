@@ -77,6 +77,9 @@ describe('CompletionLifecycle.dispatchHooks — verify plan race', () => {
     const consume = vi
       .spyOn((lifecycle as any).messageModel, 'consumeBackgroundSubAgentCallbacksForOperation')
       .mockResolvedValue(undefined);
+    const persisted = vi
+      .spyOn((lifecycle as any).messageModel, 'hasPersistedBackgroundSubAgentResult')
+      .mockResolvedValue(true);
     vi.spyOn(lifecycle as any, 'createVerifyMessage').mockResolvedValue(undefined);
     vi.spyOn(hookDispatcher, 'dispatch').mockResolvedValue(undefined as any);
     vi.spyOn(hookDispatcher, 'unregister').mockImplementation(function () {});
@@ -93,7 +96,41 @@ describe('CompletionLifecycle.dispatchHooks — verify plan race', () => {
     );
 
     expect(consume).toHaveBeenCalledWith('op-consumed');
+    expect(persisted).toHaveBeenCalled();
     expect(persist.mock.invocationCallOrder[0]).toBeLessThan(consume.mock.invocationCallOrder[0]);
+  });
+
+  it('does not consume when only the in-memory completion event contains text', async () => {
+    const lifecycle = buildLifecycle();
+    vi.spyOn(lifecycle as any, 'persistCompletion').mockResolvedValue({});
+    vi.spyOn(
+      (lifecycle as any).messageModel,
+      'consumeBackgroundSubAgentCallbacksForOperation',
+    ).mockResolvedValue(undefined);
+    const persisted = vi
+      .spyOn((lifecycle as any).messageModel, 'hasPersistedBackgroundSubAgentResult')
+      .mockResolvedValue(false);
+    vi.spyOn(lifecycle as any, 'createVerifyMessage').mockResolvedValue(undefined);
+    vi.spyOn(hookDispatcher, 'dispatch').mockResolvedValue(undefined as any);
+    vi.spyOn(hookDispatcher, 'unregister').mockImplementation(function () {});
+
+    await lifecycle.dispatchHooks(
+      'op-unpersisted',
+      {
+        host: { hooks: [] },
+        messages: [{ content: 'Only in memory', role: 'assistant' }],
+        origin: { agentId: 'a' },
+        status: 'done',
+      },
+      'done',
+    );
+
+    expect(persisted).toHaveBeenCalledWith(
+      expect.objectContaining({ operationId: 'op-unpersisted' }),
+    );
+    expect(
+      (lifecycle as any).messageModel.consumeBackgroundSubAgentCallbacksForOperation,
+    ).not.toHaveBeenCalled();
   });
 
   it.each(['max_steps', 'cost_limit', 'tool_call_repeat_limit'])(
@@ -104,6 +141,10 @@ describe('CompletionLifecycle.dispatchHooks — verify plan race', () => {
       const consume = vi
         .spyOn((lifecycle as any).messageModel, 'consumeBackgroundSubAgentCallbacksForOperation')
         .mockResolvedValue(undefined);
+      vi.spyOn(
+        (lifecycle as any).messageModel,
+        'hasPersistedBackgroundSubAgentResult',
+      ).mockResolvedValue(true);
       vi.spyOn(hookDispatcher, 'dispatch').mockResolvedValue(undefined as any);
       vi.spyOn(hookDispatcher, 'unregister').mockImplementation(function () {});
 

@@ -30,6 +30,19 @@ import { withoutFrozenModelFacts } from './utils';
 
 const log = debug('lobe-server:agent-runtime-service');
 
+const isExplicitQueueRejection = (error: unknown): boolean => {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as {
+    response?: { status?: unknown };
+    status?: unknown;
+    statusCode?: unknown;
+  };
+  const status = [candidate.statusCode, candidate.status, candidate.response?.status].find(
+    (value): value is number => typeof value === 'number',
+  );
+  return status !== undefined && status >= 400 && status < 500;
+};
+
 /** What this module reads off the service. */
 export type CreateOperationDeps = Pick<
   AgentRuntimeServiceContext,
@@ -128,9 +141,11 @@ export async function createOperation(
     (hook) => hook.type === 'afterToolCall' && hook.webhook?.responseHandling === 'toolCall',
   );
   const operationGrant = webhookRouteGrant && { ...webhookRouteGrant, operationId };
-  const backgroundDeliveryAllowed = await deps.messageModel
-    .authorizeBackgroundSubAgentDeliveryExecution?.(operationId)
-    .catch(() => false);
+  const authorizeBackgroundDelivery =
+    deps.messageModel?.authorizeBackgroundSubAgentDeliveryExecution;
+  const backgroundDeliveryAllowed = authorizeBackgroundDelivery
+    ? await authorizeBackgroundDelivery(operationId).catch(() => false)
+    : true;
   if (backgroundDeliveryAllowed === false) {
     throw new Error(`Background sub-agent delivery ${operationId} is no longer authorized`);
   }
@@ -422,14 +437,14 @@ export async function createOperation(
         // An intervention continuation keeps its own recovery: the prepared
         // continuation republishes this same deterministic operation, so it
         // must stay running for that retry to execute.
-        if (!interventionResolution) {
-          // A publish timeout may still have delivered the message. The durable
-          // terminal guard makes a late delivery ACK without executing, and the
-          // reaper's running-only CAS excludes this user-visible failed request.
-          // Await persistence before returning the startup error to the caller.
+        if (!interventionResolution && isExplicitQueueRejection(error)) {
+          // Only a received 4xx response proves rejection. Timeouts and 5xx
+          // may already have been accepted, so leave those rows running for
+          // observation instead of fencing out a possible executor.
           await deps.agentOperationModel.recordDispatchFailure(
             operationId,
             error instanceof Error ? error.message : String(error),
+            'QueueDispatchRejected',
           );
         }
         throw error;

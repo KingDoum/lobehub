@@ -63,6 +63,7 @@ export const databaseModelsMessageModule = () => ({
       consumeBackgroundSubAgentCallbacksForOperation: vi.fn().mockResolvedValue(undefined),
       findById: vi.fn().mockResolvedValue(undefined),
       findMessagePlugin: vi.fn().mockResolvedValue(undefined),
+      hasPersistedBackgroundSubAgentResult: vi.fn().mockResolvedValue(true),
       query: vi.fn().mockResolvedValue([]),
     };
   }),

@@ -538,7 +538,15 @@ export class CompletionLifecycle {
 
       if (
         reason === 'done' &&
-        (!!event.lastAssistantContent?.trim() || (event.attachments?.length ?? 0) > 0)
+        (await this.messageModel
+          .hasPersistedBackgroundSubAgentResult({
+            assistantMessageId:
+              typeof metadata?.assistantMessageId === 'string'
+                ? metadata.assistantMessageId
+                : undefined,
+            operationId,
+          })
+          .catch(() => false))
       ) {
         await this.messageModel
           .consumeBackgroundSubAgentCallbacksForOperation(operationId)

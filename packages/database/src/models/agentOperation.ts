@@ -470,13 +470,17 @@ export class AgentOperationModel {
   }
 
   /** A rejected publish must never be resurrected by stale recovery. */
-  async recordDispatchFailure(operationId: string, message: string): Promise<boolean> {
+  async recordDispatchFailure(
+    operationId: string,
+    message: string,
+    errorType = 'QueueDispatchError',
+  ): Promise<boolean> {
     const [row] = await this.db
       .update(agentOperations)
       .set({
         completedAt: new Date(),
         completionReason: 'error',
-        error: { message, type: 'QueueDispatchError' },
+        error: { message, type: errorType },
         status: 'error',
       })
       .where(

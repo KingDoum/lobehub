@@ -128,7 +128,7 @@ const operationIdFor = (topicId: string, ids: string[], generation: number): str
 };
 
 const isDispatchFailure = (operation: { error?: Record<string, unknown> | null }): boolean =>
-  operation.error?.type === 'QueueDispatchError';
+  operation.error?.type === 'QueueDispatchRejected';
 
 const isApprovalRejected = (operation?: {
   interruption?: { reason?: string } | null;

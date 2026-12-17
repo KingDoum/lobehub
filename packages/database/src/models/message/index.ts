@@ -127,6 +127,7 @@ export class MessageModel {
   listBackgroundSubAgentCalls: MessageBackgroundSubAgentQueries['listBackgroundSubAgentCalls'];
   listUnconsumedBackgroundSubAgentCallbackIds: MessageBackgroundSubAgentQueries['listUnconsumedBackgroundSubAgentCallbackIds'];
   consumeBackgroundSubAgentCallbacksForOperation: MessageBackgroundSubAgentQueries['consumeBackgroundSubAgentCallbacksForOperation'];
+  hasPersistedBackgroundSubAgentResult: MessageBackgroundSubAgentQueries['hasPersistedBackgroundSubAgentResult'];
   awaitBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['awaitBackgroundSubAgentDelivery'];
   authorizeBackgroundSubAgentDeliveryStart: MessageBackgroundSubAgentQueries['authorizeBackgroundSubAgentDeliveryStart'];
   authorizeBackgroundSubAgentDeliveryExecution: MessageBackgroundSubAgentQueries['authorizeBackgroundSubAgentDeliveryExecution'];
@@ -238,6 +239,8 @@ export class MessageModel {
       backgroundSubAgents.listUnconsumedBackgroundSubAgentCallbackIds;
     this.consumeBackgroundSubAgentCallbacksForOperation =
       backgroundSubAgents.consumeBackgroundSubAgentCallbacksForOperation;
+    this.hasPersistedBackgroundSubAgentResult =
+      backgroundSubAgents.hasPersistedBackgroundSubAgentResult;
     this.awaitBackgroundSubAgentDelivery = backgroundSubAgents.awaitBackgroundSubAgentDelivery;
     this.authorizeBackgroundSubAgentDeliveryStart =
       backgroundSubAgents.authorizeBackgroundSubAgentDeliveryStart;
