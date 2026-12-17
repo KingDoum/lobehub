@@ -116,6 +116,7 @@ export class FeedbackSatisfactionJudgeAgentService implements FeedbackSatisfacti
     userId: string,
     modelConfig: Partial<FeedbackSatisfactionJudgeAgentModelConfig> = {},
     workspaceId?: string,
+    private readonly retryBudget?: CreateFeedbackSatisfactionJudgePolicyOptions['classifierBudget'],
   ) {
     this.db = db;
     this.userId = userId;
@@ -155,21 +156,51 @@ export class FeedbackSatisfactionJudgeAgentService implements FeedbackSatisfacti
       this.modelConfig.provider,
     );
 
-    const result = await modelRuntime.generateObject(
-      {
-        messages: payload.messages,
-        model: this.modelConfig.model,
-        schema: AGENT_SIGNAL_FEEDBACK_SATISFACTION_JSON_SCHEMA,
-      },
-      {
-        metadata: { trigger: RequestTrigger.AgentSignal },
-        tracing: {
-          promptVersion: AGENT_SIGNAL_FEEDBACK_SATISFACTION_PROMPT_VERSION,
-          scenario: TRACING_SCENARIOS.SignalFeedbackSatisfaction,
-          schemaName: AGENT_SIGNAL_FEEDBACK_SATISFACTION_JSON_SCHEMA.name,
-        } satisfies TracingOptions,
-      },
-    );
+    const generate = (retry: boolean) =>
+      modelRuntime.generateObject(
+        {
+          messages: retry
+            ? payload.messages.map((message) =>
+                message.role === 'system'
+                  ? {
+                      ...message,
+                      content: `${message.content}\nReturn the decision by calling ${AGENT_SIGNAL_FEEDBACK_SATISFACTION_JSON_SCHEMA.name} exactly once. Do not reply in prose.`,
+                    }
+                  : message,
+              )
+            : payload.messages,
+          model: this.modelConfig.model,
+          schema: AGENT_SIGNAL_FEEDBACK_SATISFACTION_JSON_SCHEMA,
+        },
+        {
+          metadata: { trigger: RequestTrigger.AgentSignal },
+          tracing: {
+            promptVersion: retry
+              ? `${AGENT_SIGNAL_FEEDBACK_SATISFACTION_PROMPT_VERSION}-retry`
+              : AGENT_SIGNAL_FEEDBACK_SATISFACTION_PROMPT_VERSION,
+            scenario: TRACING_SCENARIOS.SignalFeedbackSatisfaction,
+            schemaName: AGENT_SIGNAL_FEEDBACK_SATISFACTION_JSON_SCHEMA.name,
+          } satisfies TracingOptions,
+        },
+      );
+
+    const result = await generate(false).catch(async (error: unknown) => {
+      if (
+        !(error instanceof Error) ||
+        error.name !== 'StructuredOutputError' ||
+        error.message !== 'Invalid structured output: no tool calls returned'
+      )
+        throw error;
+
+      // The initial classification already consumed one daily slot. Never retry unmetered in production.
+      if (this.retryBudget && !(await this.retryBudget()).allowed) throw error;
+      log(
+        'Retrying missing satisfaction tool call model=%s provider=%s',
+        this.modelConfig.model,
+        this.modelConfig.provider,
+      );
+      return generate(true);
+    });
 
     return FeedbackSatisfactionStagePayloadSchema.parse(result);
   }
@@ -196,6 +227,7 @@ const resolveJudge = (
       provider: options.provider,
     },
     options.workspaceId,
+    options.classifierBudget,
   );
 };
 

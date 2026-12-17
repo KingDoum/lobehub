@@ -19,6 +19,13 @@ const log = debug('lobe-server:workflows:agent-signal:nightly-review');
  */
 export const NIGHTLY_REVIEW_PUBLISH_TIMEOUT_MS = 10_000;
 
+// Downstash delivers JSON messages but does not assemble Upstash Workflow replay arrays.
+export const usesNightlyDownstash = () => {
+  const url = URL.parse(process.env.QSTASH_URL ?? '');
+
+  return url?.hostname === 'downstash' || url?.pathname.split('/').includes('downstash') === true;
+};
+
 const WORKFLOW_PATHS = {
   executeUser: '/api/workflows/agent-signal/execute-nightly-review-user',
   paginateUsers: '/api/workflows/agent-signal/paginate-nightly-review-users',
@@ -157,6 +164,19 @@ const withPublishTimeout = async <T>(publish: Promise<T>, label: string): Promis
   }
 };
 
+const triggerNightlyChild = async (request: {
+  body: ExecuteNightlyReviewUserPayload | PaginateNightlyReviewUsersPayload;
+  flowControl: FlowControl;
+  headers: Record<string, string>;
+  url: string;
+}) => {
+  if (!usesNightlyDownstash()) return workflowClient.trigger(request);
+
+  const { messageId } = await qstashClient.publishJSON(request);
+
+  return { workflowRunId: messageId };
+};
+
 /**
  * Triggers the cursor-pagination and single-user layers of nightly review scheduling.
  *
@@ -218,7 +238,7 @@ export class AgentSignalNightlyReviewWorkflow {
     });
 
     return withPublishTimeout(
-      workflowClient.trigger({
+      triggerNightlyChild({
         body: payload,
         flowControl: {
           key: NIGHTLY_REVIEW_PAGINATE_FLOW_CONTROL_KEY,
@@ -240,7 +260,7 @@ export class AgentSignalNightlyReviewWorkflow {
     );
 
     return withPublishTimeout(
-      workflowClient.trigger({
+      triggerNightlyChild({
         body: payload,
         flowControl: {
           key: NIGHTLY_REVIEW_EXECUTE_FLOW_CONTROL_KEY,
