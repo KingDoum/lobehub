@@ -6,6 +6,7 @@ import { getServerDB } from '@/database/core/db-adaptor';
 import type * as UserMemoryModule from '@/database/models/userMemory';
 import { UserMemoryModel } from '@/database/models/userMemory';
 import { FtsSearchCandidateError } from '@/database/repositories/ftsSearch';
+import { UserMemoryTopicRepository } from '@/database/repositories/userMemory';
 import { initModelRuntimeFromDB } from '@/server/modules/ModelRuntime';
 
 import { userMemoriesRouter } from '.';
@@ -309,6 +310,85 @@ describe('userMemories.getMemoryDetail', () => {
 });
 
 describe('userMemories.retrieveMemory', () => {
+  const longQuery = 'remember the project constraints and decisions '.repeat(10).trim();
+  const lexicalResult = {
+    activities: [],
+    contexts: [{ id: 'ctx-lexical', title: 'Lexical match' }],
+    experiences: [],
+    identities: [],
+    meta: {
+      appliedFilters: {},
+      appliedQueries: [longQuery],
+      layers: {
+        activities: { hasMore: false, returned: 0, total: 0 },
+        contexts: { hasMore: false, returned: 1, total: 1 },
+        experiences: { hasMore: false, returned: 0, total: 0 },
+        identities: { hasMore: false, returned: 0, total: 0 },
+        preferences: { hasMore: false, returned: 0, total: 0 },
+      },
+    },
+    preferences: [],
+  };
+
+  it('falls back to lexical search for long API queries when embeddings are unavailable', async () => {
+    const searchMemory = vi.fn().mockResolvedValue(lexicalResult);
+    embeddingsMock.mockRejectedValueOnce(new Error('Invalid API key provided: sk-secret'));
+
+    vi.mocked(UserMemoryModel).mockImplementation(function () {
+      return {
+        searchMemory,
+      } as any;
+    });
+    vi.mocked(getServerDB).mockResolvedValue(makeServerDBMock() as any);
+
+    const caller = userMemoriesRouter.createCaller(mockCtx as any);
+    const result = await caller.searchMemory({
+      layers: ['context'],
+      queries: [longQuery],
+      topK: { contexts: 2 },
+    });
+
+    expect(result).toEqual(lexicalResult);
+    expect(searchMemory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        layers: ['context'],
+        queries: [longQuery],
+        topK: expect.objectContaining({ contexts: 2 }),
+      }),
+      [],
+    );
+  });
+
+  it('falls back to lexical search for long topic queries when embeddings are unavailable', async () => {
+    const searchMemory = vi.fn().mockResolvedValue(lexicalResult);
+    const getQuery = vi
+      .spyOn(UserMemoryTopicRepository.prototype, 'getUserMessagesQueryForTopic')
+      .mockResolvedValueOnce(longQuery);
+    embeddingsMock.mockRejectedValue(new Error('Client network socket disconnected'));
+
+    vi.mocked(UserMemoryModel).mockImplementation(function () {
+      return {
+        searchMemory,
+      } as any;
+    });
+    vi.mocked(getServerDB).mockResolvedValue(makeServerDBMock() as any);
+
+    try {
+      const caller = userMemoriesRouter.createCaller(mockCtx as any);
+      const result = await caller.retrieveMemoryForTopic({ topicId: 'topic-1' });
+
+      expect(result).toEqual(lexicalResult);
+      expect(getQuery).toHaveBeenCalledWith('topic-1');
+      expect(embeddingsMock).toHaveBeenCalledTimes(3);
+      expect(searchMemory).toHaveBeenCalledWith(
+        expect.objectContaining({ queries: [longQuery] }),
+        [],
+      );
+    } finally {
+      getQuery.mockRestore();
+    }
+  });
+
   it('returns aggregated memory search results', async () => {
     const searchMemory = vi.fn().mockResolvedValue({
       activities: [],

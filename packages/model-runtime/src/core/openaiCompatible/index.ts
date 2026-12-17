@@ -516,7 +516,11 @@ export const createOpenAICompatibleRuntime = <T extends Record<string, any> = an
       try {
         const res = await this.client.embeddings.create(
           { ...requestPayload, encoding_format: 'float', user: options?.user },
-          { headers: options?.headers, signal: options?.signal },
+          {
+            headers: options?.headers,
+            maxRetries: options?.maxRetries,
+            signal: options?.signal,
+          },
         );
 
         if (res.usage && options?.onUsage) {

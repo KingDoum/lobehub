@@ -21,6 +21,10 @@ export interface EmbeddingsPayload {
 
 export interface EmbeddingsOptions {
   headers?: Record<string, any>;
+  /**
+   * Request-scoped SDK retry override. Leave undefined to preserve the adapter's default policy.
+   */
+  maxRetries?: number;
   /** Metadata passed to hooks (billing, tracing, etc.) */
   metadata?: Record<string, unknown>;
   onUsage?: OnUsageCallback;

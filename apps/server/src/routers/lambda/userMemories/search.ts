@@ -20,7 +20,7 @@ import {
   recordUserMemoryLexicalSearchDecision,
   type UserMemoryLexicalSearchSource,
 } from '@/server/services/ftsSearch/observability';
-import { embedUserMemoryTexts } from '@/server/services/memory/userMemory/embedding';
+import { embedUserMemoryTextsForSearch } from '@/server/services/memory/userMemory/embedding';
 import {
   normalizeSearchMemoryParams,
   resolveMemorySearchTopK,
@@ -70,7 +70,7 @@ const searchUserMemories = async (
   const queryEmbeddings =
     normalizedQueries.length > 0
       ? (
-          await embedUserMemoryTexts({
+          await embedUserMemoryTextsForSearch({
             input: normalizedQueries,
             model: embeddingModel,
             runtime: modelRuntime,

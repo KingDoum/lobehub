@@ -55,7 +55,10 @@ import { redisPolicyStateStore } from '@/server/services/agentSignal/store/adapt
 import { createFtsSearchRepo } from '@/server/services/ftsSearch';
 import { recordUserMemoryLexicalSearchDecision } from '@/server/services/ftsSearch/observability';
 import type { UserMemoryEmbeddingRuntime } from '@/server/services/memory/userMemory/embedding';
-import { embedUserMemoryTexts } from '@/server/services/memory/userMemory/embedding';
+import {
+  embedUserMemoryTexts,
+  embedUserMemoryTextsForSearch,
+} from '@/server/services/memory/userMemory/embedding';
 import {
   normalizeSearchMemoryParams,
   resolveMemorySearchTopK,
@@ -228,7 +231,7 @@ export class MemoryServerRuntimeService implements MemoryRuntimeService {
     const queryEmbeddings =
       normalizedQueries.length > 0
         ? (
-            await embedUserMemoryTexts({
+            await embedUserMemoryTextsForSearch({
               input: normalizedQueries,
               model: embeddingModel,
               runtime: modelRuntime,
