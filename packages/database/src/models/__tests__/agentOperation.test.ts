@@ -58,37 +58,6 @@ describe('AgentOperationModel', () => {
     ).rejects.toThrow('Operation reservation is no longer available');
   });
 
-  it('recognizes callbacks only when one operation durably recorded the full context', async () => {
-    await serverDB.insert(agents).values({ id: 'consumer-agent', title: 'Consumer', userId });
-    await serverDB.insert(topics).values({
-      agentId: 'consumer-agent',
-      id: 'consumer-topic',
-      userId,
-    });
-    const model = new AgentOperationModel(serverDB, userId);
-    await model.recordStart({
-      agentId: 'consumer-agent',
-      metadata: { backgroundSubAgentCallbackIds: ['subagent-cb-1', 'subagent-cb-2'] },
-      operationId: 'consumer-operation',
-      topicId: 'consumer-topic',
-      trigger: 'chat',
-    });
-    await model.settleRunning('consumer-operation', 'error');
-
-    expect(
-      await model.findBackgroundCallbackConsumer({
-        callbackIds: ['subagent-cb-1', 'subagent-cb-2'],
-        topicId: 'consumer-topic',
-      }),
-    ).toMatchObject({ id: 'consumer-operation', status: 'error' });
-    expect(
-      await model.findBackgroundCallbackConsumer({
-        callbackIds: ['subagent-cb-1', 'subagent-cb-3'],
-        topicId: 'consumer-topic',
-      }),
-    ).toBeUndefined();
-  });
-
   it('matches diagnostic source identity within both topic and owner', async () => {
     await serverDB.insert(topics).values({ id: 'diagnostic-topic', userId });
     const model = new AgentOperationModel(serverDB, userId);

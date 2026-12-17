@@ -144,6 +144,7 @@ export const createHarness = (
         };
       },
     ),
+    consumeBackgroundSubAgentCallbacksForOperation: vi.fn(async (_operationId: string) => {}),
     findById: vi.fn(async (id: string) => messages.get(id) ?? null),
     getLatestSpineMessageId: vi.fn(
       async ({ threadId, topicId }: { threadId?: string | null; topicId: string }) => {

@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { getTestDB } from '../../../core/getTestDB';
-import { messagePlugins, messages, topics, users } from '../../../schemas';
+import { agentOperations, messagePlugins, messages, topics, users } from '../../../schemas';
 import type { LobeChatDatabase } from '../../../type';
 import { MessageModel } from '../../message';
 
@@ -194,6 +194,7 @@ describe('MessageModel background sub-agent calls', () => {
       await messageModel.claimBackgroundSubAgentDelivery(['observing'], claim('worker-1'));
       await messageModel.awaitBackgroundSubAgentDelivery(['observing'], 'worker-1', {
         nextAttemptAt: '2026-10-01T00:01:00.000Z',
+        observationDeadlineAt: '2026-10-01T00:05:00.000Z',
       });
 
       expect(
@@ -202,6 +203,13 @@ describe('MessageModel background sub-agent calls', () => {
           claim('worker-2', '2026-10-01T00:02:00.000Z'),
         ),
       ).toEqual([{ attempts: 1, exhausted: false, id: 'observing' }]);
+      await messageModel.awaitBackgroundSubAgentDelivery(['observing'], 'worker-2', {
+        nextAttemptAt: '2026-10-01T00:03:00.000Z',
+        observationDeadlineAt: '2026-10-01T00:30:00.000Z',
+      });
+      expect(await readState('observing')).toMatchObject({
+        delivery: { observationDeadlineAt: '2026-10-01T00:05:00.000Z' },
+      });
     });
 
     it('records delivery only after the operation is known to exist', async () => {
@@ -317,6 +325,77 @@ describe('MessageModel background sub-agent calls', () => {
           operationId: 'op_bg_rotated',
         },
       });
+    });
+
+    it('persists a queryable failure when execution proof is unavailable', async () => {
+      await seedCall({ id: 'unknown', state: { background: true, status: 'completed' } });
+      await messageModel.claimBackgroundSubAgentDelivery(['unknown'], claim('worker'));
+
+      await messageModel.failUnknownBackgroundSubAgentDelivery(['unknown'], 'worker', {
+        error: 'execution outcome unknown',
+      });
+
+      expect(await readState('unknown')).toMatchObject({
+        delivery: { lastError: 'execution outcome unknown' },
+        deliveryFailedAt: expect.any(String),
+      });
+      const [plugin] = await serverDB
+        .select({ error: messagePlugins.error })
+        .from(messagePlugins)
+        .where(eq(messagePlugins.id, 'unknown'));
+      expect(plugin?.error).toEqual({
+        code: 'BACKGROUND_SUB_AGENT_RECOVERY_UNKNOWN',
+        message: 'execution outcome unknown',
+      });
+    });
+  });
+
+  describe('consumeBackgroundSubAgentCallbacksForOperation', () => {
+    const seedCallback = async (id: string) => {
+      await serverDB.insert(messages).values({
+        content: 'Sub-agent result',
+        id,
+        metadata: { subAgentCallback: { name: 'Worker', status: 'completed' } },
+        role: 'user',
+        topicId: 'bsa-topic',
+        userId,
+      });
+    };
+    const readCallback = async (id: string) => {
+      const [row] = await serverDB
+        .select({ metadata: messages.metadata })
+        .from(messages)
+        .where(eq(messages.id, id));
+      return row?.metadata as any;
+    };
+
+    it('records consumption only when the operation is in an executable state', async () => {
+      await seedCallback('subagent-cb-running');
+      await seedCallback('subagent-cb-failed');
+      await serverDB.insert(agentOperations).values([
+        {
+          id: 'reader-running',
+          metadata: { backgroundSubAgentCallbackIds: ['subagent-cb-running'] },
+          status: 'running',
+          userId,
+        },
+        {
+          id: 'reader-dispatch-failed',
+          metadata: { backgroundSubAgentCallbackIds: ['subagent-cb-failed'] },
+          status: 'error',
+          userId,
+        },
+      ]);
+
+      await messageModel.consumeBackgroundSubAgentCallbacksForOperation('reader-running');
+      await messageModel.consumeBackgroundSubAgentCallbacksForOperation('reader-dispatch-failed');
+
+      expect(await readCallback('subagent-cb-running')).toMatchObject({
+        subAgentCallback: { consumedByOperationId: 'reader-running' },
+      });
+      expect(await readCallback('subagent-cb-failed')).not.toHaveProperty(
+        'subAgentCallback.consumedByOperationId',
+      );
     });
   });
 

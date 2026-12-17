@@ -15,6 +15,8 @@ const log = debug('lobe-server:ai-agent:background-sub-agent');
 /** Long enough to cover operation preparation without permitting a live worker to be stolen. */
 export const BACKGROUND_DELIVERY_LEASE_MS = 5 * 60_000;
 export const BACKGROUND_DELIVERY_MAX_ATTEMPTS = 8;
+/** Hard bound on waiting for proof that an accepted operation started. */
+export const BACKGROUND_DELIVERY_OBSERVATION_WINDOW_MS = 5 * 60_000;
 const RETRY_BASE_MS = 30_000;
 const RETRY_MAX_MS = 60 * 60_000;
 
@@ -49,10 +51,7 @@ export interface BackgroundSubAgentResult {
 }
 
 export interface BackgroundSubAgentDeliveryDeps {
-  agentOperationModel: Pick<
-    AgentOperationModel,
-    'findById' | 'findBackgroundCallbackConsumer' | 'reserveBackgroundSubAgentDelivery'
-  >;
+  agentOperationModel: Pick<AgentOperationModel, 'findById' | 'reserveBackgroundSubAgentDelivery'>;
   /**
    * Append one callback message per result to the topic's main line, in order,
    * skipping any that already exist; returns the id of the line's last message.
@@ -63,13 +62,13 @@ export interface BackgroundSubAgentDeliveryDeps {
     topicId: string;
   }) => Promise<string | undefined>;
   execAgent: (params: InternalExecAgentParams) => Promise<ExecAgentResult>;
-  /** Whether an in-flight row still has the prepared runtime state a retry can resume. */
-  hasOperationState: (operationId: string) => Promise<boolean>;
   messageModel: Pick<
     MessageModel,
     | 'awaitBackgroundSubAgentDelivery'
     | 'claimBackgroundSubAgentDelivery'
     | 'completeBackgroundSubAgentDelivery'
+    | 'failUnknownBackgroundSubAgentDelivery'
+    | 'findById'
     | 'listBackgroundSubAgentCalls'
     | 'retryBackgroundSubAgentDelivery'
   >;
@@ -130,20 +129,21 @@ const isDispatchFailure = (operation: { error?: Record<string, unknown> | null }
 
 const callbacksWereConsumed = async (
   deps: BackgroundSubAgentDeliveryDeps,
-  topicId: string,
   callIds: Iterable<string>,
 ): Promise<boolean> => {
-  const consumer = await deps.agentOperationModel.findBackgroundCallbackConsumer({
-    callbackIds: [...callIds].map((id) => `subagent-cb-${id}`),
-    topicId,
-  });
-  if (!consumer) return false;
-  if (!isAgentOperationInFlight(consumer.status)) return true;
-  return deps.hasOperationState(consumer.id);
+  const ids = [...callIds];
+  if (ids.length === 0) return false;
+  const callbacks = await Promise.all(
+    ids.map((id) => deps.messageModel.findById(`subagent-cb-${id}`)),
+  );
+  return callbacks.every((message) => !!message?.metadata?.subAgentCallback?.consumedByOperationId);
 };
 
 const retryDelay = (attempt: number): number =>
   Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1));
+
+const nextObservationAt = (deadlineAt: string): string =>
+  new Date(Math.min(Date.now() + retryDelay(1), Date.parse(deadlineAt))).toISOString();
 
 /**
  * Deliver the topic's finished background sub-agent results, unless another
@@ -198,6 +198,13 @@ export const deliverBackgroundSubAgentResults = async (
     }
 
     const now = new Date();
+    const storedObservationDeadline = pending
+      .map((call) => call.state.delivery?.observationDeadlineAt)
+      .find((deadline): deadline is string => typeof deadline === 'string');
+    const observationDeadlineAt =
+      storedObservationDeadline ??
+      new Date(now.getTime() + BACKGROUND_DELIVERY_OBSERVATION_WINDOW_MS).toISOString();
+    const observationExpired = Date.parse(observationDeadlineAt) <= now.getTime();
     const operationGeneration = Math.max(
       1,
       Number(recovered?.state.delivery?.operationGeneration ?? 1) || 1,
@@ -241,19 +248,26 @@ export const deliverBackgroundSubAgentResults = async (
         );
       }
 
-      if (await callbacksWereConsumed(deps, topicId, claimedIds)) {
+      if (await callbacksWereConsumed(deps, claimedIds)) {
         await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
         return;
       }
 
       if (operation && operation.status !== 'idle') {
-        if (isAgentOperationInFlight(operation.status)) {
-          await deps.messageModel.awaitBackgroundSubAgentDelivery([...claimedIds], ownerId, {
-            nextAttemptAt: new Date(Date.now() + retryDelay(claimed[0].attempts)).toISOString(),
+        if (observationExpired) {
+          const message =
+            'The follow-up execution outcome is unknown after the observation deadline.';
+          await deps.messageModel.failUnknownBackgroundSubAgentDelivery([...claimedIds], ownerId, {
+            error: message,
           });
+          console.error('[background-sub-agent] %s topic=%s', message, topicId);
           return;
         }
-        throw new Error('the follow-up operation ended before reading its callback');
+        await deps.messageModel.awaitBackgroundSubAgentDelivery([...claimedIds], ownerId, {
+          nextAttemptAt: nextObservationAt(observationDeadlineAt),
+          observationDeadlineAt,
+        });
+        return;
       }
       if (exhausted) {
         throw new Error('the background follow-up exhausted its retry budget');
@@ -272,7 +286,7 @@ export const deliverBackgroundSubAgentResults = async (
         operation = await deps.agentOperationModel.findById(operationIdToUse);
       }
 
-      if (await callbacksWereConsumed(deps, topicId, claimedIds)) {
+      if (await callbacksWereConsumed(deps, claimedIds)) {
         await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
         return;
       }
@@ -289,7 +303,7 @@ export const deliverBackgroundSubAgentResults = async (
         userInterventionConfig: await deps.resolveInterventionConfig(),
       });
 
-      if (await callbacksWereConsumed(deps, topicId, claimedIds)) {
+      if (await callbacksWereConsumed(deps, claimedIds)) {
         await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
         return;
       }
@@ -304,31 +318,42 @@ export const deliverBackgroundSubAgentResults = async (
       if (!started.success || started.operationId !== operationIdToUse) {
         throw new Error(started.error ?? 'the turn did not start');
       }
-      if (finishedOperation && !isAgentOperationInFlight(finishedOperation.status)) {
-        throw new Error('the follow-up operation ended before reading its callback');
-      }
       log('scheduled agent %s in topic %s with %d result(s)', agentId, topicId, results.length);
       await deps.messageModel.awaitBackgroundSubAgentDelivery([...claimedIds], ownerId, {
-        nextAttemptAt: new Date(Date.now() + retryDelay(claimed[0].attempts)).toISOString(),
+        nextAttemptAt: nextObservationAt(observationDeadlineAt),
+        observationDeadlineAt,
       });
       return;
     } catch (error) {
       // A thrown call has an unknown outcome. Only callback consumption proves
-      // delivery; an in-flight operation waits for that proof or for recovery.
+      // delivery; a possible execution is bounded by the observation deadline.
       const attemptedOperation = attemptedOperationId
         ? await deps.agentOperationModel.findById(attemptedOperationId).catch(() => undefined)
         : undefined;
-      if (await callbacksWereConsumed(deps, topicId, claimedIds)) {
+      if (
+        !(attemptedOperation && isDispatchFailure(attemptedOperation)) &&
+        (await callbacksWereConsumed(deps, claimedIds))
+      ) {
         await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
         return;
       }
       if (
         attemptedOperation &&
         !isDispatchFailure(attemptedOperation) &&
-        isAgentOperationInFlight(attemptedOperation.status)
+        attemptedOperation.status !== 'idle'
       ) {
+        if (observationExpired) {
+          const message =
+            'The follow-up execution outcome is unknown after the observation deadline.';
+          await deps.messageModel.failUnknownBackgroundSubAgentDelivery([...claimedIds], ownerId, {
+            error: message,
+          });
+          console.error('[background-sub-agent] %s topic=%s', message, topicId);
+          return;
+        }
         await deps.messageModel.awaitBackgroundSubAgentDelivery([...claimedIds], ownerId, {
-          nextAttemptAt: new Date(Date.now() + retryDelay(claimed[0].attempts)).toISOString(),
+          nextAttemptAt: nextObservationAt(observationDeadlineAt),
+          observationDeadlineAt,
         });
         return;
       }
@@ -343,9 +368,7 @@ export const deliverBackgroundSubAgentResults = async (
           error: message,
           maxAttempts: BACKGROUND_DELIVERY_MAX_ATTEMPTS,
           nextOperationId:
-            attemptedOperation &&
-            attemptedOperation.status !== 'idle' &&
-            !isAgentOperationInFlight(attemptedOperation.status)
+            attemptedOperation && isDispatchFailure(attemptedOperation)
               ? operationIdFor(topicId, [...claimedIds], operationGeneration + 1)
               : undefined,
           nextAttemptAt: new Date(Date.now() + retryDelay(attempt)).toISOString(),

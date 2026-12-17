@@ -72,6 +72,7 @@ export type ExecuteStepDeps = Pick<
   | 'handleSubAgentTimeout'
   | 'humanIntervention'
   | 'injectQueuedFollowUp'
+  | 'messageModel'
   | 'parkForClientLlm'
   | 'publishSubAgentProgress'
   | 'queryStepEntryMessages'
@@ -184,6 +185,13 @@ export async function executeStep(
   if (!claimed) {
     await settlePendingMessagePatch();
     return handleStepLockConflict(deps, params);
+  }
+
+  try {
+    await deps.messageModel.consumeBackgroundSubAgentCallbacksForOperation?.(operationId);
+  } catch (error) {
+    await deps.coordinator.releaseStepLock(operationId, stepIndex, stepLockOwner).catch(() => {});
+    throw error;
   }
 
   await deps.agentOperationModel.touchRunning(operationId).catch((error) => {

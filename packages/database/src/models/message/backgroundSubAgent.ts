@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 
-import { messagePlugins, messages } from '../../schemas';
+import { agentOperations, messagePlugins, messages } from '../../schemas';
+import { buildWorkspaceWhere } from '../../utils/workspace';
 import { nonNull } from '../utils/rows';
 import { MessageScope } from './scope';
 
@@ -10,6 +11,73 @@ import { MessageScope } from './scope';
  * waiting to be handed to their parent agent.
  */
 export class MessageBackgroundSubAgentQueries extends MessageScope {
+  /** Callback ids present when a new run snapshots its topic history. */
+  listUnconsumedBackgroundSubAgentCallbackIds = async (topicId: string): Promise<string[]> => {
+    const rows = await this.db
+      .select({ id: messages.id })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.topicId, topicId),
+          sql`${messages.metadata}->'subAgentCallback' is not null`,
+          sql`${messages.metadata}->'subAgentCallback'->>'consumedByOperationId' is null`,
+          this.ownership(),
+        ),
+      )
+      .orderBy(asc(messages.createdAt), asc(messages.id));
+    return rows.map((row) => row.id);
+  };
+
+  /**
+   * Called by an execution worker after it owns a step. The operation row's
+   * prepared callback ids are converted into proof that this run started with
+   * them in its durable context.
+   */
+  consumeBackgroundSubAgentCallbacksForOperation = async (operationId: string): Promise<void> => {
+    const [operation] = await this.db
+      .select({ metadata: agentOperations.metadata })
+      .from(agentOperations)
+      .where(
+        and(
+          eq(agentOperations.id, operationId),
+          inArray(agentOperations.status, [
+            'running',
+            'waiting_for_human',
+            'waiting_for_async_tool',
+            'waiting_for_client',
+          ]),
+          buildWorkspaceWhere(
+            { userId: this.userId, workspaceId: this.workspaceId },
+            agentOperations,
+          ),
+        ),
+      );
+    const callbackIds = operation?.metadata?.backgroundSubAgentCallbackIds;
+    if (!Array.isArray(callbackIds) || callbackIds.length === 0) return;
+
+    await this.db
+      .update(messages)
+      .set({
+        metadata: sql`jsonb_set(
+          coalesce(${messages.metadata}, '{}'::jsonb),
+          '{subAgentCallback,consumedByOperationId}',
+          to_jsonb(${operationId}::text),
+          true
+        )`,
+      })
+      .where(
+        and(
+          inArray(
+            messages.id,
+            callbackIds.filter((id): id is string => typeof id === 'string'),
+          ),
+          sql`${messages.metadata}->'subAgentCallback' is not null`,
+          sql`${messages.metadata}->'subAgentCallback'->>'consumedByOperationId' is null`,
+          this.ownership(),
+        ),
+      );
+  };
+
   /**
    * Background sub-agent calls in a topic — tool rows whose `state.background`
    * is set (`callSubAgent` / `callAgent` with `runInBackground`; only their
@@ -159,6 +227,7 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
           awaitingOperationId: undefined,
           lastError: params.error,
           leaseUntil: undefined,
+          observationDeadlineAt: undefined,
           operationGeneration: params.nextOperationId
             ? Math.max(1, Number(delivery.operationGeneration) || 1) + 1
             : delivery.operationGeneration,
@@ -196,6 +265,7 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
         awaitingOperationId: undefined,
         leaseUntil: undefined,
         nextAttemptAt: undefined,
+        observationDeadlineAt: undefined,
         ownerId: undefined,
       },
     }));
@@ -209,7 +279,7 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
   awaitBackgroundSubAgentDelivery = async (
     ids: string[],
     ownerId: string,
-    params: { nextAttemptAt: string },
+    params: { nextAttemptAt: string; observationDeadlineAt: string },
   ): Promise<void> => {
     await this.updateOwnedDeliveries(ids, ownerId, (state, delivery) => ({
       ...state,
@@ -218,9 +288,41 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
         awaitingOperationId: delivery.operationId,
         leaseUntil: undefined,
         nextAttemptAt: params.nextAttemptAt,
+        observationDeadlineAt: delivery.observationDeadlineAt ?? params.observationDeadlineAt,
         ownerId: undefined,
       },
     }));
+  };
+
+  /** Stop observing a result whose execution outcome cannot be proven safely. */
+  failUnknownBackgroundSubAgentDelivery = async (
+    ids: string[],
+    ownerId: string,
+    params: { error: string },
+  ): Promise<void> => {
+    const at = new Date().toISOString();
+    await this.updateOwnedDeliveries(ids, ownerId, (state, delivery) => ({
+      ...state,
+      delivery: {
+        ...delivery,
+        awaitingOperationId: undefined,
+        lastError: params.error,
+        leaseUntil: undefined,
+        nextAttemptAt: undefined,
+        observationDeadlineAt: undefined,
+        ownerId: undefined,
+      },
+      deliveryFailedAt: at,
+    }));
+    await this.db
+      .update(messagePlugins)
+      .set({
+        error: {
+          code: 'BACKGROUND_SUB_AGENT_RECOVERY_UNKNOWN',
+          message: params.error,
+        },
+      })
+      .where(and(inArray(messagePlugins.id, ids), this.pluginsOwnership()));
   };
 
   /** `cancelSubAgent` suppresses a still-running call before interrupting it. */

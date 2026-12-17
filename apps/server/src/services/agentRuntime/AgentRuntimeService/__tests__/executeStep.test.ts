@@ -41,10 +41,7 @@ vi.mock('@/database/models/message', (...args) =>
 vi.mock(
   '@/server/services/agentRuntime/AgentRuntimeService/resolveActivatedDeviceContext',
   async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import('@/server/services/agentRuntime/AgentRuntimeService/resolveActivatedDeviceContext')
-      >();
+    const actual = await importOriginal();
     return {
       ...actual,
       resolveActivatedDeviceContext: async (activation: any) =>
@@ -317,6 +314,9 @@ describe('AgentRuntimeService', () => {
         const result = await service.executeStep(mockParams);
 
         expect(result.success).toBe(true);
+        expect(
+          (service as any).messageModel.consumeBackgroundSubAgentCallbacksForOperation,
+        ).toHaveBeenCalledWith(mockParams.operationId);
         expect(query).toHaveBeenCalledTimes(1);
         // The model context window keeps its oldest row while the topic grows.
         expect(query).toHaveBeenCalledWith(

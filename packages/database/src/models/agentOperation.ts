@@ -209,31 +209,6 @@ export class AgentOperationModel {
   }
 
   /**
-   * An operation records callback ids in the same durable start row that
-   * captures its prepared context. Finding every id there proves the callback
-   * is recoverable by that run, even if it later fails or is interrupted.
-   */
-  async findBackgroundCallbackConsumer(params: {
-    callbackIds: string[];
-    topicId: string;
-  }): Promise<{ id: string; status: AgentOperationStatus } | undefined> {
-    if (params.callbackIds.length === 0) return undefined;
-    const [row] = await this.db
-      .select({ id: agentOperations.id, status: agentOperations.status })
-      .from(agentOperations)
-      .where(
-        and(
-          eq(agentOperations.topicId, params.topicId),
-          sql`${agentOperations.status} != 'idle'`,
-          sql`coalesce(${agentOperations.metadata}->'backgroundSubAgentCallbackIds', '[]'::jsonb) @> ${JSON.stringify(params.callbackIds)}::jsonb`,
-          this.ownership(),
-        ),
-      )
-      .limit(1);
-    return row;
-  }
-
-  /**
    * Insert the initial row when an operation is created. Idempotent via
    * the primary key; only an idle reservation with the same identity may be initialized.
    */
