@@ -28,6 +28,7 @@ export const recoverBackgroundSubAgentDeliveries = async (
         sql`${messagePlugins.state}->>'status' in ('completed', 'error')`,
         sql`not coalesce(jsonb_exists(${messagePlugins.state}, 'deliveredAt'), false)`,
         sql`not coalesce(jsonb_exists(${messagePlugins.state}, 'deliveryFailedAt'), false)`,
+        sql`not coalesce(jsonb_exists(${messagePlugins.state}, 'deliveryRejectedAt'), false)`,
         sql`not coalesce(jsonb_exists(${messagePlugins.state}, 'cancelSuppressed'), false)`,
         or(
           sql`${messagePlugins.state}->'delivery'->>'leaseUntil' is null`,

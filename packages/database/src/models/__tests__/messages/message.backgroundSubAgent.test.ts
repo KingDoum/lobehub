@@ -349,7 +349,17 @@ describe('MessageModel background sub-agent calls', () => {
     });
 
     it('advances the operation generation only after a proven dispatch failure', async () => {
-      await seedCall({ id: 'rotate', state: { background: true, status: 'completed' } });
+      await seedCall({
+        id: 'rotate',
+        state: {
+          background: true,
+          delivery: {
+            executionClaimedBy: 'op_bg_old',
+            executionStartedBy: 'op_bg_old',
+          },
+          status: 'completed',
+        },
+      });
       await messageModel.claimBackgroundSubAgentDelivery(['rotate'], claim('worker'));
 
       await messageModel.retryBackgroundSubAgentDelivery(['rotate'], 'worker', {
@@ -365,6 +375,8 @@ describe('MessageModel background sub-agent calls', () => {
           operationId: 'op_bg_rotated',
         },
       });
+      expect(await readState('rotate')).not.toHaveProperty('delivery.executionClaimedBy');
+      expect(await readState('rotate')).not.toHaveProperty('delivery.executionStartedBy');
     });
 
     it('persists a queryable failure when execution proof is unavailable', async () => {
@@ -386,6 +398,24 @@ describe('MessageModel background sub-agent calls', () => {
       expect(plugin?.error).toEqual({
         code: 'BACKGROUND_SUB_AGENT_RECOVERY_UNKNOWN',
         message: 'execution outcome unknown',
+      });
+    });
+
+    it('records explicit approval rejection as terminal rather than unknown', async () => {
+      await seedCall({ id: 'rejected', state: { background: true, status: 'completed' } });
+      await messageModel.claimBackgroundSubAgentDelivery(['rejected'], claim('worker'));
+      await messageModel.rejectBackgroundSubAgentDelivery(['rejected'], 'worker');
+
+      expect(await readState('rejected')).toMatchObject({
+        deliveryRejectedAt: expect.any(String),
+      });
+      expect(await readState('rejected')).not.toHaveProperty('deliveryFailedAt');
+      const [plugin] = await serverDB
+        .select({ error: messagePlugins.error })
+        .from(messagePlugins)
+        .where(eq(messagePlugins.id, 'rejected'));
+      expect(plugin?.error).toMatchObject({
+        code: 'BACKGROUND_SUB_AGENT_APPROVAL_REJECTED',
       });
     });
   });
@@ -499,6 +529,73 @@ describe('MessageModel background sub-agent calls', () => {
           'op_cancelled_first',
         ),
       ).toBe(false);
+    });
+
+    it('rejects a background operation with missing authorization metadata', async () => {
+      expect(await messageModel.authorizeBackgroundSubAgentDeliveryExecution('op_bg_missing')).toBe(
+        false,
+      );
+      await serverDB.insert(agentOperations).values({
+        id: 'op_bg_no_metadata',
+        status: 'idle',
+        userId,
+      });
+      expect(
+        await messageModel.authorizeBackgroundSubAgentDeliveryExecution('op_bg_no_metadata'),
+      ).toBe(false);
+      expect(
+        await messageModel.authorizeBackgroundSubAgentDeliveryExecution('op_ordinary_chat'),
+      ).toBe(true);
+    });
+
+    it('clears the failed generation authorization before retrying with a new operation', async () => {
+      await seedCall({ id: 'retry-auth', state: { background: true, status: 'completed' } });
+      await serverDB.insert(agentOperations).values({
+        id: 'op_bg_first',
+        metadata: { backgroundSubAgentDelivery: { callIds: ['retry-auth'] } },
+        status: 'idle',
+        userId,
+      });
+      await messageModel.claimBackgroundSubAgentDelivery(['retry-auth'], claim('worker-1'));
+      expect(
+        await messageModel.authorizeBackgroundSubAgentDeliveryStart(
+          ['retry-auth'],
+          'worker-1',
+          'op_bg_first',
+        ),
+      ).toBe(true);
+      expect(await messageModel.authorizeBackgroundSubAgentDeliveryExecution('op_bg_first')).toBe(
+        true,
+      );
+
+      await messageModel.retryBackgroundSubAgentDelivery(['retry-auth'], 'worker-1', {
+        error: 'queue unavailable',
+        maxAttempts: 8,
+        nextAttemptAt: '2026-10-01T00:01:00.000Z',
+        nextOperationId: 'op_bg_second',
+      });
+      await messageModel.claimBackgroundSubAgentDelivery(
+        ['retry-auth'],
+        {
+          ...claim('worker-2', '2026-10-01T00:02:00.000Z'),
+          operationId: 'op_bg_second',
+        },
+      );
+
+      expect(
+        await messageModel.authorizeBackgroundSubAgentDeliveryStart(
+          ['retry-auth'],
+          'worker-2',
+          'op_bg_second',
+        ),
+      ).toBe(true);
+      expect(await readState('retry-auth')).toMatchObject({
+        delivery: {
+          executionClaimedBy: 'op_bg_second',
+          operationId: 'op_bg_second',
+        },
+      });
+      expect(await readState('retry-auth')).not.toHaveProperty('delivery.executionStartedBy');
     });
   });
 

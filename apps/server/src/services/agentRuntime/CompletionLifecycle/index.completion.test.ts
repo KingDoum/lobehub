@@ -83,13 +83,44 @@ describe('CompletionLifecycle.dispatchHooks — verify plan race', () => {
 
     await lifecycle.dispatchHooks(
       'op-consumed',
-      { host: { hooks: [] }, origin: { agentId: 'a' }, status: 'done' },
+      {
+        host: { hooks: [] },
+        messages: [{ content: 'Persisted answer', role: 'assistant' }],
+        origin: { agentId: 'a' },
+        status: 'done',
+      },
       'done',
     );
 
     expect(consume).toHaveBeenCalledWith('op-consumed');
     expect(persist.mock.invocationCallOrder[0]).toBeLessThan(consume.mock.invocationCallOrder[0]);
   });
+
+  it.each(['max_steps', 'cost_limit', 'tool_call_repeat_limit'])(
+    'does not consume a callback when a run stops at %s without a completed result',
+    async (reason) => {
+      const lifecycle = buildLifecycle();
+      vi.spyOn(lifecycle as any, 'persistCompletion').mockResolvedValue({});
+      const consume = vi
+        .spyOn((lifecycle as any).messageModel, 'consumeBackgroundSubAgentCallbacksForOperation')
+        .mockResolvedValue(undefined);
+      vi.spyOn(hookDispatcher, 'dispatch').mockResolvedValue(undefined as any);
+      vi.spyOn(hookDispatcher, 'unregister').mockImplementation(function () {});
+
+      await lifecycle.dispatchHooks(
+        `op-${reason}`,
+        {
+          host: { hooks: [] },
+          messages: [{ content: '', role: 'assistant' }],
+          origin: { agentId: 'a' },
+          status: 'done',
+        },
+        reason,
+      );
+
+      expect(consume).not.toHaveBeenCalled();
+    },
+  );
 
   it('does not register an instantiation for a repair / verifier sub-op (parentOperationId set)', async () => {
     const lifecycle = buildLifecycle();

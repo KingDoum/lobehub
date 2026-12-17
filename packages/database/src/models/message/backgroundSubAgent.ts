@@ -109,6 +109,7 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
             sql`${messagePlugins.state}->>'status' in ('completed', 'error')`,
             sql`not coalesce(jsonb_exists(${messagePlugins.state}, 'deliveredAt'), false)`,
             sql`not coalesce(jsonb_exists(${messagePlugins.state}, 'deliveryFailedAt'), false)`,
+            sql`not coalesce(jsonb_exists(${messagePlugins.state}, 'deliveryRejectedAt'), false)`,
           );
 
     const rows = await this.db
@@ -172,7 +173,14 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
 
       for (const row of rows) {
         const state = (row.state ?? {}) as Record<string, any>;
-        if (state.deliveredAt || state.cancelSuppressed || state.deliveryFailedAt) continue;
+        if (
+          state.deliveredAt ||
+          state.cancelSuppressed ||
+          state.deliveryFailedAt ||
+          state.deliveryRejectedAt
+        ) {
+          continue;
+        }
 
         const delivery = (state.delivery ?? {}) as Record<string, any>;
         if (delivery.leaseUntil && Date.parse(delivery.leaseUntil) > now) continue;
@@ -227,6 +235,8 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
         delivery: {
           ...delivery,
           awaitingOperationId: undefined,
+          executionClaimedBy: undefined,
+          executionStartedBy: undefined,
           lastError: params.error,
           leaseUntil: undefined,
           observationPaused: false,
@@ -267,6 +277,8 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
       delivery: {
         ...delivery,
         awaitingOperationId: undefined,
+        executionClaimedBy: undefined,
+        executionStartedBy: undefined,
         leaseUntil: undefined,
         nextAttemptAt: undefined,
         observationPaused: false,
@@ -342,6 +354,7 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
         const delivery = (state.delivery ?? {}) as Record<string, any>;
         if (
           state.deliveredAt ||
+          state.deliveryRejectedAt ||
           state.deliveryFailedAt ||
           state.cancelSuppressed ||
           delivery.ownerId !== ownerId ||
@@ -390,7 +403,11 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
     const callIds = (
       operation?.metadata?.backgroundSubAgentDelivery as { callIds?: unknown } | undefined
     )?.callIds;
-    if (!Array.isArray(callIds)) return true;
+    if (!operation) return !operationId.startsWith('op_bg_');
+    if (operation.metadata?.backgroundSubAgentDelivery == null) {
+      return !operationId.startsWith('op_bg_');
+    }
+    if (!Array.isArray(callIds)) return false;
     const ids = callIds.filter((id): id is string => typeof id === 'string');
     if (ids.length === 0) return false;
 
@@ -406,6 +423,7 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
         const state = (row.state ?? {}) as Record<string, any>;
         return (
           !state.deliveredAt &&
+          !state.deliveryRejectedAt &&
           !state.deliveryFailedAt &&
           !state.cancelSuppressed &&
           state.delivery?.executionClaimedBy === operationId
@@ -444,6 +462,8 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
       delivery: {
         ...delivery,
         awaitingOperationId: undefined,
+        executionClaimedBy: undefined,
+        executionStartedBy: undefined,
         lastError: params.error,
         leaseUntil: undefined,
         nextAttemptAt: undefined,
@@ -460,6 +480,36 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
         error: {
           code: 'BACKGROUND_SUB_AGENT_RECOVERY_UNKNOWN',
           message: params.error,
+        },
+      })
+      .where(and(inArray(messagePlugins.id, ids), this.pluginsOwnership()));
+  };
+
+  /** Close a follow-up whose approval was explicitly rejected; never wake again. */
+  rejectBackgroundSubAgentDelivery = async (ids: string[], ownerId: string): Promise<void> => {
+    const at = new Date().toISOString();
+    await this.updateOwnedDeliveries(ids, ownerId, (state, delivery) => ({
+      ...state,
+      deliveryRejectedAt: at,
+      delivery: {
+        ...delivery,
+        awaitingOperationId: undefined,
+        executionClaimedBy: undefined,
+        executionStartedBy: undefined,
+        leaseUntil: undefined,
+        nextAttemptAt: undefined,
+        observationPaused: false,
+        observationDeadlineAt: undefined,
+        observationRemainingMs: undefined,
+        ownerId: undefined,
+      },
+    }));
+    await this.db
+      .update(messagePlugins)
+      .set({
+        error: {
+          code: 'BACKGROUND_SUB_AGENT_APPROVAL_REJECTED',
+          message: 'The follow-up was not started because its approval was rejected.',
         },
       })
       .where(and(inArray(messagePlugins.id, ids), this.pluginsOwnership()));

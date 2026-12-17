@@ -70,6 +70,7 @@ const createDeps = (opts: {
       })),
       listBackgroundSubAgentCalls: vi.fn().mockResolvedValue(opts.pending ?? []),
       pauseBackgroundSubAgentDelivery: vi.fn().mockResolvedValue(undefined),
+      rejectBackgroundSubAgentDelivery: vi.fn().mockResolvedValue(undefined),
       retryBackgroundSubAgentDelivery: vi.fn().mockResolvedValue('retry'),
     },
     resolveInterventionConfig: vi.fn().mockResolvedValue({ allowList: [], approvalMode: 'manual' }),
@@ -334,6 +335,29 @@ describe('deliverBackgroundSubAgentResults', () => {
       expect.objectContaining({ remainingMs: 0 }),
     );
     expect(deps.messageModel.failUnknownBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+  });
+
+  it('closes an explicitly rejected approval without retrying or marking it unknown', async () => {
+    const deps = createDeps({
+      existingOperation: true,
+      markerStatus: 'interrupted',
+      pending: [finished('a')],
+    });
+    deps.agentOperationModel.findById.mockResolvedValue({
+      id: 'op_bg_rejected',
+      interruption: { reason: 'human_rejected' },
+      status: 'interrupted',
+    });
+
+    await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
+
+    expect(deps.execAgent).not.toHaveBeenCalled();
+    expect(deps.messageModel.rejectBackgroundSubAgentDelivery).toHaveBeenCalledWith(
+      ['a'],
+      expect.any(String),
+    );
+    expect(deps.messageModel.failUnknownBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+    expect(deps.messageModel.retryBackgroundSubAgentDelivery).not.toHaveBeenCalled();
   });
 
   it('keeps the original observation deadline on later checks', async () => {

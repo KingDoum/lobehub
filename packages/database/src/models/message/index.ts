@@ -131,6 +131,7 @@ export class MessageModel {
   authorizeBackgroundSubAgentDeliveryStart: MessageBackgroundSubAgentQueries['authorizeBackgroundSubAgentDeliveryStart'];
   authorizeBackgroundSubAgentDeliveryExecution: MessageBackgroundSubAgentQueries['authorizeBackgroundSubAgentDeliveryExecution'];
   pauseBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['pauseBackgroundSubAgentDelivery'];
+  rejectBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['rejectBackgroundSubAgentDelivery'];
   claimBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['claimBackgroundSubAgentDelivery'];
   completeBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['completeBackgroundSubAgentDelivery'];
   failUnknownBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['failUnknownBackgroundSubAgentDelivery'];
@@ -243,6 +244,7 @@ export class MessageModel {
     this.authorizeBackgroundSubAgentDeliveryExecution =
       backgroundSubAgents.authorizeBackgroundSubAgentDeliveryExecution;
     this.pauseBackgroundSubAgentDelivery = backgroundSubAgents.pauseBackgroundSubAgentDelivery;
+    this.rejectBackgroundSubAgentDelivery = backgroundSubAgents.rejectBackgroundSubAgentDelivery;
     this.claimBackgroundSubAgentDelivery = backgroundSubAgents.claimBackgroundSubAgentDelivery;
     this.completeBackgroundSubAgentDelivery =
       backgroundSubAgents.completeBackgroundSubAgentDelivery;

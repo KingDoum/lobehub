@@ -72,6 +72,7 @@ export interface BackgroundSubAgentDeliveryDeps {
     | 'findById'
     | 'listBackgroundSubAgentCalls'
     | 'pauseBackgroundSubAgentDelivery'
+    | 'rejectBackgroundSubAgentDelivery'
     | 'retryBackgroundSubAgentDelivery'
   >;
   /** Approval policy for the wake-up run — the user's foreground preferences. */
@@ -128,6 +129,12 @@ const operationIdFor = (topicId: string, ids: string[], generation: number): str
 
 const isDispatchFailure = (operation: { error?: Record<string, unknown> | null }): boolean =>
   operation.error?.type === 'QueueDispatchError';
+
+const isApprovalRejected = (operation?: {
+  interruption?: { reason?: string } | null;
+  status?: string;
+}): boolean =>
+  operation?.status === 'interrupted' && operation.interruption?.reason === 'human_rejected';
 
 const callbacksWereConsumed = async (
   deps: BackgroundSubAgentDeliveryDeps,
@@ -261,6 +268,10 @@ export const deliverBackgroundSubAgentResults = async (
             : 'the parent turn could not be dispatched',
         );
       }
+      if (isApprovalRejected(operation)) {
+        await deps.messageModel.rejectBackgroundSubAgentDelivery([...claimedIds], ownerId);
+        return;
+      }
 
       if (await callbacksWereConsumed(deps, claimedIds)) {
         await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
@@ -390,6 +401,10 @@ export const deliverBackgroundSubAgentResults = async (
         (await callbacksWereConsumed(deps, claimedIds))
       ) {
         await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
+        return;
+      }
+      if (isApprovalRejected(attemptedOperation)) {
+        await deps.messageModel.rejectBackgroundSubAgentDelivery([...claimedIds], ownerId);
         return;
       }
       if (attemptedOperation?.status === 'waiting_for_human') {
