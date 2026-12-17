@@ -511,6 +511,18 @@ export function sharedRendererPlugins(options: SharedRendererOptions) {
     viteNodeModuleStub(),
     vitePlatformResolve(options.platform),
 
+    // UI rendering only parses Markdown. The bidirectional CJK plugin also
+    // registers a serializer that requires mdast 2.2's attention handlers.
+    // Leave editor imports alone so Markdown export keeps its own serializer.
+    {
+      enforce: 'pre',
+      name: 'lobe-ui-cjk-parse-only',
+      resolveId(source, importer) {
+        if (source !== 'remark-cjk-friendly' || !importer?.includes('/@lobehub/ui/')) return null;
+        return this.resolve('remark-cjk-friendly/parseOnly', importer, { skipSelf: true });
+      },
+    } satisfies Plugin,
+
     // Editor.tsx takes the provider-only entry so the editor runtime stays off
     // the first screen. In dev that entry is prebundled separately from
     // @lobehub/editor/react, which the editors use, giving the app a second
