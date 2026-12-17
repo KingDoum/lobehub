@@ -126,7 +126,9 @@ export class MessageModel {
 
   listBackgroundSubAgentCalls: MessageBackgroundSubAgentQueries['listBackgroundSubAgentCalls'];
   claimBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['claimBackgroundSubAgentDelivery'];
-  releaseBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['releaseBackgroundSubAgentDelivery'];
+  completeBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['completeBackgroundSubAgentDelivery'];
+  retryBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['retryBackgroundSubAgentDelivery'];
+  suppressBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['suppressBackgroundSubAgentDelivery'];
   releaseCancelSuppressedDelivery: MessageBackgroundSubAgentQueries['releaseCancelSuppressedDelivery'];
 
   private readonly annotations: MessageAnnotationMutations;
@@ -225,7 +227,11 @@ export class MessageModel {
     this.updateToolArguments = tools.updateToolArguments;
     this.listBackgroundSubAgentCalls = backgroundSubAgents.listBackgroundSubAgentCalls;
     this.claimBackgroundSubAgentDelivery = backgroundSubAgents.claimBackgroundSubAgentDelivery;
-    this.releaseBackgroundSubAgentDelivery = backgroundSubAgents.releaseBackgroundSubAgentDelivery;
+    this.completeBackgroundSubAgentDelivery =
+      backgroundSubAgents.completeBackgroundSubAgentDelivery;
+    this.retryBackgroundSubAgentDelivery = backgroundSubAgents.retryBackgroundSubAgentDelivery;
+    this.suppressBackgroundSubAgentDelivery =
+      backgroundSubAgents.suppressBackgroundSubAgentDelivery;
     this.releaseCancelSuppressedDelivery = backgroundSubAgents.releaseCancelSuppressedDelivery;
     this.getLastMainThreadSpineMessageId = spine.getLastMainThreadSpineMessageId;
     this.isMessageDescendantOf = spine.isMessageDescendantOf;

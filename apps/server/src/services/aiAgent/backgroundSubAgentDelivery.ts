@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from 'node:crypto';
+
 import type { ExecAgentResult, UserInterventionConfig } from '@lobechat/types';
 import { isAgentOperationInFlight, RequestTrigger } from '@lobechat/types';
 import debug from 'debug';
@@ -9,6 +11,12 @@ import type { TopicModel } from '@/database/models/topic';
 import type { InternalExecAgentParams } from './types';
 
 const log = debug('lobe-server:ai-agent:background-sub-agent');
+
+/** Long enough to cover operation preparation without permitting a live worker to be stolen. */
+export const BACKGROUND_DELIVERY_LEASE_MS = 5 * 60_000;
+export const BACKGROUND_DELIVERY_MAX_ATTEMPTS = 8;
+const RETRY_BASE_MS = 30_000;
+const RETRY_MAX_MS = 60 * 60_000;
 
 /**
  * Background sub-agents (`callSubAgent` / `callAgent` with `runInBackground`)
@@ -24,10 +32,10 @@ const log = debug('lobe-server:ai-agent:background-sub-agent');
  * It runs when a background sub-agent finishes and whenever a run of the topic
  * settles, so an answer that arrives mid-turn is delivered once that turn ends
  * — the parent is never interrupted, and never waits on a result it chose not
- * to wait for. Each answer is claimed before it is delivered, so the two
- * triggers racing cannot deliver it twice; a turn that fails to start hands
- * its claims back for the next settle, and the callback rows' ids are derived
- * from the call so a retry does not repeat them.
+ * to wait for. Results are leased together and assigned one durable operation
+ * id before any external work. Recovery inspects that operation instead of
+ * guessing whether a lost call started it; callback row ids are derived from
+ * the calls, so retries do not repeat the visible answers.
  */
 
 export interface BackgroundSubAgentResult {
@@ -41,7 +49,7 @@ export interface BackgroundSubAgentResult {
 }
 
 export interface BackgroundSubAgentDeliveryDeps {
-  agentOperationModel: Pick<AgentOperationModel, 'findById'>;
+  agentOperationModel: Pick<AgentOperationModel, 'findById' | 'reserveBackgroundSubAgentDelivery'>;
   /**
    * Append one callback message per result to the topic's main line, in order,
    * skipping any that already exist; returns the id of the line's last message.
@@ -55,8 +63,9 @@ export interface BackgroundSubAgentDeliveryDeps {
   messageModel: Pick<
     MessageModel,
     | 'claimBackgroundSubAgentDelivery'
+    | 'completeBackgroundSubAgentDelivery'
     | 'listBackgroundSubAgentCalls'
-    | 'releaseBackgroundSubAgentDelivery'
+    | 'retryBackgroundSubAgentDelivery'
   >;
   /** Approval policy for the wake-up run — the user's foreground preferences. */
   resolveInterventionConfig: () => Promise<UserInterventionConfig>;
@@ -98,6 +107,19 @@ const isTopicBusy = async (
   return !!operation && isAgentOperationInFlight(operation.status);
 };
 
+const operationIdFor = (topicId: string, ids: string[]): string => {
+  const digest = createHash('sha256')
+    .update(topicId)
+    .update('\0')
+    .update([...ids].sort().join('\0'))
+    .digest('hex')
+    .slice(0, 32);
+  return `op_bg_${digest}`;
+};
+
+const retryDelay = (attempt: number): number =>
+  Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1));
+
 /**
  * Deliver the topic's finished background sub-agent results, unless another
  * run still holds the topic — its own completion calls this again. Never
@@ -108,50 +130,152 @@ export const deliverBackgroundSubAgentResults = async (
   params: { settledOperationId?: string; topicId: string },
 ): Promise<void> => {
   const { settledOperationId, topicId } = params;
+  let ownerId: string | undefined;
+  let claimed: { attempts: number; id: string }[] = [];
 
   try {
     const topic = await deps.topicModel.findById(topicId);
     if (!topic?.agentId) return;
-    if (await isTopicBusy(deps, topic.metadata?.runningOperation, settledOperationId)) {
+
+    // Background calls only start from the main line (see
+    // `checkBackgroundSubAgentAllowed`), which is where they report back.
+    const allPending = (
+      await deps.messageModel.listBackgroundSubAgentCalls({ scope: 'undelivered', topicId })
+    ).filter((call) => !call.threadId);
+    if (allPending.length === 0) return;
+
+    // Once an attempt has named its operation, finish that exact group. A
+    // result arriving meanwhile joins the next group instead of changing this
+    // operation's identity and creating a second parent turn.
+    const recovered = allPending.find(
+      (call) => typeof call.state.delivery?.operationId === 'string',
+    );
+    const pending = recovered
+      ? allPending.filter(
+          (call) => call.state.delivery?.operationId === recovered.state.delivery?.operationId,
+        )
+      : allPending;
+
+    // A worker may have persisted the operation and died before its terminal
+    // marker. Its run owns the topic, but finding that operation is proof the
+    // handoff succeeded, so do not wait for the run to settle before closing it.
+    const recordedOperationIds = new Set(
+      pending
+        .map((call) => call.state.delivery?.operationId)
+        .filter((id): id is string => typeof id === 'string'),
+    );
+    const busyMarker = topic.metadata?.runningOperation;
+    const busyIsOwnDelivery =
+      !!busyMarker?.operationId && recordedOperationIds.has(busyMarker.operationId);
+    if (!busyIsOwnDelivery && (await isTopicBusy(deps, busyMarker, settledOperationId))) {
       log('topic %s is busy; results wait for its run to settle', topicId);
       return;
     }
 
-    // Background calls only start from the main line (see
-    // `checkBackgroundSubAgentAllowed`), which is where they report back.
-    const pending = (
-      await deps.messageModel.listBackgroundSubAgentCalls({ scope: 'undelivered', topicId })
-    ).filter((call) => !call.threadId);
-    if (pending.length === 0) return;
-
-    const claimed = new Set(
-      await deps.messageModel.claimBackgroundSubAgentDelivery(
+    const now = new Date();
+    const operationIdToUse =
+      recovered?.state.delivery?.operationId ??
+      operationIdFor(
+        topicId,
         pending.map((call) => call.id),
-        new Date().toISOString(),
-      ),
+      );
+    ownerId = randomUUID();
+    claimed = await deps.messageModel.claimBackgroundSubAgentDelivery(
+      pending.map((call) => call.id),
+      {
+        leaseUntil: new Date(now.getTime() + BACKGROUND_DELIVERY_LEASE_MS).toISOString(),
+        maxAttempts: BACKGROUND_DELIVERY_MAX_ATTEMPTS,
+        now: now.toISOString(),
+        operationId: operationIdToUse,
+        ownerId,
+      },
     );
-    const results = pending.filter((call) => claimed.has(call.id)).map(toResult);
+    const claimedIds = new Set(claimed.map((call) => call.id));
+    const results = pending.filter((call) => claimedIds.has(call.id)).map(toResult);
     if (results.length === 0) return;
 
     const agentId = topic.agentId;
+    let attemptedOperationId: string | undefined;
     try {
       const parentMessageId = await deps.appendResultMessages({ agentId, results, topicId });
+      attemptedOperationId = operationIdToUse;
+
+      // Reserve before dispatch. `execAgent` then claims this idle row with a
+      // conditional update, so two workers that both discover it can start at
+      // most one turn. Running or terminal proves an earlier dispatch won.
+      let operation = await deps.agentOperationModel.findById(operationIdToUse);
+      if (!operation) {
+        await deps.agentOperationModel.reserveBackgroundSubAgentDelivery({
+          agentId,
+          operationId: operationIdToUse,
+          topicId,
+          trigger: RequestTrigger.Chat,
+        });
+        operation = await deps.agentOperationModel.findById(operationIdToUse);
+      }
+      if (operation && operation.status !== 'idle') {
+        await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
+        return;
+      }
+
       const started = await deps.execAgent({
         agentId,
         appContext: { topicId },
         autoStart: true,
         parentMessageId,
         prompt: `Process ${results.length} finished background result${results.length === 1 ? '' : 's'}`,
+        reservedOperationId: operationIdToUse,
         suppressUserMessage: true,
         trigger: RequestTrigger.Chat,
         userInterventionConfig: await deps.resolveInterventionConfig(),
       });
-      if (!started.success) throw new Error(started.error ?? 'the turn did not start');
+
+      // Success, an error after creation, and a process that died during the
+      // call all converge on the durable operation lookup. Only its absence
+      // permits another dispatch.
+      if (
+        (started.success && started.operationId === operationIdToUse) ||
+        ((await deps.agentOperationModel.findById(operationIdToUse))?.status ?? 'idle') !== 'idle'
+      ) {
+        await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
+      } else {
+        throw new Error(started.error ?? 'the turn did not start');
+      }
 
       log('woke agent %s in topic %s with %d result(s)', agentId, topicId, results.length);
     } catch (error) {
+      // A thrown execAgent call has an unknown outcome. The operation is the
+      // commit record: if it exists, the turn was started even though the
+      // caller lost the acknowledgement.
+      if (
+        attemptedOperationId &&
+        ((await deps.agentOperationModel.findById(attemptedOperationId).catch(() => undefined))
+          ?.status ?? 'idle') !== 'idle'
+      ) {
+        await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
+        return;
+      }
+
+      const message = error instanceof Error ? error.message : String(error);
       log('waking agent %s in topic %s failed, results kept: %O', agentId, topicId, error);
-      await deps.messageModel.releaseBackgroundSubAgentDelivery([...claimed]);
+      const attempt = Math.max(...claimed.map((call) => call.attempts));
+      const outcome = await deps.messageModel.retryBackgroundSubAgentDelivery(
+        [...claimedIds],
+        ownerId,
+        {
+          error: message,
+          maxAttempts: BACKGROUND_DELIVERY_MAX_ATTEMPTS,
+          nextAttemptAt: new Date(Date.now() + retryDelay(attempt)).toISOString(),
+        },
+      );
+      if (outcome === 'failed') {
+        console.error(
+          '[background-sub-agent] delivery failed permanently for topic %s after %d attempts: %s',
+          topicId,
+          attempt,
+          message,
+        );
+      }
     }
   } catch (error) {
     log('delivering background results for topic %s failed: %O', topicId, error);

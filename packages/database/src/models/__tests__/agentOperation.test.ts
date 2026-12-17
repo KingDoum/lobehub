@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { matchesAgentInterventionContinuationProvenance } from '@/business/server/agent-run/agentInterventionIdentity';
 
 import { getTestDB } from '../../core/getTestDB';
-import { agentOperations, topics, users, workspaces } from '../../schemas';
+import { agentOperations, agents, topics, users, workspaces } from '../../schemas';
 import type { LobeChatDatabase } from '../../type';
 import { AgentOperationModel } from '../agentOperation';
 
@@ -25,6 +25,39 @@ afterEach(async () => {
 });
 
 describe('AgentOperationModel', () => {
+  it('lets only one reserved background delivery claim the idle operation', async () => {
+    await serverDB.insert(agents).values({ id: 'delivery-agent', title: 'Delivery', userId });
+    await serverDB.insert(topics).values({
+      agentId: 'delivery-agent',
+      id: 'delivery-topic',
+      userId,
+    });
+    const model = new AgentOperationModel(serverDB, userId);
+    const reservation = {
+      agentId: 'delivery-agent',
+      operationId: 'op_bg_reserved_test',
+      topicId: 'delivery-topic',
+      trigger: 'chat',
+    };
+
+    await Promise.all([
+      model.reserveBackgroundSubAgentDelivery(reservation),
+      model.reserveBackgroundSubAgentDelivery(reservation),
+    ]);
+    expect(await model.findById(reservation.operationId)).toMatchObject({ status: 'idle' });
+
+    await model.recordStart({
+      ...reservation,
+      requireReservation: true,
+    });
+    await expect(
+      model.recordStart({
+        ...reservation,
+        requireReservation: true,
+      }),
+    ).rejects.toThrow('Operation reservation is no longer available');
+  });
+
   it('matches diagnostic source identity within both topic and owner', async () => {
     await serverDB.insert(topics).values({ id: 'diagnostic-topic', userId });
     const model = new AgentOperationModel(serverDB, userId);

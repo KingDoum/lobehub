@@ -173,8 +173,15 @@ describe('MessageModel coverage — group A', () => {
         userId,
       });
 
-      expect(await messageModel.claimBackgroundSubAgentDelivery([], 'now')).toEqual([]);
-      await messageModel.releaseBackgroundSubAgentDelivery([]);
+      expect(
+        await messageModel.claimBackgroundSubAgentDelivery([], {
+          leaseUntil: 'later',
+          maxAttempts: 8,
+          now: 'now',
+          operationId: 'op_bg_empty',
+          ownerId: 'worker',
+        }),
+      ).toEqual([]);
 
       const [row] = await serverDB
         .select({ state: messagePlugins.state })

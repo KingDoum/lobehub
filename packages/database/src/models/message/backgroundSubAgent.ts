@@ -69,29 +69,138 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
   };
 
   /**
-   * Claim finished background sub-agent results for delivery: stamps
-   * `state.deliveredAt` on the rows that do not carry it yet and returns their
-   * ids. Two deliveries racing for the same row cannot both win it.
+   * Lease finished results to one delivery worker. The lease expires after a
+   * crash; a successful handoff is recorded separately with
+   * {@link completeBackgroundSubAgentDelivery}. Keeping the claim distinct
+   * from delivery is what makes an interrupted handoff recoverable.
    *
-   * `cancelSubAgent` claims a still-running call with `suppressedByCancel`, so
-   * the run it stops does not wake the parent. The claim also carries
-   * `state.cancelSuppressed`, which tells it apart from a real delivery for
-   * {@link releaseCancelSuppressedDelivery}.
+   * At the retry limit the row is still claimed once more: the worker must
+   * inspect its deterministic operation before deciding that it never started.
    */
   claimBackgroundSubAgentDelivery = async (
     ids: string[],
+    params: {
+      leaseUntil: string;
+      maxAttempts: number;
+      now: string;
+      operationId: string;
+      ownerId: string;
+    },
+  ): Promise<{ attempts: number; id: string }[]> => {
+    if (ids.length === 0) return [];
+
+    return this.db.transaction(async (tx) => {
+      const rows = await tx
+        .select({ id: messagePlugins.id, state: messagePlugins.state })
+        .from(messagePlugins)
+        .where(and(inArray(messagePlugins.id, ids), this.pluginsOwnership()))
+        .for('update', { skipLocked: true });
+      const now = Date.parse(params.now);
+      const claimed: { attempts: number; id: string }[] = [];
+
+      for (const row of rows) {
+        const state = (row.state ?? {}) as Record<string, any>;
+        if (state.deliveredAt || state.cancelSuppressed || state.deliveryFailedAt) continue;
+
+        const delivery = (state.delivery ?? {}) as Record<string, any>;
+        if (delivery.leaseUntil && Date.parse(delivery.leaseUntil) > now) continue;
+        if (delivery.nextAttemptAt && Date.parse(delivery.nextAttemptAt) > now) continue;
+
+        const attempts = Math.min(
+          params.maxAttempts,
+          Math.max(0, Number(delivery.attempts) || 0) + 1,
+        );
+        await tx
+          .update(messagePlugins)
+          .set({
+            state: {
+              ...state,
+              delivery: {
+                ...delivery,
+                attempts,
+                leaseUntil: params.leaseUntil,
+                operationId: params.operationId,
+                ownerId: params.ownerId,
+                nextAttemptAt: undefined,
+              },
+            },
+          })
+          .where(and(eq(messagePlugins.id, row.id), this.pluginsOwnership()));
+        claimed.push({ attempts, id: row.id });
+      }
+
+      return claimed;
+    });
+  };
+
+  /** Make a recoverable failure due after its backoff. */
+  retryBackgroundSubAgentDelivery = async (
+    ids: string[],
+    ownerId: string,
+    params: { error: string; maxAttempts: number; nextAttemptAt: string },
+  ): Promise<'failed' | 'retry'> => {
+    const outcomes: ('failed' | 'retry')[] = [];
+    await this.updateOwnedDeliveries(ids, ownerId, (state, delivery) => {
+      const exhausted = Number(delivery.attempts) >= params.maxAttempts;
+      outcomes.push(exhausted ? 'failed' : 'retry');
+      return {
+        ...state,
+        ...(exhausted ? { deliveryFailedAt: new Date().toISOString() } : {}),
+        delivery: {
+          ...delivery,
+          lastError: params.error,
+          leaseUntil: undefined,
+          nextAttemptAt: exhausted ? undefined : params.nextAttemptAt,
+          ownerId: undefined,
+        },
+      };
+    });
+    const outcome = outcomes.includes('failed') ? 'failed' : 'retry';
+    if (outcome === 'failed') {
+      // The result is already in the conversation; surface the failed wake on
+      // its tool card as well as in durable state.
+      await this.db
+        .update(messagePlugins)
+        .set({
+          error: {
+            code: 'BACKGROUND_SUB_AGENT_FOLLOWUP_FAILED',
+            message: params.error,
+          },
+        })
+        .where(and(inArray(messagePlugins.id, ids), this.pluginsOwnership()));
+    }
+    return outcome;
+  };
+
+  /** The parent operation exists (or ran); this result must never start another. */
+  completeBackgroundSubAgentDelivery = async (ids: string[], ownerId: string): Promise<void> => {
+    const at = new Date().toISOString();
+    await this.updateOwnedDeliveries(ids, ownerId, (state, delivery) => ({
+      ...state,
+      deliveredAt: at,
+      delivery: {
+        ...delivery,
+        leaseUntil: undefined,
+        nextAttemptAt: undefined,
+        ownerId: undefined,
+      },
+    }));
+  };
+
+  /** `cancelSubAgent` suppresses a still-running call before interrupting it. */
+  suppressBackgroundSubAgentDelivery = async (
+    ids: string[],
     deliveredAt: string,
-    options: { suppressedByCancel?: boolean } = {},
   ): Promise<string[]> => {
     if (ids.length === 0) return [];
 
-    const patch = options.suppressedByCancel
-      ? { cancelSuppressed: true, deliveredAt }
-      : { deliveredAt };
     const claimed = await this.db
       .update(messagePlugins)
       .set({
-        state: sql`coalesce(${messagePlugins.state}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb`,
+        state: sql`coalesce(${messagePlugins.state}, '{}'::jsonb) || ${JSON.stringify({
+          cancelSuppressed: true,
+          deliveredAt,
+        })}::jsonb`,
       })
       .where(
         and(
@@ -103,16 +212,6 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
       .returning({ id: messagePlugins.id });
 
     return claimed.map((row) => row.id);
-  };
-
-  /** Hand claimed background results back, so a later delivery retries them. */
-  releaseBackgroundSubAgentDelivery = async (ids: string[]): Promise<void> => {
-    if (ids.length === 0) return;
-
-    await this.db
-      .update(messagePlugins)
-      .set({ state: sql`${messagePlugins.state} - 'deliveredAt' - 'cancelSuppressed'` })
-      .where(and(inArray(messagePlugins.id, ids), this.pluginsOwnership()));
   };
 
   /**
@@ -137,5 +236,31 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
       .returning({ id: messagePlugins.id });
 
     return released.map((row) => row.id);
+  };
+
+  private updateOwnedDeliveries = async (
+    ids: string[],
+    ownerId: string,
+    update: (state: Record<string, any>, delivery: Record<string, any>) => Record<string, any>,
+  ): Promise<void> => {
+    if (ids.length === 0) return;
+
+    await this.db.transaction(async (tx) => {
+      const rows = await tx
+        .select({ id: messagePlugins.id, state: messagePlugins.state })
+        .from(messagePlugins)
+        .where(and(inArray(messagePlugins.id, ids), this.pluginsOwnership()))
+        .for('update');
+
+      for (const row of rows) {
+        const state = (row.state ?? {}) as Record<string, any>;
+        const delivery = (state.delivery ?? {}) as Record<string, any>;
+        if (delivery.ownerId !== ownerId) continue;
+        await tx
+          .update(messagePlugins)
+          .set({ state: update(state, delivery) })
+          .where(and(eq(messagePlugins.id, row.id), this.pluginsOwnership()));
+      }
+    });
   };
 }

@@ -16,6 +16,13 @@ const messageModel = new MessageModel(serverDB, userId);
 const identifier = 'lobe-agent';
 const apiName = 'callSubAgent';
 const query = { topicId: 'bsa-topic' };
+const claim = (ownerId: string, now = '2026-10-01T00:00:00.000Z') => ({
+  leaseUntil: new Date(Date.parse(now) + 60_000).toISOString(),
+  maxAttempts: 8,
+  now,
+  operationId: 'op_bg_test',
+  ownerId,
+});
 
 const seedCall = async (opts: {
   apiName?: string;
@@ -129,20 +136,49 @@ describe('MessageModel background sub-agent calls', () => {
   });
 
   describe('claimBackgroundSubAgentDelivery', () => {
-    it('stamps deliveredAt once and keeps the rest of the state', async () => {
+    it('leases a result without marking it delivered', async () => {
       await seedCall({ id: 'a', state: { background: true, status: 'completed', threadId: 't' } });
 
-      const first = await messageModel.claimBackgroundSubAgentDelivery(['a'], 'when-1');
-      const second = await messageModel.claimBackgroundSubAgentDelivery(['a'], 'when-2');
+      const first = await messageModel.claimBackgroundSubAgentDelivery(['a'], claim('worker-1'));
+      const second = await messageModel.claimBackgroundSubAgentDelivery(['a'], claim('worker-2'));
 
-      expect(first).toEqual(['a']);
+      expect(first).toEqual([{ attempts: 1, id: 'a' }]);
       expect(second).toEqual([]);
-      expect(await readState('a')).toEqual({
+      expect(await readState('a')).toMatchObject({
         background: true,
-        deliveredAt: 'when-1',
+        delivery: { attempts: 1, ownerId: 'worker-1' },
         status: 'completed',
         threadId: 't',
       });
+      expect(await readState('a')).not.toHaveProperty('deliveredAt');
+    });
+
+    it('lets a new worker take over after the first worker dies', async () => {
+      await seedCall({ id: 'expired', state: { background: true, status: 'completed' } });
+      await messageModel.claimBackgroundSubAgentDelivery(['expired'], claim('dead'));
+
+      expect(
+        await messageModel.claimBackgroundSubAgentDelivery(
+          ['expired'],
+          claim('replacement', '2026-10-01T00:02:00.000Z'),
+        ),
+      ).toEqual([{ attempts: 2, id: 'expired' }]);
+    });
+
+    it('records delivery only after the operation is known to exist', async () => {
+      await seedCall({ id: 'done', state: { background: true, status: 'completed' } });
+      await messageModel.claimBackgroundSubAgentDelivery(['done'], claim('worker'));
+      await messageModel.completeBackgroundSubAgentDelivery(['done'], 'worker');
+
+      expect(await readState('done')).toMatchObject({
+        deliveredAt: expect.any(String),
+      });
+      expect(
+        await messageModel.claimBackgroundSubAgentDelivery(
+          ['done'],
+          claim('later', '2026-10-02T00:00:00.000Z'),
+        ),
+      ).toEqual([]);
     });
 
     it('cannot claim another user’s row', async () => {
@@ -153,27 +189,68 @@ describe('MessageModel background sub-agent calls', () => {
         topicId: 'bsa-other-topic',
       });
 
-      expect(await messageModel.claimBackgroundSubAgentDelivery(['foreign'], 'when')).toEqual([]);
+      expect(
+        await messageModel.claimBackgroundSubAgentDelivery(['foreign'], claim('worker')),
+      ).toEqual([]);
       expect(await readState('foreign')).not.toHaveProperty('deliveredAt');
     });
 
-    it('lets a released row be claimed again', async () => {
+    it('lets a retry be claimed again after its backoff', async () => {
       await seedCall({ id: 'b', state: { background: true, status: 'completed' } });
-      await messageModel.claimBackgroundSubAgentDelivery(['b'], 'when-1');
+      await messageModel.claimBackgroundSubAgentDelivery(['b'], claim('worker-1'));
 
-      await messageModel.releaseBackgroundSubAgentDelivery(['b']);
+      await messageModel.retryBackgroundSubAgentDelivery(['b'], 'worker-1', {
+        error: 'temporary',
+        maxAttempts: 8,
+        nextAttemptAt: '2026-10-01T00:01:00.000Z',
+      });
 
-      expect(await readState('b')).toEqual({ background: true, status: 'completed' });
-      expect(await messageModel.claimBackgroundSubAgentDelivery(['b'], 'when-2')).toEqual(['b']);
+      expect(
+        await messageModel.claimBackgroundSubAgentDelivery(
+          ['b'],
+          claim('worker-2', '2026-10-01T00:02:00.000Z'),
+        ),
+      ).toEqual([{ attempts: 2, id: 'b' }]);
+    });
+
+    it('marks the exhausted result and its tool card as failed', async () => {
+      await seedCall({
+        id: 'exhausted',
+        state: {
+          background: true,
+          delivery: { attempts: 7 },
+          status: 'completed',
+        },
+      });
+      await messageModel.claimBackgroundSubAgentDelivery(['exhausted'], claim('worker'));
+
+      expect(
+        await messageModel.retryBackgroundSubAgentDelivery(['exhausted'], 'worker', {
+          error: 'no model',
+          maxAttempts: 8,
+          nextAttemptAt: '2026-10-01T00:01:00.000Z',
+        }),
+      ).toBe('failed');
+
+      expect(await readState('exhausted')).toMatchObject({
+        delivery: { attempts: 8, lastError: 'no model' },
+        deliveryFailedAt: expect.any(String),
+      });
+      const [plugin] = await serverDB
+        .select({ error: messagePlugins.error })
+        .from(messagePlugins)
+        .where(eq(messagePlugins.id, 'exhausted'));
+      expect(plugin?.error).toEqual({
+        code: 'BACKGROUND_SUB_AGENT_FOLLOWUP_FAILED',
+        message: 'no model',
+      });
     });
   });
 
   describe('releaseCancelSuppressedDelivery', () => {
     it('hands back a cancel claim once, so the finished answer is delivered once', async () => {
       await seedCall({ id: 'c', state: { background: true, status: 'pending', threadId: 't' } });
-      await messageModel.claimBackgroundSubAgentDelivery(['c'], 'when-cancel', {
-        suppressedByCancel: true,
-      });
+      await messageModel.suppressBackgroundSubAgentDelivery(['c'], 'when-cancel');
       expect(await readState('c')).toMatchObject({
         cancelSuppressed: true,
         deliveredAt: 'when-cancel',
@@ -189,9 +266,16 @@ describe('MessageModel background sub-agent calls', () => {
       });
 
       // A real delivery claims it next; a second release must not undo that claim.
-      expect(await messageModel.claimBackgroundSubAgentDelivery(['c'], 'when-2')).toEqual(['c']);
+      expect(
+        await messageModel.claimBackgroundSubAgentDelivery(
+          ['c'],
+          claim('worker', '2026-10-01T00:02:00.000Z'),
+        ),
+      ).toEqual([{ attempts: 1, id: 'c' }]);
       expect(await messageModel.releaseCancelSuppressedDelivery(['c'])).toEqual([]);
-      expect(await readState('c')).toMatchObject({ deliveredAt: 'when-2' });
+      expect(await readState('c')).toMatchObject({
+        delivery: { ownerId: 'worker' },
+      });
     });
 
     it('releases nothing when given no ids', async () => {
@@ -200,10 +284,10 @@ describe('MessageModel background sub-agent calls', () => {
 
     it('leaves a delivery claim alone', async () => {
       await seedCall({ id: 'd', state: { background: true, status: 'completed' } });
-      await messageModel.claimBackgroundSubAgentDelivery(['d'], 'when-1');
+      await messageModel.claimBackgroundSubAgentDelivery(['d'], claim('worker'));
 
       expect(await messageModel.releaseCancelSuppressedDelivery(['d'])).toEqual([]);
-      expect(await readState('d')).toMatchObject({ deliveredAt: 'when-1' });
+      expect(await readState('d')).toMatchObject({ delivery: { ownerId: 'worker' } });
     });
 
     it('cannot release another user’s row', async () => {
