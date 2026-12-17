@@ -4,7 +4,7 @@ import {
   agentAccessCardActions,
   connectorRequestConnected,
   deviceGrantCardActions,
-} from './channelRequestCards';
+} from './channelRequestCardActions';
 
 describe('channel request cards', () => {
   it('offers decisions only while an Agent access request is pending', () => {

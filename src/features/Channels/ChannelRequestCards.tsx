@@ -23,7 +23,7 @@ import {
   agentAccessCardActions,
   connectorRequestConnected,
   deviceGrantCardActions,
-} from './channelRequestCards';
+} from './channelRequestCardActions';
 
 const styles = stylex.create({
   actions: {
@@ -147,6 +147,8 @@ export const AgentAccessRequestCard = ({
 
   return (
     <RequestCard
+      icon={UserRound}
+      title={t('accessRequest.title', { agent, requester })}
       actions={
         actions.length > 0 ? (
           <>
@@ -186,8 +188,6 @@ export const AgentAccessRequestCard = ({
         channel: card.channelTitle,
         requester,
       })}
-      icon={UserRound}
-      title={t('accessRequest.title', { agent, requester })}
     />
   );
 };
@@ -212,6 +212,8 @@ export const DeviceGrantRequestCard = ({
 
   return (
     <RequestCard
+      icon={Monitor}
+      title={t('deviceGrant.title', { agent, device, requester })}
       actions={
         actions.length > 0 ? (
           <>
@@ -271,8 +273,6 @@ export const DeviceGrantRequestCard = ({
         directory: card.workingDirectory,
         requester,
       })}
-      icon={Monitor}
-      title={t('deviceGrant.title', { agent, device, requester })}
     />
   );
 };
@@ -308,6 +308,8 @@ export const ConnectorRequestCard = ({
   return (
     <>
       <RequestCard
+        icon={Plug}
+        title={t('connectorRequest.title', { name: request.name })}
         actions={
           connected ? (
             <Tag color={'success'}>{t('connectorRequest.connected')}</Tag>
@@ -325,8 +327,6 @@ export const ConnectorRequestCard = ({
             {request.reason && ` ${request.reason}`}
           </>
         }
-        icon={Plug}
-        title={t('connectorRequest.title', { name: request.name })}
       />
       {request.source === 'custom' && request.url && (
         <AddConnectorModal
