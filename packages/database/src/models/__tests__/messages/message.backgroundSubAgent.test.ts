@@ -20,6 +20,7 @@ const claim = (ownerId: string, now = '2026-10-01T00:00:00.000Z') => ({
   leaseUntil: new Date(Date.parse(now) + 60_000).toISOString(),
   maxAttempts: 8,
   now,
+  operationGeneration: 1,
   operationId: 'op_bg_test',
   ownerId,
 });
@@ -133,6 +134,29 @@ describe('MessageModel background sub-agent calls', () => {
 
       expect(rows.map((row) => row.id)).toEqual(['mine', 'call-agent']);
     });
+
+    it('does not let a permanently failed delivery hide a newer result', async () => {
+      await seedCall({
+        createdAt: new Date('2026-10-01T00:00:00Z'),
+        id: 'failed-old',
+        state: {
+          background: true,
+          deliveryFailedAt: '2026-10-01T00:05:00Z',
+          status: 'completed',
+        },
+      });
+      await seedCall({
+        createdAt: new Date('2026-10-01T00:01:00Z'),
+        id: 'new-result',
+        state: { background: true, status: 'completed' },
+      });
+
+      expect(
+        (await messageModel.listBackgroundSubAgentCalls({ ...query, scope: 'undelivered' })).map(
+          (row) => row.id,
+        ),
+      ).toEqual(['new-result']);
+    });
   });
 
   describe('claimBackgroundSubAgentDelivery', () => {
@@ -142,7 +166,7 @@ describe('MessageModel background sub-agent calls', () => {
       const first = await messageModel.claimBackgroundSubAgentDelivery(['a'], claim('worker-1'));
       const second = await messageModel.claimBackgroundSubAgentDelivery(['a'], claim('worker-2'));
 
-      expect(first).toEqual([{ attempts: 1, id: 'a' }]);
+      expect(first).toEqual([{ attempts: 1, exhausted: false, id: 'a' }]);
       expect(second).toEqual([]);
       expect(await readState('a')).toMatchObject({
         background: true,
@@ -162,7 +186,7 @@ describe('MessageModel background sub-agent calls', () => {
           ['expired'],
           claim('replacement', '2026-10-01T00:02:00.000Z'),
         ),
-      ).toEqual([{ attempts: 2, id: 'expired' }]);
+      ).toEqual([{ attempts: 2, exhausted: false, id: 'expired' }]);
     });
 
     it('records delivery only after the operation is known to exist', async () => {
@@ -210,7 +234,7 @@ describe('MessageModel background sub-agent calls', () => {
           ['b'],
           claim('worker-2', '2026-10-01T00:02:00.000Z'),
         ),
-      ).toEqual([{ attempts: 2, id: 'b' }]);
+      ).toEqual([{ attempts: 2, exhausted: false, id: 'b' }]);
     });
 
     it('marks the exhausted result and its tool card as failed', async () => {
@@ -245,6 +269,40 @@ describe('MessageModel background sub-agent calls', () => {
         message: 'no model',
       });
     });
+
+    it('never increments past the hard retry limit', async () => {
+      await seedCall({
+        id: 'hard-limit',
+        state: {
+          background: true,
+          delivery: { attempts: 8 },
+          status: 'completed',
+        },
+      });
+
+      expect(
+        await messageModel.claimBackgroundSubAgentDelivery(['hard-limit'], claim('worker')),
+      ).toEqual([{ attempts: 8, exhausted: true, id: 'hard-limit' }]);
+    });
+
+    it('advances the operation generation only after a proven dispatch failure', async () => {
+      await seedCall({ id: 'rotate', state: { background: true, status: 'completed' } });
+      await messageModel.claimBackgroundSubAgentDelivery(['rotate'], claim('worker'));
+
+      await messageModel.retryBackgroundSubAgentDelivery(['rotate'], 'worker', {
+        error: 'queue unavailable',
+        maxAttempts: 8,
+        nextOperationId: 'op_bg_rotated',
+        nextAttemptAt: '2026-10-01T00:01:00.000Z',
+      });
+
+      expect(await readState('rotate')).toMatchObject({
+        delivery: {
+          operationGeneration: 2,
+          operationId: 'op_bg_rotated',
+        },
+      });
+    });
   });
 
   describe('releaseCancelSuppressedDelivery', () => {
@@ -271,7 +329,7 @@ describe('MessageModel background sub-agent calls', () => {
           ['c'],
           claim('worker', '2026-10-01T00:02:00.000Z'),
         ),
-      ).toEqual([{ attempts: 1, id: 'c' }]);
+      ).toEqual([{ attempts: 1, exhausted: false, id: 'c' }]);
       expect(await messageModel.releaseCancelSuppressedDelivery(['c'])).toEqual([]);
       expect(await readState('c')).toMatchObject({
         delivery: { ownerId: 'worker' },

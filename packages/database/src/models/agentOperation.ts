@@ -5,7 +5,7 @@ import {
   type ServerDefaultHeterogeneousRelayInvocation,
   type VerifyRunStatus,
 } from '@lobechat/types';
-import { and, desc, eq, gte, inArray, isNotNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
 
 import { today } from '@/utils/time';
 
@@ -206,6 +206,42 @@ export class AgentOperationModel {
       throw new Error(`Background delivery operation id is already in use: ${params.operationId}`);
     }
     return row;
+  }
+
+  /**
+   * Whether another operation began after these callback rows existed. That
+   * run read the callback from the topic history, so waking a reserved
+   * follow-up operation afterwards would process the same result twice.
+   */
+  async hasOtherRunAfter(params: {
+    after: Date;
+    excludeOperationId: string;
+    topicId: string;
+  }): Promise<boolean> {
+    const [row] = await this.db
+      .select({ id: agentOperations.id })
+      .from(agentOperations)
+      .where(
+        and(
+          eq(agentOperations.topicId, params.topicId),
+          ne(agentOperations.id, params.excludeOperationId),
+          gte(agentOperations.createdAt, params.after),
+          eq(agentOperations.trigger, 'chat'),
+          sql`coalesce(${agentOperations.metadata}->>'backgroundSubAgentDelivery', '') != 'true'`,
+          inArray(agentOperations.status, [
+            'running',
+            'waiting_for_human',
+            'waiting_for_async_tool',
+            'waiting_for_client',
+            'done',
+            'error',
+            'interrupted',
+          ]),
+          this.ownership(),
+        ),
+      )
+      .limit(1);
+    return Boolean(row);
   }
 
   /**

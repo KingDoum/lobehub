@@ -3,8 +3,6 @@ import { and, eq, isNotNull, or, sql } from 'drizzle-orm';
 
 import { messagePlugins, messages } from '@/database/schemas';
 
-import { AiAgentService } from './index';
-
 const RECOVERY_BATCH_SIZE = 20;
 
 /**
@@ -44,6 +42,8 @@ export const recoverBackgroundSubAgentDeliveries = async (
     .limit(RECOVERY_BATCH_SIZE);
 
   let topics = 0;
+  if (scopes.length === 0) return { topics };
+  const { AiAgentService } = await import('./index');
   for (const scope of scopes) {
     if (!scope.topicId) continue;
     const service = new AiAgentService(db, scope.userId, {

@@ -27,6 +27,7 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
     {
       agentId: string | null;
       arguments: string | null;
+      createdAt: Date;
       id: string;
       state: Record<string, any>;
       threadId: string | null;
@@ -38,12 +39,14 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
         : and(
             sql`${messagePlugins.state}->>'status' in ('completed', 'error')`,
             sql`not coalesce(jsonb_exists(${messagePlugins.state}, 'deliveredAt'), false)`,
+            sql`not coalesce(jsonb_exists(${messagePlugins.state}, 'deliveryFailedAt'), false)`,
           );
 
     const rows = await this.db
       .select({
         agentId: messages.agentId,
         arguments: messagePlugins.arguments,
+        createdAt: messages.createdAt,
         id: messages.id,
         state: messagePlugins.state,
         threadId: messages.threadId,
@@ -83,10 +86,11 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
       leaseUntil: string;
       maxAttempts: number;
       now: string;
+      operationGeneration?: number;
       operationId: string;
       ownerId: string;
     },
-  ): Promise<{ attempts: number; id: string }[]> => {
+  ): Promise<{ attempts: number; exhausted: boolean; id: string }[]> => {
     if (ids.length === 0) return [];
 
     return this.db.transaction(async (tx) => {
@@ -96,7 +100,7 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
         .where(and(inArray(messagePlugins.id, ids), this.pluginsOwnership()))
         .for('update', { skipLocked: true });
       const now = Date.parse(params.now);
-      const claimed: { attempts: number; id: string }[] = [];
+      const claimed: { attempts: number; exhausted: boolean; id: string }[] = [];
 
       for (const row of rows) {
         const state = (row.state ?? {}) as Record<string, any>;
@@ -106,10 +110,9 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
         if (delivery.leaseUntil && Date.parse(delivery.leaseUntil) > now) continue;
         if (delivery.nextAttemptAt && Date.parse(delivery.nextAttemptAt) > now) continue;
 
-        const attempts = Math.min(
-          params.maxAttempts,
-          Math.max(0, Number(delivery.attempts) || 0) + 1,
-        );
+        const previousAttempts = Math.max(0, Number(delivery.attempts) || 0);
+        const exhausted = previousAttempts >= params.maxAttempts;
+        const attempts = exhausted ? previousAttempts : previousAttempts + 1;
         await tx
           .update(messagePlugins)
           .set({
@@ -119,6 +122,7 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
                 ...delivery,
                 attempts,
                 leaseUntil: params.leaseUntil,
+                operationGeneration: params.operationGeneration,
                 operationId: params.operationId,
                 ownerId: params.ownerId,
                 nextAttemptAt: undefined,
@@ -126,7 +130,7 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
             },
           })
           .where(and(eq(messagePlugins.id, row.id), this.pluginsOwnership()));
-        claimed.push({ attempts, id: row.id });
+        claimed.push({ attempts, exhausted, id: row.id });
       }
 
       return claimed;
@@ -137,7 +141,12 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
   retryBackgroundSubAgentDelivery = async (
     ids: string[],
     ownerId: string,
-    params: { error: string; maxAttempts: number; nextAttemptAt: string },
+    params: {
+      error: string;
+      maxAttempts: number;
+      nextOperationId?: string;
+      nextAttemptAt: string;
+    },
   ): Promise<'failed' | 'retry'> => {
     const outcomes: ('failed' | 'retry')[] = [];
     await this.updateOwnedDeliveries(ids, ownerId, (state, delivery) => {
@@ -150,6 +159,10 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
           ...delivery,
           lastError: params.error,
           leaseUntil: undefined,
+          operationGeneration: params.nextOperationId
+            ? Math.max(1, Number(delivery.operationGeneration) || 1) + 1
+            : delivery.operationGeneration,
+          operationId: params.nextOperationId ?? delivery.operationId,
           nextAttemptAt: exhausted ? undefined : params.nextAttemptAt,
           ownerId: undefined,
         },

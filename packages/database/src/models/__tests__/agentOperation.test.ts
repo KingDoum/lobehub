@@ -58,6 +58,50 @@ describe('AgentOperationModel', () => {
     ).rejects.toThrow('Operation reservation is no longer available');
   });
 
+  it('detects another topic run that can consume a background callback', async () => {
+    await serverDB.insert(agents).values({ id: 'callback-agent', title: 'Callback', userId });
+    await serverDB.insert(topics).values({
+      agentId: 'callback-agent',
+      id: 'callback-topic',
+      userId,
+    });
+    const model = new AgentOperationModel(serverDB, userId);
+    await model.reserveBackgroundSubAgentDelivery({
+      agentId: 'callback-agent',
+      operationId: 'op_bg_callback',
+      topicId: 'callback-topic',
+      trigger: 'chat',
+    });
+    await model.recordStart({
+      agentId: 'callback-agent',
+      operationId: 'user-interjection',
+      topicId: 'callback-topic',
+      trigger: 'chat',
+    });
+    await model.recordStart({
+      agentId: 'callback-agent',
+      metadata: { backgroundSubAgentDelivery: true },
+      operationId: 'op_bg_prior',
+      topicId: 'callback-topic',
+      trigger: 'chat',
+    });
+
+    expect(
+      await model.hasOtherRunAfter({
+        after: new Date(Date.now() - 60_000),
+        excludeOperationId: 'op_bg_callback',
+        topicId: 'callback-topic',
+      }),
+    ).toBe(true);
+    expect(
+      await model.hasOtherRunAfter({
+        after: new Date(Date.now() - 60_000),
+        excludeOperationId: 'user-interjection',
+        topicId: 'callback-topic',
+      }),
+    ).toBe(false);
+  });
+
   it('matches diagnostic source identity within both topic and owner', async () => {
     await serverDB.insert(topics).values({ id: 'diagnostic-topic', userId });
     const model = new AgentOperationModel(serverDB, userId);

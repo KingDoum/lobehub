@@ -36,13 +36,14 @@ const createDeps = (opts: {
 }) => {
   const deps = {
     agentOperationModel: {
-      findById: vi.fn(async (id: string) => {
+      findById: vi.fn(async (id: string): Promise<any> => {
         if (opts.existingOperation) return { id, status: opts.markerStatus ?? 'running' };
         if (id === opts.marker?.operationId && opts.markerStatus) {
           return { id, status: opts.markerStatus };
         }
         return null;
       }),
+      hasOtherRunAfter: vi.fn().mockResolvedValue(false),
       reserveBackgroundSubAgentDelivery: vi.fn().mockResolvedValue({
         id: 'op_bg_reserved',
         status: 'idle',
@@ -55,9 +56,13 @@ const createDeps = (opts: {
     })),
     messageModel: {
       claimBackgroundSubAgentDelivery: vi.fn(async (ids: string[]) =>
-        ids.map((id) => ({ attempts: 1, id })),
+        ids.map((id) => ({ attempts: 1, exhausted: false, id })),
       ),
       completeBackgroundSubAgentDelivery: vi.fn().mockResolvedValue(undefined),
+      findById: vi.fn(async (id: string) => ({
+        createdAt: new Date('2026-10-01T00:00:00.000Z'),
+        id,
+      })),
       listBackgroundSubAgentCalls: vi.fn().mockResolvedValue(opts.pending ?? []),
       retryBackgroundSubAgentDelivery: vi.fn().mockResolvedValue('retry'),
     },
@@ -169,7 +174,9 @@ describe('deliverBackgroundSubAgentResults', () => {
 
   it('only delivers what it claimed, so a racing delivery cannot repeat a result', async () => {
     const deps = createDeps({ pending: [finished('a'), finished('b')] });
-    deps.messageModel.claimBackgroundSubAgentDelivery.mockResolvedValue([{ attempts: 1, id: 'b' }]);
+    deps.messageModel.claimBackgroundSubAgentDelivery.mockResolvedValue([
+      { attempts: 1, exhausted: false, id: 'b' },
+    ]);
 
     await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
 
@@ -229,6 +236,87 @@ describe('deliverBackgroundSubAgentResults', () => {
     expect(deps.execAgent).toHaveBeenCalledTimes(1);
     expect(deps.messageModel.completeBackgroundSubAgentDelivery).toHaveBeenCalled();
     expect(deps.messageModel.retryBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+  });
+
+  it('retries with a new operation when queue dispatch definitely failed', async () => {
+    const deps = createDeps({
+      existingOperation: true,
+      markerStatus: 'error',
+      pending: [finished('a')],
+    });
+    deps.agentOperationModel.findById.mockResolvedValue({
+      error: { message: 'queue unavailable', type: 'QueueDispatchError' },
+      id: 'op_bg_1',
+      status: 'error',
+    });
+
+    await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
+
+    expect(deps.execAgent).not.toHaveBeenCalled();
+    expect(deps.messageModel.completeBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+    expect(deps.messageModel.retryBackgroundSubAgentDelivery).toHaveBeenCalledWith(
+      ['a'],
+      expect.any(String),
+      expect.objectContaining({
+        error: 'queue unavailable',
+        nextOperationId: expect.stringMatching(/^op_bg_/),
+      }),
+    );
+  });
+
+  it('rotates after execAgent records a queue dispatch failure before throwing', async () => {
+    const deps = createDeps({ pending: [finished('a')] });
+    const dispatchFailure = {
+      error: { message: 'publish rejected', type: 'QueueDispatchError' },
+      id: 'op_bg_failed',
+      status: 'error',
+    };
+    deps.agentOperationModel.findById
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(dispatchFailure);
+    deps.execAgent.mockRejectedValue(new Error('publish rejected'));
+
+    await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
+
+    expect(deps.execAgent).toHaveBeenCalledTimes(1);
+    expect(deps.messageModel.completeBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+    expect(deps.messageModel.retryBackgroundSubAgentDelivery).toHaveBeenCalledWith(
+      ['a'],
+      expect.any(String),
+      expect.objectContaining({
+        error: 'publish rejected',
+        nextOperationId: expect.stringMatching(/^op_bg_/),
+      }),
+    );
+  });
+
+  it('does not wake again when a user run after the callback already handled it', async () => {
+    const deps = createDeps({ pending: [finished('a')] });
+    deps.agentOperationModel.hasOtherRunAfter.mockResolvedValue(true);
+
+    await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
+
+    expect(deps.execAgent).not.toHaveBeenCalled();
+    expect(deps.messageModel.completeBackgroundSubAgentDelivery).toHaveBeenCalled();
+  });
+
+  it('never executes after a crash on the final permitted claim', async () => {
+    const deps = createDeps({ pending: [finished('a')] });
+    deps.messageModel.claimBackgroundSubAgentDelivery.mockResolvedValue([
+      { attempts: 8, exhausted: true, id: 'a' },
+    ]);
+    deps.messageModel.retryBackgroundSubAgentDelivery.mockResolvedValue('failed');
+
+    await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
+
+    expect(deps.execAgent).not.toHaveBeenCalled();
+    expect(deps.agentOperationModel.reserveBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+    expect(deps.messageModel.retryBackgroundSubAgentDelivery).toHaveBeenCalledWith(
+      ['a'],
+      expect.any(String),
+      expect.objectContaining({ maxAttempts: 8 }),
+    );
   });
 
   it('checks an operation persisted by an interrupted worker before dispatching', async () => {

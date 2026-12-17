@@ -32,13 +32,20 @@ export async function register() {
     !process.env.VERCEL_ENV
   ) {
     void (async () => {
-      const [{ getServerDB }, { resumePendingAgentTransferJobs }] = await Promise.all([
+      const [
+        { getServerDB },
+        { resumePendingAgentTransferJobs },
+        { startBackgroundSubAgentRecoveryWorker },
+      ] = await Promise.all([
         import('@lobechat/database'),
         import('@/business/server/agent-transfer/jobRunner'),
+        import('@/server/services/aiAgent/backgroundSubAgentRecoveryWorker'),
       ]);
-      await resumePendingAgentTransferJobs(await getServerDB());
+      const db = await getServerDB();
+      startBackgroundSubAgentRecoveryWorker({ getDB: getServerDB });
+      await resumePendingAgentTransferJobs(db);
     })().catch((err) => {
-      console.error('[Instrumentation] Failed to resume agent-transfer jobs:', err);
+      console.error('[Instrumentation] Failed to start persisted job recovery:', err);
     });
   }
 
