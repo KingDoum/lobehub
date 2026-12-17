@@ -58,48 +58,35 @@ describe('AgentOperationModel', () => {
     ).rejects.toThrow('Operation reservation is no longer available');
   });
 
-  it('detects another topic run that can consume a background callback', async () => {
-    await serverDB.insert(agents).values({ id: 'callback-agent', title: 'Callback', userId });
+  it('recognizes callbacks only when one operation durably recorded the full context', async () => {
+    await serverDB.insert(agents).values({ id: 'consumer-agent', title: 'Consumer', userId });
     await serverDB.insert(topics).values({
-      agentId: 'callback-agent',
-      id: 'callback-topic',
+      agentId: 'consumer-agent',
+      id: 'consumer-topic',
       userId,
     });
     const model = new AgentOperationModel(serverDB, userId);
-    await model.reserveBackgroundSubAgentDelivery({
-      agentId: 'callback-agent',
-      operationId: 'op_bg_callback',
-      topicId: 'callback-topic',
-      trigger: 'chat',
-    });
     await model.recordStart({
-      agentId: 'callback-agent',
-      operationId: 'user-interjection',
-      topicId: 'callback-topic',
+      agentId: 'consumer-agent',
+      metadata: { backgroundSubAgentCallbackIds: ['subagent-cb-1', 'subagent-cb-2'] },
+      operationId: 'consumer-operation',
+      topicId: 'consumer-topic',
       trigger: 'chat',
     });
-    await model.recordStart({
-      agentId: 'callback-agent',
-      metadata: { backgroundSubAgentDelivery: true },
-      operationId: 'op_bg_prior',
-      topicId: 'callback-topic',
-      trigger: 'chat',
-    });
+    await model.settleRunning('consumer-operation', 'error');
 
     expect(
-      await model.hasOtherRunAfter({
-        after: new Date(Date.now() - 60_000),
-        excludeOperationId: 'op_bg_callback',
-        topicId: 'callback-topic',
+      await model.findBackgroundCallbackConsumer({
+        callbackIds: ['subagent-cb-1', 'subagent-cb-2'],
+        topicId: 'consumer-topic',
       }),
-    ).toBe(true);
+    ).toMatchObject({ id: 'consumer-operation', status: 'error' });
     expect(
-      await model.hasOtherRunAfter({
-        after: new Date(Date.now() - 60_000),
-        excludeOperationId: 'user-interjection',
-        topicId: 'callback-topic',
+      await model.findBackgroundCallbackConsumer({
+        callbackIds: ['subagent-cb-1', 'subagent-cb-3'],
+        topicId: 'consumer-topic',
       }),
-    ).toBe(false);
+    ).toBeUndefined();
   });
 
   it('matches diagnostic source identity within both topic and owner', async () => {

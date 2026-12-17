@@ -51,7 +51,7 @@ export interface BackgroundSubAgentResult {
 export interface BackgroundSubAgentDeliveryDeps {
   agentOperationModel: Pick<
     AgentOperationModel,
-    'findById' | 'hasOtherRunAfter' | 'reserveBackgroundSubAgentDelivery'
+    'findById' | 'findBackgroundCallbackConsumer' | 'reserveBackgroundSubAgentDelivery'
   >;
   /**
    * Append one callback message per result to the topic's main line, in order,
@@ -63,11 +63,13 @@ export interface BackgroundSubAgentDeliveryDeps {
     topicId: string;
   }) => Promise<string | undefined>;
   execAgent: (params: InternalExecAgentParams) => Promise<ExecAgentResult>;
+  /** Whether an in-flight row still has the prepared runtime state a retry can resume. */
+  hasOperationState: (operationId: string) => Promise<boolean>;
   messageModel: Pick<
     MessageModel,
+    | 'awaitBackgroundSubAgentDelivery'
     | 'claimBackgroundSubAgentDelivery'
     | 'completeBackgroundSubAgentDelivery'
-    | 'findById'
     | 'listBackgroundSubAgentCalls'
     | 'retryBackgroundSubAgentDelivery'
   >;
@@ -125,6 +127,20 @@ const operationIdFor = (topicId: string, ids: string[], generation: number): str
 
 const isDispatchFailure = (operation: { error?: Record<string, unknown> | null }): boolean =>
   operation.error?.type === 'QueueDispatchError';
+
+const callbacksWereConsumed = async (
+  deps: BackgroundSubAgentDeliveryDeps,
+  topicId: string,
+  callIds: Iterable<string>,
+): Promise<boolean> => {
+  const consumer = await deps.agentOperationModel.findBackgroundCallbackConsumer({
+    callbackIds: [...callIds].map((id) => `subagent-cb-${id}`),
+    topicId,
+  });
+  if (!consumer) return false;
+  if (!isAgentOperationInFlight(consumer.status)) return true;
+  return deps.hasOperationState(consumer.id);
+};
 
 const retryDelay = (attempt: number): number =>
   Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.max(0, attempt - 1));
@@ -224,9 +240,20 @@ export const deliverBackgroundSubAgentResults = async (
             : 'the parent turn could not be dispatched',
         );
       }
-      if (operation && operation.status !== 'idle') {
+
+      if (await callbacksWereConsumed(deps, topicId, claimedIds)) {
         await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
         return;
+      }
+
+      if (operation && operation.status !== 'idle') {
+        if (isAgentOperationInFlight(operation.status)) {
+          await deps.messageModel.awaitBackgroundSubAgentDelivery([...claimedIds], ownerId, {
+            nextAttemptAt: new Date(Date.now() + retryDelay(claimed[0].attempts)).toISOString(),
+          });
+          return;
+        }
+        throw new Error('the follow-up operation ended before reading its callback');
       }
       if (exhausted) {
         throw new Error('the background follow-up exhausted its retry budget');
@@ -234,7 +261,7 @@ export const deliverBackgroundSubAgentResults = async (
 
       // Reserve before dispatch. `execAgent` then claims this idle row with a
       // conditional update, so two workers that both discover it can start at
-      // most one turn. Running or terminal proves an earlier dispatch won.
+      // most one turn.
       if (!operation) {
         await deps.agentOperationModel.reserveBackgroundSubAgentDelivery({
           agentId,
@@ -245,21 +272,7 @@ export const deliverBackgroundSubAgentResults = async (
         operation = await deps.agentOperationModel.findById(operationIdToUse);
       }
 
-      const callbackMessages = await Promise.all(
-        [...claimedIds].map((id) => deps.messageModel.findById(`subagent-cb-${id}`)),
-      );
-      const callbackCreatedAt = callbackMessages
-        .map((message) => message?.createdAt)
-        .filter((createdAt): createdAt is Date => createdAt instanceof Date)
-        .sort((a, b) => b.getTime() - a.getTime())[0];
-      if (
-        callbackCreatedAt &&
-        (await deps.agentOperationModel.hasOtherRunAfter({
-          after: callbackCreatedAt,
-          excludeOperationId: operationIdToUse,
-          topicId,
-        }))
-      ) {
+      if (await callbacksWereConsumed(deps, topicId, claimedIds)) {
         await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
         return;
       }
@@ -276,6 +289,10 @@ export const deliverBackgroundSubAgentResults = async (
         userInterventionConfig: await deps.resolveInterventionConfig(),
       });
 
+      if (await callbacksWereConsumed(deps, topicId, claimedIds)) {
+        await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
+        return;
+      }
       const finishedOperation = await deps.agentOperationModel.findById(operationIdToUse);
       if (finishedOperation && isDispatchFailure(finishedOperation)) {
         throw new Error(
@@ -284,29 +301,35 @@ export const deliverBackgroundSubAgentResults = async (
             : 'the parent turn could not be dispatched',
         );
       }
-      if (
-        (started.success && started.operationId === operationIdToUse) ||
-        (finishedOperation && finishedOperation.status !== 'idle')
-      ) {
-        await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
-      } else {
+      if (!started.success || started.operationId !== operationIdToUse) {
         throw new Error(started.error ?? 'the turn did not start');
       }
-
-      log('woke agent %s in topic %s with %d result(s)', agentId, topicId, results.length);
+      if (finishedOperation && !isAgentOperationInFlight(finishedOperation.status)) {
+        throw new Error('the follow-up operation ended before reading its callback');
+      }
+      log('scheduled agent %s in topic %s with %d result(s)', agentId, topicId, results.length);
+      await deps.messageModel.awaitBackgroundSubAgentDelivery([...claimedIds], ownerId, {
+        nextAttemptAt: new Date(Date.now() + retryDelay(claimed[0].attempts)).toISOString(),
+      });
+      return;
     } catch (error) {
-      // A thrown execAgent call has an unknown outcome. A running or successful
-      // operation proves the turn started; a durable QueueDispatchError proves
-      // it did not and rotates the id for the next attempt.
+      // A thrown call has an unknown outcome. Only callback consumption proves
+      // delivery; an in-flight operation waits for that proof or for recovery.
       const attemptedOperation = attemptedOperationId
         ? await deps.agentOperationModel.findById(attemptedOperationId).catch(() => undefined)
         : undefined;
+      if (await callbacksWereConsumed(deps, topicId, claimedIds)) {
+        await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
+        return;
+      }
       if (
         attemptedOperation &&
         !isDispatchFailure(attemptedOperation) &&
-        attemptedOperation.status !== 'idle'
+        isAgentOperationInFlight(attemptedOperation.status)
       ) {
-        await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
+        await deps.messageModel.awaitBackgroundSubAgentDelivery([...claimedIds], ownerId, {
+          nextAttemptAt: new Date(Date.now() + retryDelay(claimed[0].attempts)).toISOString(),
+        });
         return;
       }
 
@@ -320,7 +343,9 @@ export const deliverBackgroundSubAgentResults = async (
           error: message,
           maxAttempts: BACKGROUND_DELIVERY_MAX_ATTEMPTS,
           nextOperationId:
-            attemptedOperation && isDispatchFailure(attemptedOperation)
+            attemptedOperation &&
+            attemptedOperation.status !== 'idle' &&
+            !isAgentOperationInFlight(attemptedOperation.status)
               ? operationIdFor(topicId, [...claimedIds], operationGeneration + 1)
               : undefined,
           nextAttemptAt: new Date(Date.now() + retryDelay(attempt)).toISOString(),

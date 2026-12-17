@@ -189,6 +189,21 @@ describe('MessageModel background sub-agent calls', () => {
       ).toEqual([{ attempts: 2, exhausted: false, id: 'expired' }]);
     });
 
+    it('observes a scheduled operation without spending another dispatch attempt', async () => {
+      await seedCall({ id: 'observing', state: { background: true, status: 'completed' } });
+      await messageModel.claimBackgroundSubAgentDelivery(['observing'], claim('worker-1'));
+      await messageModel.awaitBackgroundSubAgentDelivery(['observing'], 'worker-1', {
+        nextAttemptAt: '2026-10-01T00:01:00.000Z',
+      });
+
+      expect(
+        await messageModel.claimBackgroundSubAgentDelivery(
+          ['observing'],
+          claim('worker-2', '2026-10-01T00:02:00.000Z'),
+        ),
+      ).toEqual([{ attempts: 1, exhausted: false, id: 'observing' }]);
+    });
+
     it('records delivery only after the operation is known to exist', async () => {
       await seedCall({ id: 'done', state: { background: true, status: 'completed' } });
       await messageModel.claimBackgroundSubAgentDelivery(['done'], claim('worker'));

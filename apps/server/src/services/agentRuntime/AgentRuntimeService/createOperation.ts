@@ -127,6 +127,9 @@ export async function createOperation(
     (hook) => hook.type === 'afterToolCall' && hook.webhook?.responseHandling === 'toolCall',
   );
   const operationGrant = webhookRouteGrant && { ...webhookRouteGrant, operationId };
+  const callbackMessageIds = initialMessages
+    .filter((message) => message.metadata?.subAgentCallback)
+    .map((message) => message.id);
   const operationStartPersisted = await traceStartStage('record_start', () =>
     deps.completionLifecycle.recordStart({
       requireReservation: reservedOperation,
@@ -149,6 +152,9 @@ export async function createOperation(
       maxSteps,
       metadata: {
         ...(durableHooks.length > 0 && { _hooks: durableHooks }),
+        ...(callbackMessageIds.length > 0 && {
+          backgroundSubAgentCallbackIds: callbackMessageIds,
+        }),
         ...(appContext?.apiKeyId ? { apiKeyId: appContext.apiKeyId } : {}),
         ...(appContext?.oauthClientId ? { clientId: appContext.oauthClientId } : {}),
         ...(appContext?.agentSignal ? { agentSignal: appContext.agentSignal } : {}),

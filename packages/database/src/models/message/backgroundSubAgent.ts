@@ -27,7 +27,6 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
     {
       agentId: string | null;
       arguments: string | null;
-      createdAt: Date;
       id: string;
       state: Record<string, any>;
       threadId: string | null;
@@ -46,7 +45,6 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
       .select({
         agentId: messages.agentId,
         arguments: messagePlugins.arguments,
-        createdAt: messages.createdAt,
         id: messages.id,
         state: messagePlugins.state,
         threadId: messages.threadId,
@@ -110,9 +108,10 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
         if (delivery.leaseUntil && Date.parse(delivery.leaseUntil) > now) continue;
         if (delivery.nextAttemptAt && Date.parse(delivery.nextAttemptAt) > now) continue;
 
+        const observing = delivery.awaitingOperationId === params.operationId;
         const previousAttempts = Math.max(0, Number(delivery.attempts) || 0);
         const exhausted = previousAttempts >= params.maxAttempts;
-        const attempts = exhausted ? previousAttempts : previousAttempts + 1;
+        const attempts = observing || exhausted ? previousAttempts : previousAttempts + 1;
         await tx
           .update(messagePlugins)
           .set({
@@ -157,6 +156,7 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
         ...(exhausted ? { deliveryFailedAt: new Date().toISOString() } : {}),
         delivery: {
           ...delivery,
+          awaitingOperationId: undefined,
           lastError: params.error,
           leaseUntil: undefined,
           operationGeneration: params.nextOperationId
@@ -193,8 +193,31 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
       deliveredAt: at,
       delivery: {
         ...delivery,
+        awaitingOperationId: undefined,
         leaseUntil: undefined,
         nextAttemptAt: undefined,
+        ownerId: undefined,
+      },
+    }));
+  };
+
+  /**
+   * Queue accepted the operation. Subsequent claims are observations: they
+   * wait for proof that the run read its callback, or for a terminal state
+   * that proves it did not.
+   */
+  awaitBackgroundSubAgentDelivery = async (
+    ids: string[],
+    ownerId: string,
+    params: { nextAttemptAt: string },
+  ): Promise<void> => {
+    await this.updateOwnedDeliveries(ids, ownerId, (state, delivery) => ({
+      ...state,
+      delivery: {
+        ...delivery,
+        awaitingOperationId: delivery.operationId,
+        leaseUntil: undefined,
+        nextAttemptAt: params.nextAttemptAt,
         ownerId: undefined,
       },
     }));

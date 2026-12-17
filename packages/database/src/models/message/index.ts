@@ -125,6 +125,7 @@ export class MessageModel {
   purgeMessages: MessageTrashMutations['purgeMessages'];
 
   listBackgroundSubAgentCalls: MessageBackgroundSubAgentQueries['listBackgroundSubAgentCalls'];
+  awaitBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['awaitBackgroundSubAgentDelivery'];
   claimBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['claimBackgroundSubAgentDelivery'];
   completeBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['completeBackgroundSubAgentDelivery'];
   retryBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['retryBackgroundSubAgentDelivery'];
@@ -226,6 +227,7 @@ export class MessageModel {
     this.updateToolMessage = tools.updateToolMessage;
     this.updateToolArguments = tools.updateToolArguments;
     this.listBackgroundSubAgentCalls = backgroundSubAgents.listBackgroundSubAgentCalls;
+    this.awaitBackgroundSubAgentDelivery = backgroundSubAgents.awaitBackgroundSubAgentDelivery;
     this.claimBackgroundSubAgentDelivery = backgroundSubAgents.claimBackgroundSubAgentDelivery;
     this.completeBackgroundSubAgentDelivery =
       backgroundSubAgents.completeBackgroundSubAgentDelivery;

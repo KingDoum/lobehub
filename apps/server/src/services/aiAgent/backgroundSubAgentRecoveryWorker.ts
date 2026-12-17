@@ -22,6 +22,7 @@ type GlobalWithWorker = typeof globalThis & {
 export const startBackgroundSubAgentRecoveryWorker = (params: {
   getDB: () => Promise<LobeChatDatabase>;
   intervalMs?: number;
+  sweepOperations?: (db: LobeChatDatabase) => Promise<unknown>;
 }): (() => void) => {
   const globalState = globalThis as GlobalWithWorker;
   if (globalState[WORKER_KEY]) return () => {};
@@ -33,7 +34,16 @@ export const startBackgroundSubAgentRecoveryWorker = (params: {
       state.running = true;
       params
         .getDB()
-        .then((db) => recoverBackgroundSubAgentDeliveries(db))
+        .then(async (db) => {
+          const sweepOperations =
+            params.sweepOperations ??
+            (async (runtimeDb: LobeChatDatabase) => {
+              const { StaleOperationReaper } =
+                await import('@/server/services/agentRuntime/StaleOperationReaper');
+              await new StaleOperationReaper(runtimeDb).sweep();
+            });
+          await Promise.all([recoverBackgroundSubAgentDeliveries(db), sweepOperations(db)]);
+        })
         .catch((error) => {
           console.error('[background-sub-agent] recovery sweep failed: %O', error);
         })

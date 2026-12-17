@@ -5,7 +5,7 @@ import {
   type ServerDefaultHeterogeneousRelayInvocation,
   type VerifyRunStatus,
 } from '@lobechat/types';
-import { and, desc, eq, gte, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, or, sql } from 'drizzle-orm';
 
 import { today } from '@/utils/time';
 
@@ -209,39 +209,28 @@ export class AgentOperationModel {
   }
 
   /**
-   * Whether another operation began after these callback rows existed. That
-   * run read the callback from the topic history, so waking a reserved
-   * follow-up operation afterwards would process the same result twice.
+   * An operation records callback ids in the same durable start row that
+   * captures its prepared context. Finding every id there proves the callback
+   * is recoverable by that run, even if it later fails or is interrupted.
    */
-  async hasOtherRunAfter(params: {
-    after: Date;
-    excludeOperationId: string;
+  async findBackgroundCallbackConsumer(params: {
+    callbackIds: string[];
     topicId: string;
-  }): Promise<boolean> {
+  }): Promise<{ id: string; status: AgentOperationStatus } | undefined> {
+    if (params.callbackIds.length === 0) return undefined;
     const [row] = await this.db
-      .select({ id: agentOperations.id })
+      .select({ id: agentOperations.id, status: agentOperations.status })
       .from(agentOperations)
       .where(
         and(
           eq(agentOperations.topicId, params.topicId),
-          ne(agentOperations.id, params.excludeOperationId),
-          gte(agentOperations.createdAt, params.after),
-          eq(agentOperations.trigger, 'chat'),
-          sql`coalesce(${agentOperations.metadata}->>'backgroundSubAgentDelivery', '') != 'true'`,
-          inArray(agentOperations.status, [
-            'running',
-            'waiting_for_human',
-            'waiting_for_async_tool',
-            'waiting_for_client',
-            'done',
-            'error',
-            'interrupted',
-          ]),
+          sql`${agentOperations.status} != 'idle'`,
+          sql`coalesce(${agentOperations.metadata}->'backgroundSubAgentCallbackIds', '[]'::jsonb) @> ${JSON.stringify(params.callbackIds)}::jsonb`,
           this.ownership(),
         ),
       )
       .limit(1);
-    return Boolean(row);
+    return row;
   }
 
   /**

@@ -488,6 +488,10 @@ export class AgentRuntimeService {
     return getOperationStatus(this.context, ...args);
   }
 
+  async hasOperationState(operationId: string): Promise<boolean> {
+    return Boolean(await this.coordinator.loadAgentState(operationId));
+  }
+
   startExecution(...args: MethodArgs<typeof startExecution>) {
     return startExecution(this.context, ...args);
   }

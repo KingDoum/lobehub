@@ -906,6 +906,7 @@ export class AiAgentService {
         agentOperationModel: this.agentOperationModel,
         appendResultMessages: this.appendBackgroundResultMessages,
         execAgent: (execParams) => this.execAgent(execParams),
+        hasOperationState: (operationId) => this.agentRuntimeService.hasOperationState(operationId),
         messageModel: this.messageModel,
         resolveInterventionConfig: () => resolveForegroundInterventionConfig(this.db, this.userId),
         topicModel: this.topicModel,

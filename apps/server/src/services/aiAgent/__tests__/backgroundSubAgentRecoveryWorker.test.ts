@@ -20,6 +20,7 @@ describe('background sub-agent recovery worker', () => {
     const stop = startBackgroundSubAgentRecoveryWorker({
       getDB: vi.fn().mockResolvedValue({}),
       intervalMs: 1000,
+      sweepOperations: vi.fn().mockResolvedValue(undefined),
     });
 
     await vi.advanceTimersByTimeAsync(1000);
@@ -37,6 +38,7 @@ describe('background sub-agent recovery worker', () => {
     const stop = startBackgroundSubAgentRecoveryWorker({
       getDB: vi.fn().mockResolvedValue({}),
       intervalMs: 1000,
+      sweepOperations: vi.fn().mockResolvedValue(undefined),
     });
 
     await vi.advanceTimersByTimeAsync(2000);

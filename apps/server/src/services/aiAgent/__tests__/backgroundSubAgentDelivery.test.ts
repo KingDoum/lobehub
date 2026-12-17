@@ -29,6 +29,8 @@ const finished = (
 });
 
 const createDeps = (opts: {
+  callbackConsumed?: boolean;
+  callbackConsumerStatus?: string;
   existingOperation?: boolean;
   marker?: { operationId: string } | null;
   markerStatus?: string;
@@ -43,7 +45,11 @@ const createDeps = (opts: {
         }
         return null;
       }),
-      hasOtherRunAfter: vi.fn().mockResolvedValue(false),
+      findBackgroundCallbackConsumer: vi.fn(async () =>
+        opts.callbackConsumed
+          ? { id: 'consumer-op', status: opts.callbackConsumerStatus ?? 'done' }
+          : undefined,
+      ),
       reserveBackgroundSubAgentDelivery: vi.fn().mockResolvedValue({
         id: 'op_bg_reserved',
         status: 'idle',
@@ -54,15 +60,13 @@ const createDeps = (opts: {
       operationId: params.reservedOperationId,
       success: true,
     })),
+    hasOperationState: vi.fn().mockResolvedValue(true),
     messageModel: {
+      awaitBackgroundSubAgentDelivery: vi.fn().mockResolvedValue(undefined),
       claimBackgroundSubAgentDelivery: vi.fn(async (ids: string[]) =>
         ids.map((id) => ({ attempts: 1, exhausted: false, id })),
       ),
       completeBackgroundSubAgentDelivery: vi.fn().mockResolvedValue(undefined),
-      findById: vi.fn(async (id: string) => ({
-        createdAt: new Date('2026-10-01T00:00:00.000Z'),
-        id,
-      })),
       listBackgroundSubAgentCalls: vi.fn().mockResolvedValue(opts.pending ?? []),
       retryBackgroundSubAgentDelivery: vi.fn().mockResolvedValue('retry'),
     },
@@ -128,7 +132,8 @@ describe('deliverBackgroundSubAgentResults', () => {
       ['a', 'b'],
       expect.objectContaining({ operationId: expect.stringMatching(/^op_bg_/) }),
     );
-    expect(deps.messageModel.completeBackgroundSubAgentDelivery).toHaveBeenCalled();
+    expect(deps.messageModel.awaitBackgroundSubAgentDelivery).toHaveBeenCalled();
+    expect(deps.messageModel.completeBackgroundSubAgentDelivery).not.toHaveBeenCalled();
   });
 
   it('waits while another run holds the topic', async () => {
@@ -223,7 +228,7 @@ describe('deliverBackgroundSubAgentResults', () => {
     );
   });
 
-  it('recovers a lost acknowledgement without starting the parent a second time', async () => {
+  it('waits after a lost acknowledgement until the run proves it read the callback', async () => {
     const deps = createDeps({ pending: [finished('a')] });
     deps.execAgent.mockRejectedValue(new Error('connection closed during dispatch'));
     deps.agentOperationModel.findById
@@ -234,9 +239,61 @@ describe('deliverBackgroundSubAgentResults', () => {
     await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
 
     expect(deps.execAgent).toHaveBeenCalledTimes(1);
-    expect(deps.messageModel.completeBackgroundSubAgentDelivery).toHaveBeenCalled();
+    expect(deps.messageModel.awaitBackgroundSubAgentDelivery).toHaveBeenCalled();
+    expect(deps.messageModel.completeBackgroundSubAgentDelivery).not.toHaveBeenCalled();
     expect(deps.messageModel.retryBackgroundSubAgentDelivery).not.toHaveBeenCalled();
   });
+
+  it('does not treat a running operation from a pre-schedule interruption as delivered', async () => {
+    const deps = createDeps({
+      existingOperation: true,
+      markerStatus: 'running',
+      pending: [finished('a')],
+    });
+
+    await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
+
+    expect(deps.execAgent).not.toHaveBeenCalled();
+    expect(deps.messageModel.awaitBackgroundSubAgentDelivery).toHaveBeenCalled();
+    expect(deps.messageModel.completeBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+  });
+
+  it('requires prepared runtime state before an in-flight operation consumes callbacks', async () => {
+    const deps = createDeps({
+      callbackConsumed: true,
+      callbackConsumerStatus: 'running',
+      existingOperation: true,
+      markerStatus: 'running',
+      pending: [finished('a')],
+    });
+    deps.hasOperationState.mockResolvedValue(false);
+
+    await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
+
+    expect(deps.hasOperationState).toHaveBeenCalledWith('consumer-op');
+    expect(deps.execAgent).not.toHaveBeenCalled();
+    expect(deps.messageModel.awaitBackgroundSubAgentDelivery).toHaveBeenCalled();
+    expect(deps.messageModel.completeBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+  });
+
+  it.each(['error', 'interrupted'])(
+    'retries when a user run ended as %s before reading the callback',
+    async (status) => {
+      const deps = createDeps({
+        marker: { operationId: 'user-op' },
+        markerStatus: status,
+        pending: [finished('a')],
+      });
+      deps.agentOperationModel.findById.mockImplementation(async (id: string) =>
+        id === 'user-op' ? { id, status } : null,
+      );
+
+      await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
+
+      expect(deps.execAgent).toHaveBeenCalledTimes(1);
+      expect(deps.messageModel.completeBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+    },
+  );
 
   it('retries with a new operation when queue dispatch definitely failed', async () => {
     const deps = createDeps({
@@ -291,9 +348,8 @@ describe('deliverBackgroundSubAgentResults', () => {
     );
   });
 
-  it('does not wake again when a user run after the callback already handled it', async () => {
-    const deps = createDeps({ pending: [finished('a')] });
-    deps.agentOperationModel.hasOtherRunAfter.mockResolvedValue(true);
+  it('does not wake again when a run durably consumed the callback', async () => {
+    const deps = createDeps({ callbackConsumed: true, pending: [finished('a')] });
 
     await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
 
@@ -319,11 +375,29 @@ describe('deliverBackgroundSubAgentResults', () => {
     );
   });
 
-  it('checks an operation persisted by an interrupted worker before dispatching', async () => {
+  it('rotates a terminal operation that never proved it read the callback', async () => {
     const deps = createDeps({ pending: [finished('a')] });
     deps.agentOperationModel.findById.mockResolvedValue({
       id: 'op_bg_1',
       status: 'done',
+    });
+
+    await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
+
+    expect(deps.execAgent).not.toHaveBeenCalled();
+    expect(deps.messageModel.completeBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+    expect(deps.messageModel.retryBackgroundSubAgentDelivery).toHaveBeenCalledWith(
+      ['a'],
+      expect.any(String),
+      expect.objectContaining({ nextOperationId: expect.stringMatching(/^op_bg_/) }),
+    );
+  });
+
+  it('finishes without dispatching when an existing run consumed the callback', async () => {
+    const deps = createDeps({ callbackConsumed: true, pending: [finished('a')] });
+    deps.agentOperationModel.findById.mockResolvedValue({
+      id: 'op_bg_1',
+      status: 'error',
     });
 
     await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
