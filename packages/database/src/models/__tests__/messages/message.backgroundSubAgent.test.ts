@@ -212,6 +212,46 @@ describe('MessageModel background sub-agent calls', () => {
       });
     });
 
+    it('pauses observation time for approval and clears the pause when resumed', async () => {
+      await seedCall({ id: 'approval', state: { background: true, status: 'completed' } });
+      await messageModel.claimBackgroundSubAgentDelivery(['approval'], claim('worker'));
+      await messageModel.awaitBackgroundSubAgentDelivery(['approval'], 'worker', {
+        nextAttemptAt: '2026-10-01T00:01:00.000Z',
+        observationDeadlineAt: '2026-10-01T00:05:00.000Z',
+      });
+      await messageModel.claimBackgroundSubAgentDelivery(
+        ['approval'],
+        claim('observer', '2026-10-01T00:02:00.000Z'),
+      );
+      await messageModel.pauseBackgroundSubAgentDelivery(['approval'], 'observer', {
+        nextAttemptAt: '2026-10-01T00:02:00.000Z',
+        remainingMs: 120_000,
+      });
+
+      expect(await readState('approval')).toMatchObject({
+        delivery: {
+          observationPaused: true,
+          observationRemainingMs: 120_000,
+        },
+      });
+      expect(await readState('approval')).not.toHaveProperty('delivery.observationDeadlineAt');
+
+      await messageModel.claimBackgroundSubAgentDelivery(
+        ['approval'],
+        claim('resumed', '2026-10-01T01:00:00.000Z'),
+      );
+      await messageModel.awaitBackgroundSubAgentDelivery(['approval'], 'resumed', {
+        nextAttemptAt: '2026-10-01T01:01:00.000Z',
+        observationDeadlineAt: '2026-10-01T01:02:00.000Z',
+      });
+      expect(await readState('approval')).toMatchObject({
+        delivery: {
+          observationDeadlineAt: '2026-10-01T01:02:00.000Z',
+          observationPaused: false,
+        },
+      });
+    });
+
     it('records delivery only after the operation is known to exist', async () => {
       await seedCall({ id: 'done', state: { background: true, status: 'completed' } });
       await messageModel.claimBackgroundSubAgentDelivery(['done'], claim('worker'));
@@ -396,6 +436,69 @@ describe('MessageModel background sub-agent calls', () => {
       expect(await readCallback('subagent-cb-failed')).not.toHaveProperty(
         'subAgentCallback.consumedByOperationId',
       );
+    });
+  });
+
+  describe('background delivery start authorization', () => {
+    it('cancel wins atomically before execution entry and leaves execution at zero', async () => {
+      await seedCall({
+        id: 'cancel-race',
+        state: {
+          background: true,
+          delivery: { ownerId: 'worker' },
+          status: 'completed',
+        },
+      });
+      await serverDB.insert(agentOperations).values({
+        id: 'op_cancel_race',
+        metadata: {
+          backgroundSubAgentDelivery: { callIds: ['cancel-race'] },
+        },
+        status: 'idle',
+        userId,
+      });
+
+      expect(
+        await messageModel.authorizeBackgroundSubAgentDeliveryStart(
+          ['cancel-race'],
+          'worker',
+          'op_cancel_race',
+        ),
+      ).toBe(true);
+      await messageModel.suppressBackgroundSubAgentDelivery(
+        ['cancel-race'],
+        '2026-10-01T00:00:00.000Z',
+      );
+      expect(
+        await messageModel.authorizeBackgroundSubAgentDeliveryExecution('op_cancel_race'),
+      ).toBe(false);
+      expect(await readState('cancel-race')).toMatchObject({
+        cancelSuppressed: true,
+        deliveredAt: '2026-10-01T00:00:00.000Z',
+      });
+    });
+
+    it('refuses start authorization after cancellation was recorded', async () => {
+      await seedCall({
+        id: 'cancelled-first',
+        state: {
+          background: true,
+          delivery: { ownerId: 'worker' },
+          status: 'completed',
+        },
+      });
+      await messageModel.suppressBackgroundSubAgentDelivery(
+        ['cancelled-first'],
+        '2026-10-01T00:00:00.000Z',
+      );
+
+      expect(
+        await messageModel.authorizeBackgroundSubAgentDeliveryStart(
+          ['cancelled-first'],
+          'worker',
+          'op_cancelled_first',
+        ),
+      ).toBe(false);
     });
   });
 

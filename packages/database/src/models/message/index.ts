@@ -128,6 +128,9 @@ export class MessageModel {
   listUnconsumedBackgroundSubAgentCallbackIds: MessageBackgroundSubAgentQueries['listUnconsumedBackgroundSubAgentCallbackIds'];
   consumeBackgroundSubAgentCallbacksForOperation: MessageBackgroundSubAgentQueries['consumeBackgroundSubAgentCallbacksForOperation'];
   awaitBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['awaitBackgroundSubAgentDelivery'];
+  authorizeBackgroundSubAgentDeliveryStart: MessageBackgroundSubAgentQueries['authorizeBackgroundSubAgentDeliveryStart'];
+  authorizeBackgroundSubAgentDeliveryExecution: MessageBackgroundSubAgentQueries['authorizeBackgroundSubAgentDeliveryExecution'];
+  pauseBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['pauseBackgroundSubAgentDelivery'];
   claimBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['claimBackgroundSubAgentDelivery'];
   completeBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['completeBackgroundSubAgentDelivery'];
   failUnknownBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['failUnknownBackgroundSubAgentDelivery'];
@@ -235,6 +238,11 @@ export class MessageModel {
     this.consumeBackgroundSubAgentCallbacksForOperation =
       backgroundSubAgents.consumeBackgroundSubAgentCallbacksForOperation;
     this.awaitBackgroundSubAgentDelivery = backgroundSubAgents.awaitBackgroundSubAgentDelivery;
+    this.authorizeBackgroundSubAgentDeliveryStart =
+      backgroundSubAgents.authorizeBackgroundSubAgentDeliveryStart;
+    this.authorizeBackgroundSubAgentDeliveryExecution =
+      backgroundSubAgents.authorizeBackgroundSubAgentDeliveryExecution;
+    this.pauseBackgroundSubAgentDelivery = backgroundSubAgents.pauseBackgroundSubAgentDelivery;
     this.claimBackgroundSubAgentDelivery = backgroundSubAgents.claimBackgroundSubAgentDelivery;
     this.completeBackgroundSubAgentDelivery =
       backgroundSubAgents.completeBackgroundSubAgentDelivery;

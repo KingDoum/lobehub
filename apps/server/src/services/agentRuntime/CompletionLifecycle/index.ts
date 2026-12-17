@@ -470,6 +470,19 @@ export class CompletionLifecycle {
         return;
       }
 
+      if (isSuccessLikeCompletionReason(reason)) {
+        await this.messageModel
+          .consumeBackgroundSubAgentCallbacksForOperation(operationId)
+          .catch((error) => {
+            // The result is already persisted. Missing consumption proof keeps
+            // delivery pending and bounded by its observation deadline.
+            console.error(
+              '[CompletionLifecycle] Failed to record background callback consumption:',
+              { error, operationId },
+            );
+          });
+      }
+
       // At this point the parked operation state has been durably projected to
       // agent_operations. Verify the tool rows independently before creating a
       // durable Review so a partial batch can never reach notification UI.

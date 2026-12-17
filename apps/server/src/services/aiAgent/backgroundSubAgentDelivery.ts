@@ -65,11 +65,13 @@ export interface BackgroundSubAgentDeliveryDeps {
   messageModel: Pick<
     MessageModel,
     | 'awaitBackgroundSubAgentDelivery'
+    | 'authorizeBackgroundSubAgentDeliveryStart'
     | 'claimBackgroundSubAgentDelivery'
     | 'completeBackgroundSubAgentDelivery'
     | 'failUnknownBackgroundSubAgentDelivery'
     | 'findById'
     | 'listBackgroundSubAgentCalls'
+    | 'pauseBackgroundSubAgentDelivery'
     | 'retryBackgroundSubAgentDelivery'
   >;
   /** Approval policy for the wake-up run — the user's foreground preferences. */
@@ -201,10 +203,22 @@ export const deliverBackgroundSubAgentResults = async (
     const storedObservationDeadline = pending
       .map((call) => call.state.delivery?.observationDeadlineAt)
       .find((deadline): deadline is string => typeof deadline === 'string');
-    const observationDeadlineAt =
+    const observationPaused = pending.some((call) => call.state.delivery?.observationPaused);
+    const storedRemainingMs = Number(
+      pending.find((call) => typeof call.state.delivery?.observationRemainingMs === 'number')?.state
+        .delivery.observationRemainingMs,
+    );
+    let observationDeadlineAt =
       storedObservationDeadline ??
       new Date(now.getTime() + BACKGROUND_DELIVERY_OBSERVATION_WINDOW_MS).toISOString();
-    const observationExpired = Date.parse(observationDeadlineAt) <= now.getTime();
+    let observationExpired =
+      !observationPaused && Date.parse(observationDeadlineAt) <= now.getTime();
+    const observationRemainingMs = observationPaused
+      ? Math.max(0, Number.isFinite(storedRemainingMs) ? storedRemainingMs : 0)
+      : Math.max(0, Date.parse(observationDeadlineAt) - now.getTime());
+    const awaitingOperation = pending.some(
+      (call) => typeof call.state.delivery?.awaitingOperationId === 'string',
+    );
     const operationGeneration = Math.max(
       1,
       Number(recovered?.state.delivery?.operationGeneration ?? 1) || 1,
@@ -253,10 +267,40 @@ export const deliverBackgroundSubAgentResults = async (
         return;
       }
 
+      if (operation?.status === 'waiting_for_human') {
+        await deps.messageModel.pauseBackgroundSubAgentDelivery([...claimedIds], ownerId, {
+          nextAttemptAt: new Date(Date.now() + retryDelay(1)).toISOString(),
+          remainingMs: observationRemainingMs,
+        });
+        return;
+      }
+      if (observationPaused) {
+        observationDeadlineAt = new Date(
+          now.getTime() + Math.max(observationRemainingMs, retryDelay(1)),
+        ).toISOString();
+        observationExpired = false;
+      }
+
       if (operation && operation.status !== 'idle') {
         if (observationExpired) {
           const message =
             'The follow-up execution outcome is unknown after the observation deadline.';
+          await deps.messageModel.failUnknownBackgroundSubAgentDelivery([...claimedIds], ownerId, {
+            error: message,
+          });
+          console.error('[background-sub-agent] %s topic=%s', message, topicId);
+          return;
+        }
+        await deps.messageModel.awaitBackgroundSubAgentDelivery([...claimedIds], ownerId, {
+          nextAttemptAt: nextObservationAt(observationDeadlineAt),
+          observationDeadlineAt,
+        });
+        return;
+      }
+      if (!operation && awaitingOperation) {
+        if (observationExpired) {
+          const message =
+            'The follow-up operation record disappeared during observation; execution cannot be ruled out.';
           await deps.messageModel.failUnknownBackgroundSubAgentDelivery([...claimedIds], ownerId, {
             error: message,
           });
@@ -279,6 +323,7 @@ export const deliverBackgroundSubAgentResults = async (
       if (!operation) {
         await deps.agentOperationModel.reserveBackgroundSubAgentDelivery({
           agentId,
+          deliveryIds: [...claimedIds],
           operationId: operationIdToUse,
           topicId,
           trigger: RequestTrigger.Chat,
@@ -288,6 +333,16 @@ export const deliverBackgroundSubAgentResults = async (
 
       if (await callbacksWereConsumed(deps, claimedIds)) {
         await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
+        return;
+      }
+
+      if (
+        !(await deps.messageModel.authorizeBackgroundSubAgentDeliveryStart(
+          [...claimedIds],
+          ownerId,
+          operationIdToUse,
+        ))
+      ) {
         return;
       }
 
@@ -335,6 +390,13 @@ export const deliverBackgroundSubAgentResults = async (
         (await callbacksWereConsumed(deps, claimedIds))
       ) {
         await deps.messageModel.completeBackgroundSubAgentDelivery([...claimedIds], ownerId);
+        return;
+      }
+      if (attemptedOperation?.status === 'waiting_for_human') {
+        await deps.messageModel.pauseBackgroundSubAgentDelivery([...claimedIds], ownerId, {
+          nextAttemptAt: new Date(Date.now() + retryDelay(1)).toISOString(),
+          remainingMs: observationRemainingMs,
+        });
         return;
       }
       if (

@@ -187,13 +187,6 @@ export async function executeStep(
     return handleStepLockConflict(deps, params);
   }
 
-  try {
-    await deps.messageModel.consumeBackgroundSubAgentCallbacksForOperation?.(operationId);
-  } catch (error) {
-    await deps.coordinator.releaseStepLock(operationId, stepIndex, stepLockOwner).catch(() => {});
-    throw error;
-  }
-
   await deps.agentOperationModel.touchRunning(operationId).catch((error) => {
     log('[%s][%d] Operation lease refresh failed: %O', operationId, stepIndex, error);
   });

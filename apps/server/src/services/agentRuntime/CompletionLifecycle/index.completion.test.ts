@@ -71,6 +71,26 @@ describe('CompletionLifecycle.dispatchHooks — verify plan race', () => {
     expect(runVerifySpy).toHaveBeenCalledTimes(1);
   });
 
+  it('records callback consumption only after successful completion is persisted', async () => {
+    const lifecycle = buildLifecycle();
+    const persist = vi.spyOn(lifecycle as any, 'persistCompletion').mockResolvedValue({});
+    const consume = vi
+      .spyOn((lifecycle as any).messageModel, 'consumeBackgroundSubAgentCallbacksForOperation')
+      .mockResolvedValue(undefined);
+    vi.spyOn(lifecycle as any, 'createVerifyMessage').mockResolvedValue(undefined);
+    vi.spyOn(hookDispatcher, 'dispatch').mockResolvedValue(undefined as any);
+    vi.spyOn(hookDispatcher, 'unregister').mockImplementation(function () {});
+
+    await lifecycle.dispatchHooks(
+      'op-consumed',
+      { host: { hooks: [] }, origin: { agentId: 'a' }, status: 'done' },
+      'done',
+    );
+
+    expect(consume).toHaveBeenCalledWith('op-consumed');
+    expect(persist.mock.invocationCallOrder[0]).toBeLessThan(consume.mock.invocationCallOrder[0]);
+  });
+
   it('does not register an instantiation for a repair / verifier sub-op (parentOperationId set)', async () => {
     const lifecycle = buildLifecycle();
     const instantiateSpy = vi

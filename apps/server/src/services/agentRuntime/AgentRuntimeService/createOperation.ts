@@ -39,6 +39,7 @@ export type CreateOperationDeps = Pick<
   | 'baseURL'
   | 'completionLifecycle'
   | 'coordinator'
+  | 'messageModel'
   | 'persistInterventionDispatchAck'
   | 'queueService'
   | 'resolveLlmExecutor'
@@ -127,6 +128,12 @@ export async function createOperation(
     (hook) => hook.type === 'afterToolCall' && hook.webhook?.responseHandling === 'toolCall',
   );
   const operationGrant = webhookRouteGrant && { ...webhookRouteGrant, operationId };
+  const backgroundDeliveryAllowed = await deps.messageModel
+    .authorizeBackgroundSubAgentDeliveryExecution?.(operationId)
+    .catch(() => false);
+  if (backgroundDeliveryAllowed === false) {
+    throw new Error(`Background sub-agent delivery ${operationId} is no longer authorized`);
+  }
   const callbackMessageIds = initialMessages
     .filter((message) => message.metadata?.subAgentCallback)
     .map((message) => message.id);

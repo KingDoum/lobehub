@@ -178,6 +178,7 @@ export class AgentOperationModel {
    */
   async reserveBackgroundSubAgentDelivery(params: {
     agentId: string;
+    deliveryIds: string[];
     operationId: string;
     topicId: string;
     trigger: string;
@@ -187,7 +188,9 @@ export class AgentOperationModel {
       .values({
         agentId: params.agentId,
         id: params.operationId,
-        metadata: { backgroundSubAgentDelivery: true },
+        metadata: {
+          backgroundSubAgentDelivery: { callIds: params.deliveryIds },
+        },
         status: 'idle',
         topicId: params.topicId,
         trigger: params.trigger,
@@ -201,7 +204,9 @@ export class AgentOperationModel {
       !row ||
       row.agentId !== params.agentId ||
       row.topicId !== params.topicId ||
-      row.metadata?.backgroundSubAgentDelivery !== true
+      !Array.isArray(
+        (row.metadata?.backgroundSubAgentDelivery as { callIds?: unknown } | undefined)?.callIds,
+      )
     ) {
       throw new Error(`Background delivery operation id is already in use: ${params.operationId}`);
     }

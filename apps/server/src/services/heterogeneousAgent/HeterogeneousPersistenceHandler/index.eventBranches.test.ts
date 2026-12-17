@@ -111,14 +111,12 @@ describe('HeterogeneousPersistenceHandler — event branch coverage', () => {
   // ─── stream_start ─────────────────────────────────────────────────────────
 
   describe('stream_start', () => {
-    it('records callback consumption when the heterogeneous runtime actually starts', async () => {
+    it('does not consume callbacks before the heterogeneous result is persisted', async () => {
       const h = createHarness();
 
       await ingest(h, [buildEvent('stream_start', 0, {})]);
 
-      expect(h.messageModel.consumeBackgroundSubAgentCallbacksForOperation).toHaveBeenCalledWith(
-        h.operationId,
-      );
+      expect(h.messageModel.consumeBackgroundSubAgentCallbacksForOperation).not.toHaveBeenCalled();
     });
 
     it('without newStep (CLI init) backfills the placeholder with the CLI model/provider', async () => {

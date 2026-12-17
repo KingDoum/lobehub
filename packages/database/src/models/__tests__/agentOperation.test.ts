@@ -35,6 +35,7 @@ describe('AgentOperationModel', () => {
     const model = new AgentOperationModel(serverDB, userId);
     const reservation = {
       agentId: 'delivery-agent',
+      deliveryIds: ['delivery-call'],
       operationId: 'op_bg_reserved_test',
       topicId: 'delivery-topic',
       trigger: 'chat',

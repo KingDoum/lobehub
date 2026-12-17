@@ -518,11 +518,6 @@ export class HeterogeneousPersistenceHandler {
    * replays it against the previous reducer state.
    */
   private async reduceAndApply(state: OperationState, event: AgentStreamEvent) {
-    if (event.type === 'stream_start') {
-      await this.deps.messageModel.consumeBackgroundSubAgentCallbacksForOperation?.(
-        state.operationId,
-      );
-    }
     // Capture the CC-native session id off the stream_start stream so every
     // message persisted below carries the session it belongs to. Stable per
     // run; the copy is what makes a mid-topic session fork detectable.

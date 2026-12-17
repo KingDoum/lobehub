@@ -59,6 +59,7 @@ export const serverServicesFileModule = () => ({
 export const databaseModelsMessageModule = () => ({
   MessageModel: vi.fn().mockImplementation(function () {
     return {
+      authorizeBackgroundSubAgentDeliveryExecution: vi.fn().mockResolvedValue(true),
       consumeBackgroundSubAgentCallbacksForOperation: vi.fn().mockResolvedValue(undefined),
       findById: vi.fn().mockResolvedValue(undefined),
       findMessagePlugin: vi.fn().mockResolvedValue(undefined),

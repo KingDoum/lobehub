@@ -200,6 +200,16 @@ describe('AgentRuntimeService', () => {
       );
     });
 
+    it('refuses to start when cancellation revoked the background delivery at entry', async () => {
+      (
+        service as any
+      ).messageModel.authorizeBackgroundSubAgentDeliveryExecution.mockResolvedValueOnce(false);
+
+      await expect(service.createOperation({ ...mockParams, autoStart: false })).rejects.toThrow(
+        'is no longer authorized',
+      );
+    });
+
     it('leaves the init owed on the state and queues step 0 with the placeholder', async () => {
       const pendingInitRequest = { prompt: 'hi', runAttachments: {} } as any;
       const scheduleMessage = vi.fn().mockResolvedValue('msg-1');

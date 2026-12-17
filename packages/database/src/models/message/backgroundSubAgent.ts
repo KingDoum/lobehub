@@ -45,7 +45,9 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
             'waiting_for_human',
             'waiting_for_async_tool',
             'waiting_for_client',
+            'done',
           ]),
+          sql`coalesce(${agentOperations.error}->>'type', '') != 'QueueDispatchError'`,
           buildWorkspaceWhere(
             { userId: this.userId, workspaceId: this.workspaceId },
             agentOperations,
@@ -227,7 +229,9 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
           awaitingOperationId: undefined,
           lastError: params.error,
           leaseUntil: undefined,
+          observationPaused: false,
           observationDeadlineAt: undefined,
+          observationRemainingMs: undefined,
           operationGeneration: params.nextOperationId
             ? Math.max(1, Number(delivery.operationGeneration) || 1) + 1
             : delivery.operationGeneration,
@@ -265,7 +269,9 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
         awaitingOperationId: undefined,
         leaseUntil: undefined,
         nextAttemptAt: undefined,
+        observationPaused: false,
         observationDeadlineAt: undefined,
+        observationRemainingMs: undefined,
         ownerId: undefined,
       },
     }));
@@ -288,10 +294,142 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
         awaitingOperationId: delivery.operationId,
         leaseUntil: undefined,
         nextAttemptAt: params.nextAttemptAt,
+        observationPaused: false,
         observationDeadlineAt: delivery.observationDeadlineAt ?? params.observationDeadlineAt,
+        observationRemainingMs: undefined,
         ownerId: undefined,
       },
     }));
+  };
+
+  /** Park the observation clock while the operation waits for a human approval. */
+  pauseBackgroundSubAgentDelivery = async (
+    ids: string[],
+    ownerId: string,
+    params: { nextAttemptAt: string; remainingMs: number },
+  ): Promise<void> => {
+    await this.updateOwnedDeliveries(ids, ownerId, (state, delivery) => ({
+      ...state,
+      delivery: {
+        ...delivery,
+        leaseUntil: undefined,
+        nextAttemptAt: params.nextAttemptAt,
+        observationDeadlineAt: undefined,
+        observationPaused: true,
+        observationRemainingMs: params.remainingMs,
+        ownerId: undefined,
+      },
+    }));
+  };
+
+  /** Atomically grant the one worker that may invoke the reserved parent operation. */
+  authorizeBackgroundSubAgentDeliveryStart = async (
+    ids: string[],
+    ownerId: string,
+    operationId: string,
+  ): Promise<boolean> => {
+    if (ids.length === 0) return false;
+    return this.db.transaction(async (tx) => {
+      const rows = await tx
+        .select({ id: messagePlugins.id, state: messagePlugins.state })
+        .from(messagePlugins)
+        .where(and(inArray(messagePlugins.id, ids), this.pluginsOwnership()))
+        .for('update');
+      if (rows.length !== ids.length) return false;
+
+      for (const row of rows) {
+        const state = (row.state ?? {}) as Record<string, any>;
+        const delivery = (state.delivery ?? {}) as Record<string, any>;
+        if (
+          state.deliveredAt ||
+          state.deliveryFailedAt ||
+          state.cancelSuppressed ||
+          delivery.ownerId !== ownerId ||
+          delivery.executionStartedBy
+        ) {
+          return false;
+        }
+      }
+
+      for (const row of rows) {
+        const state = (row.state ?? {}) as Record<string, any>;
+        await tx
+          .update(messagePlugins)
+          .set({
+            state: {
+              ...state,
+              delivery: {
+                ...state.delivery,
+                executionClaimedBy: operationId,
+              },
+            },
+          })
+          .where(and(eq(messagePlugins.id, row.id), this.pluginsOwnership()));
+      }
+      return true;
+    });
+  };
+
+  /**
+   * Execution entry re-check. A cancel committed before this lock makes the
+   * reserved operation refuse to start; once this succeeds, start is linearized.
+   */
+  authorizeBackgroundSubAgentDeliveryExecution = async (operationId: string): Promise<boolean> => {
+    const [operation] = await this.db
+      .select({ metadata: agentOperations.metadata })
+      .from(agentOperations)
+      .where(
+        and(
+          eq(agentOperations.id, operationId),
+          buildWorkspaceWhere(
+            { userId: this.userId, workspaceId: this.workspaceId },
+            agentOperations,
+          ),
+        ),
+      );
+    const callIds = (
+      operation?.metadata?.backgroundSubAgentDelivery as { callIds?: unknown } | undefined
+    )?.callIds;
+    if (!Array.isArray(callIds)) return true;
+    const ids = callIds.filter((id): id is string => typeof id === 'string');
+    if (ids.length === 0) return false;
+
+    return this.db.transaction(async (tx) => {
+      const rows = await tx
+        .select({ id: messagePlugins.id, state: messagePlugins.state })
+        .from(messagePlugins)
+        .where(and(inArray(messagePlugins.id, ids), this.pluginsOwnership()))
+        .for('update');
+      if (rows.length !== ids.length) return false;
+
+      const allowed = rows.every((row) => {
+        const state = (row.state ?? {}) as Record<string, any>;
+        return (
+          !state.deliveredAt &&
+          !state.deliveryFailedAt &&
+          !state.cancelSuppressed &&
+          state.delivery?.executionClaimedBy === operationId
+        );
+      });
+      if (!allowed) return false;
+
+      for (const row of rows) {
+        const state = (row.state ?? {}) as Record<string, any>;
+        await tx
+          .update(messagePlugins)
+          .set({
+            state: {
+              ...state,
+              delivery: {
+                ...state.delivery,
+                executionStartedBy: operationId,
+              },
+            },
+          })
+          .where(and(eq(messagePlugins.id, row.id), this.pluginsOwnership()));
+      }
+      return true;
+    });
   };
 
   /** Stop observing a result whose execution outcome cannot be proven safely. */
@@ -309,7 +447,9 @@ export class MessageBackgroundSubAgentQueries extends MessageScope {
         lastError: params.error,
         leaseUntil: undefined,
         nextAttemptAt: undefined,
+        observationPaused: false,
         observationDeadlineAt: undefined,
+        observationRemainingMs: undefined,
         ownerId: undefined,
       },
       deliveryFailedAt: at,

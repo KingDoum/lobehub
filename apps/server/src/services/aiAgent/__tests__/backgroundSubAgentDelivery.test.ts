@@ -56,6 +56,7 @@ const createDeps = (opts: {
     })),
     messageModel: {
       awaitBackgroundSubAgentDelivery: vi.fn().mockResolvedValue(undefined),
+      authorizeBackgroundSubAgentDeliveryStart: vi.fn().mockResolvedValue(true),
       claimBackgroundSubAgentDelivery: vi.fn(async (ids: string[]) =>
         ids.map((id) => ({ attempts: 1, exhausted: false, id })),
       ),
@@ -68,6 +69,7 @@ const createDeps = (opts: {
           : {},
       })),
       listBackgroundSubAgentCalls: vi.fn().mockResolvedValue(opts.pending ?? []),
+      pauseBackgroundSubAgentDelivery: vi.fn().mockResolvedValue(undefined),
       retryBackgroundSubAgentDelivery: vi.fn().mockResolvedValue('retry'),
     },
     resolveInterventionConfig: vi.fn().mockResolvedValue({ allowList: [], approvalMode: 'manual' }),
@@ -279,6 +281,59 @@ describe('deliverBackgroundSubAgentResults', () => {
       expect.any(String),
       expect.objectContaining({ error: expect.stringContaining('observation deadline') }),
     );
+  });
+
+  it('does not reserve again when an observed operation record disappears', async () => {
+    const deps = createDeps({
+      pending: [
+        finished('a', {
+          state: {
+            delivery: {
+              awaitingOperationId: 'op_bg_missing',
+              observationDeadlineAt: '2026-01-01T00:00:00.000Z',
+              operationId: 'op_bg_missing',
+            },
+          },
+        }),
+      ],
+    });
+
+    await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
+
+    expect(deps.agentOperationModel.reserveBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+    expect(deps.execAgent).not.toHaveBeenCalled();
+    expect(deps.messageModel.failUnknownBackgroundSubAgentDelivery).toHaveBeenCalled();
+  });
+
+  it('does not start after cancellation wins the atomic start authorization', async () => {
+    const deps = createDeps({ pending: [finished('a')] });
+    deps.messageModel.authorizeBackgroundSubAgentDeliveryStart.mockResolvedValue(false);
+
+    await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
+
+    expect(deps.execAgent).not.toHaveBeenCalled();
+    expect(deps.messageModel.completeBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+  });
+
+  it('pauses the observation deadline while waiting for human approval', async () => {
+    const deps = createDeps({
+      existingOperation: true,
+      markerStatus: 'waiting_for_human',
+      pending: [
+        finished('a', {
+          state: { delivery: { observationDeadlineAt: '2026-01-01T00:00:00.000Z' } },
+        }),
+      ],
+    });
+
+    await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
+
+    expect(deps.messageModel.pauseBackgroundSubAgentDelivery).toHaveBeenCalledWith(
+      ['a'],
+      expect.any(String),
+      expect.objectContaining({ remainingMs: 0 }),
+    );
+    expect(deps.messageModel.failUnknownBackgroundSubAgentDelivery).not.toHaveBeenCalled();
   });
 
   it('keeps the original observation deadline on later checks', async () => {
