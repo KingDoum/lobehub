@@ -536,6 +536,30 @@ export class CompletionLifecycle {
       // After content recovery: a capped run counts as a success only when it left a reply.
       recordShareRunCompletion(state, reason, event, runOrigin, completionAccepted.transition);
 
+      if (
+        reason === 'done' &&
+        (await this.messageModel
+          .hasPersistedBackgroundSubAgentResult({
+            assistantMessageId:
+              typeof metadata?.assistantMessageId === 'string'
+                ? metadata.assistantMessageId
+                : undefined,
+            operationId,
+          })
+          .catch(() => false))
+      ) {
+        await this.messageModel
+          .consumeBackgroundSubAgentCallbacksForOperation(operationId)
+          .catch((error) => {
+            // The result is already persisted. Missing consumption proof keeps
+            // delivery pending and bounded by its observation deadline.
+            console.error(
+              '[CompletionLifecycle] Failed to record background callback consumption:',
+              { error, operationId },
+            );
+          });
+      }
+
       await hookDispatcher.dispatch(operationId, 'onComplete', event, state?.host?.hooks);
 
       // Recall the user when a run finishes with a deliverable while they may be

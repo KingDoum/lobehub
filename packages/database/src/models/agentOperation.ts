@@ -172,6 +172,48 @@ export class AgentOperationModel {
     buildWorkspaceWhere({ userId: this.userId, workspaceId: this.workspaceId }, agentOperations);
 
   /**
+   * Reserve one deterministic operation before a platform-owned dispatch.
+   * Execution later claims the idle row with a conditional update, so two
+   * workers that both reserve it cannot both run the turn.
+   */
+  async reserveBackgroundSubAgentDelivery(params: {
+    agentId: string;
+    deliveryIds: string[];
+    operationId: string;
+    topicId: string;
+    trigger: string;
+  }): Promise<{ id: string; status: string }> {
+    await this.db
+      .insert(agentOperations)
+      .values({
+        agentId: params.agentId,
+        id: params.operationId,
+        metadata: {
+          backgroundSubAgentDelivery: { callIds: params.deliveryIds },
+        },
+        status: 'idle',
+        topicId: params.topicId,
+        trigger: params.trigger,
+        userId: this.userId,
+        workspaceId: this.workspaceId ?? null,
+      })
+      .onConflictDoNothing({ target: agentOperations.id });
+
+    const row = await this.findById(params.operationId);
+    if (
+      !row ||
+      row.agentId !== params.agentId ||
+      row.topicId !== params.topicId ||
+      !Array.isArray(
+        (row.metadata?.backgroundSubAgentDelivery as { callIds?: unknown } | undefined)?.callIds,
+      )
+    ) {
+      throw new Error(`Background delivery operation id is already in use: ${params.operationId}`);
+    }
+    return row;
+  }
+
+  /**
    * Insert the initial row when an operation is created. Idempotent via
    * the primary key; only an idle reservation with the same identity may be initialized.
    */
@@ -428,13 +470,17 @@ export class AgentOperationModel {
   }
 
   /** A rejected publish must never be resurrected by stale recovery. */
-  async recordDispatchFailure(operationId: string, message: string): Promise<boolean> {
+  async recordDispatchFailure(
+    operationId: string,
+    message: string,
+    errorType = 'QueueDispatchError',
+  ): Promise<boolean> {
     const [row] = await this.db
       .update(agentOperations)
       .set({
         completedAt: new Date(),
         completionReason: 'error',
-        error: { message, type: 'QueueDispatchError' },
+        error: { message, type: errorType },
         status: 'error',
       })
       .where(

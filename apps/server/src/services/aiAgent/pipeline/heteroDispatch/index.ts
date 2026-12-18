@@ -115,6 +115,8 @@ const dispatchHeteroAgentImpl = async (
   const completionLifecycle = new CompletionLifecycle(deps.db, deps.userId, deps.workspaceId, {
     includeShareVisitor: deps.includeShareVisitor,
   });
+  const backgroundSubAgentCallbackIds =
+    (await deps.messageModel.listUnconsumedBackgroundSubAgentCallbackIds?.(topicId)) ?? [];
   const operationPersisted = await traceHeteroStage('record_start', () =>
     completionLifecycle.recordStart({
       requireReservation: !!input.reservedOperationId,
@@ -124,6 +126,9 @@ const dispatchHeteroAgentImpl = async (
       maxSteps,
       metadata: {
         _hooks: serializedHooks,
+        ...(backgroundSubAgentCallbackIds.length > 0 && {
+          backgroundSubAgentCallbackIds,
+        }),
         // Read back by heteroIngest / heteroFinish, which run in other
         // requests and must scope to (and settle) the visitor's rows.
         ...(shareGate && {

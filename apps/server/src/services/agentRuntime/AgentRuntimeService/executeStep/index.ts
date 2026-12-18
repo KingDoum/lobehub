@@ -72,6 +72,7 @@ export type ExecuteStepDeps = Pick<
   | 'handleSubAgentTimeout'
   | 'humanIntervention'
   | 'injectQueuedFollowUp'
+  | 'messageModel'
   | 'parkForClientLlm'
   | 'publishSubAgentProgress'
   | 'queryStepEntryMessages'

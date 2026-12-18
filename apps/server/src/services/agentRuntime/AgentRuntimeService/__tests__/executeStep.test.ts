@@ -41,10 +41,7 @@ vi.mock('@/database/models/message', (...args) =>
 vi.mock(
   '@/server/services/agentRuntime/AgentRuntimeService/resolveActivatedDeviceContext',
   async (importOriginal) => {
-    const actual =
-      await importOriginal<
-        typeof import('@/server/services/agentRuntime/AgentRuntimeService/resolveActivatedDeviceContext')
-      >();
+    const actual = await importOriginal();
     return {
       ...actual,
       resolveActivatedDeviceContext: async (activation: any) =>

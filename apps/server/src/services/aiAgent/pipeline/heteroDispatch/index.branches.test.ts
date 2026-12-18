@@ -146,6 +146,7 @@ const createDeps = (overrides: Partial<HeteroDispatchDeps> = {}) => {
     db: {} as any,
     getMarketService: vi.fn().mockRejectedValue(new Error('market unavailable')),
     messageModel: {
+      listUnconsumedBackgroundSubAgentCallbackIds: vi.fn().mockResolvedValue([]),
       query: vi.fn().mockResolvedValue([]),
       updateMetadata: vi.fn().mockResolvedValue(undefined),
     } as any,
@@ -464,6 +465,9 @@ describe('dispatchHeteroAgent — external agents', () => {
 
   it('dispatches runHeteroTask to the bound device under the author principal', async () => {
     const { deps, topicModel } = createDeps({ workspaceId: 'ws-1' });
+    deps.messageModel.listUnconsumedBackgroundSubAgentCallbackIds.mockResolvedValue([
+      'subagent-cb-1',
+    ]);
 
     const result = await dispatchHeteroAgent(
       deps,
@@ -496,6 +500,13 @@ describe('dispatchHeteroAgent — external agents', () => {
         capabilities: ['agent:notify'],
         deviceId: 'dev-1',
         operationId: result.operationId,
+      }),
+    );
+    expect(mocks.recordStart).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          backgroundSubAgentCallbackIds: ['subagent-cb-1'],
+        }),
       }),
     );
     expect(topicModel.updateMetadata).toHaveBeenCalledWith(
