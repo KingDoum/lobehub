@@ -1,5 +1,10 @@
+import type {
+  ChannelProjectTask,
+  ChannelProjectTaskRole,
+  ChannelProjectTaskRouteSnapshot,
+} from '@lobechat/types';
 import { channelMessageDeletedAt } from '@lobechat/types';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 
 import type { ChannelItem, ChannelMessageItem } from '../../schemas';
 import {
@@ -14,7 +19,7 @@ import { activeMembers, deliver } from './delivery';
 import { discussionStop, settleDiscussion, tracksDiscussion } from './discussion';
 import { mentionRoster as queryMentionRoster } from './mentionRoster';
 import { mentionHopLimit } from './policy';
-import { advanceProjectTask } from './projectTask';
+import { advanceProjectTask, applyProjectTaskRoute, snapshotProjectTaskRoute } from './projectTask';
 import { channelMentionHopLimit, findTextMentions, replyMentionHops } from './replyMentions';
 import { detectMissedHandoff, reportThread, threadPolicy } from './threadHandoff';
 import { audit } from './transaction';
@@ -98,6 +103,44 @@ export const snapshotReplyMentionTargets = async (
   );
 
 /**
+ * Freeze an applicable project protocol handoff at publication. Ordinary replies have no
+ * project snapshot; a project reply still records an explicit `inapplicable` result so recovery
+ * cannot reinterpret a task that did not own this reply.
+ */
+export const snapshotPendingProjectRoute = async (
+  tx: Transaction,
+  channel: ChannelItem,
+  reply: ChannelMessageItem,
+  speakerMemberId: string,
+): Promise<ChannelProjectTaskRouteSnapshot | undefined> => {
+  if (!reply.threadId) return;
+  const policy = await threadPolicy(tx, channel, reply);
+  if (!policy?.project) return;
+  if (!reply.replyToId) return { state: 'inapplicable' };
+
+  const [request] = await tx
+    .select({
+      id: channelMessages.id,
+      metadata: channelMessages.metadata,
+      routingStatus: channelMessages.routingStatus,
+    })
+    .from(channelMessages)
+    .where(and(eq(channelMessages.channelId, channel.id), eq(channelMessages.id, reply.replyToId)))
+    .limit(1);
+  if (!request) return { state: 'inapplicable' };
+  const hops = (request.routingStatus === 'reply' ? replyMentionHops(request.metadata) : 0) + 1;
+  return snapshotProjectTaskRoute(
+    tx,
+    policy.thread,
+    reply,
+    request.id,
+    speakerMemberId,
+    hops,
+    policy.limit,
+  );
+};
+
+/**
  * Records the members an Agent's message names (`@Name` in its text) on it, and queues the
  * mentioned Agents on it for `requesterMemberId`, unless the Channel is a conversation between
  * two Agents or `hops` passed {@link channelMentionHopLimit}. The speaker naming itself is dropped.
@@ -118,6 +161,10 @@ export const recordMentions = async (
     requesterMemberId: string;
     root?: string;
     speakerMemberId: string;
+    /** A frozen project decision replaces live protocol routing during recovery. */
+    projectDelivery?: {
+      transfer?: { stage: string; targets: string[] };
+    };
   },
 ): Promise<ChannelMentionDelivery> => {
   const { channel, reply } = row;
@@ -137,8 +184,9 @@ export const recordMentions = async (
   const members = await queryMentionRoster(tx, channel.id);
   // Resolve against everyone, the speaker included, so a longer or shared name is still
   // recognised as the speaker's; only then drop the speaker naming itself.
-  const transfer =
-    thread?.project && input.request
+  const transfer = input.projectDelivery
+    ? input.projectDelivery.transfer
+    : thread?.project && input.request
       ? await advanceProjectTask(
           tx,
           thread.thread,
@@ -323,6 +371,98 @@ const terminalReason = async (
   return;
 };
 
+const projectStages = new Set([
+  'planning',
+  'development',
+  'audit',
+  'rework',
+  'acceptance',
+  'done',
+  'blocked',
+  'failed',
+  'limit',
+]);
+const projectRoles = new Set(['engineer', 'auditor', 'lead']);
+
+const nonemptyString = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim().length > 0;
+const memberId = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+const budget = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const stage = (value: unknown): value is ChannelProjectTask['stage'] =>
+  typeof value === 'string' && projectStages.has(value);
+const role = (value: unknown): value is ChannelProjectTaskRole =>
+  typeof value === 'string' && projectRoles.has(value);
+
+const projectRouteSnapshot = (value: unknown): ChannelProjectTaskRouteSnapshot | undefined => {
+  if (!value || typeof value !== 'object') return;
+  const snapshot = value as Record<string, unknown>;
+  if (snapshot.state === 'inapplicable') return { state: 'inapplicable' };
+  if (snapshot.state !== 'ready') return;
+
+  const expected = snapshot.expected as Record<string, unknown> | undefined;
+  const result = snapshot.result as Record<string, unknown> | undefined;
+  const target = snapshot.target as Record<string, unknown> | null | undefined;
+  if (
+    !expected ||
+    !result ||
+    !memberId(expected.owner) ||
+    !nonemptyString(expected.ownerAgentId) ||
+    !nonemptyString(expected.requestId) ||
+    !stage(expected.stage) ||
+    !budget(expected.hops) ||
+    !budget(expected.limit) ||
+    !budget(expected.replyHops) ||
+    !budget(expected.taskLimit) ||
+    !memberId(result.owner) ||
+    !nonemptyString(result.requestId) ||
+    !stage(result.stage) ||
+    !budget(result.hops) ||
+    !budget(result.limit)
+  )
+    return;
+  if (
+    target !== null &&
+    (!target ||
+      typeof target !== 'object' ||
+      !memberId(target.memberId) ||
+      !nonemptyString(target.agentId) ||
+      !role(target.role))
+  )
+    return;
+
+  return {
+    expected: {
+      hops: expected.hops,
+      limit: expected.limit,
+      owner: expected.owner,
+      ownerAgentId: expected.ownerAgentId,
+      replyHops: expected.replyHops,
+      requestId: expected.requestId,
+      stage: expected.stage,
+      taskLimit: expected.taskLimit,
+    },
+    result: {
+      hops: result.hops,
+      limit: result.limit,
+      owner: result.owner,
+      requestId: result.requestId,
+      stage: result.stage,
+    },
+    state: 'ready',
+    target:
+      target === null
+        ? null
+        : {
+            agentId: target.agentId,
+            memberId: target.memberId,
+            role: target.role,
+          },
+  };
+};
+
 /**
  * Turns the `@Name` text of a published reply into real mentions: records them on the reply,
  * so people are notified and see it in their mentions, and queues each mentioned Agent on it,
@@ -359,6 +499,8 @@ export const deliverReplyMentions = async (
   const isPending = pending(row.reply.metadata);
   if (options.recovering && !isPending) return { ...none, recoveryState: 'ignored' as const };
   let mentionTargets: string[] | undefined;
+  let projectPolicy: Awaited<ReturnType<typeof threadPolicy>>;
+  let projectSnapshot: ChannelProjectTaskRouteSnapshot | undefined;
   if (isPending) {
     const reason = await terminalReason(tx, row.channel, row);
     if (reason) {
@@ -373,17 +515,48 @@ export const deliverReplyMentions = async (
     }
     if (
       !Array.isArray(targets) ||
-      !targets.every((id) => typeof id === 'string' && id.trim().length > 0)
+      !targets.every(memberId) ||
+      new Set(targets).size !== targets.length
     ) {
       await stopMentionDelivery(tx, channelId, replyMessageId, 'invalid_target_snapshot');
       return { ...none, recoveryState: 'stopped' };
     }
+    const members = targets.length
+      ? await tx
+          .select({ id: channelMembers.id })
+          .from(channelMembers)
+          .where(
+            and(
+              eq(channelMembers.channelId, channelId),
+              eq(channelMembers.status, 'active'),
+              inArray(channelMembers.id, targets),
+            ),
+          )
+      : [];
+    if (members.length !== targets.length) {
+      await stopMentionDelivery(tx, channelId, replyMessageId, 'invalid_target_snapshot');
+      return { ...none, recoveryState: 'stopped' };
+    }
     mentionTargets = targets;
+
+    projectPolicy = await threadPolicy(tx, row.channel, row.reply);
+    if (projectPolicy?.project) {
+      const raw = row.reply.metadata?.projectTaskRoute;
+      if (raw === undefined) {
+        await stopMentionDelivery(tx, channelId, replyMessageId, 'missing_project_route_snapshot');
+        return { ...none, recoveryState: 'stopped' };
+      }
+      projectSnapshot = projectRouteSnapshot(raw);
+      if (!projectSnapshot) {
+        await stopMentionDelivery(tx, channelId, replyMessageId, 'invalid_project_route_snapshot');
+        return { ...none, recoveryState: 'stopped' };
+      }
+    } else if (row.reply.metadata?.projectTaskRoute !== undefined) {
+      await stopMentionDelivery(tx, channelId, replyMessageId, 'invalid_project_route_snapshot');
+      return { ...none, recoveryState: 'stopped' };
+    }
   }
-  if (row.reply.metadata?.projectRouted) {
-    if (isPending) await completeMentionDelivery(tx, replyMessageId);
-    return { ...none, ...(isPending && { recoveryState: 'delivered' as const }) };
-  }
+  if (row.reply.metadata?.projectRouted && !isPending) return none;
   if (row.reply.mentions.length) {
     if (isPending && options.recovering) {
       const existing = await tx
@@ -460,6 +633,28 @@ export const deliverReplyMentions = async (
   // Only a person's message resets the count; an Agent's reply carries the hops so far.
   const hops = (request?.routingStatus === 'reply' ? replyMentionHops(request.metadata) : 0) + 1;
 
+  let projectDelivery: { transfer?: { stage: string; targets: string[] } } | undefined;
+  if (isPending && projectPolicy?.project) {
+    projectDelivery = {};
+    if (projectSnapshot?.state === 'ready') {
+      if (!request || channelMessageDeletedAt(request.metadata)) {
+        await stopMentionDelivery(tx, channelId, replyMessageId, 'project_request_changed');
+        return { ...none, recoveryState: 'stopped' };
+      }
+      const applied = await applyProjectTaskRoute(tx, projectPolicy.thread, row.reply, {
+        hops,
+        limit: projectPolicy.limit,
+        snapshot: projectSnapshot,
+        speaker: job.memberId,
+      });
+      if (!applied.ok) {
+        await stopMentionDelivery(tx, channelId, replyMessageId, applied.reason);
+        return { ...none, recoveryState: 'stopped' };
+      }
+      projectDelivery.transfer = { stage: applied.stage, targets: applied.targets };
+    }
+  }
+
   const existingBefore = await tx
     .select({ id: channelJobs.id })
     .from(channelJobs)
@@ -474,6 +669,7 @@ export const deliverReplyMentions = async (
         : (row.reply.replyToId ?? undefined),
     requesterMemberId: job.requesterMemberId,
     speakerMemberId: job.memberId,
+    projectDelivery,
   });
   const existingAfter = await tx
     .select({ id: channelJobs.id })

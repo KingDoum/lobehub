@@ -1,4 +1,8 @@
-import type { ChannelProjectTask } from '@lobechat/types';
+import type {
+  ChannelProjectTask,
+  ChannelProjectTaskRole,
+  ChannelProjectTaskRouteSnapshot,
+} from '@lobechat/types';
 import { and, eq, sql } from 'drizzle-orm';
 
 import type {
@@ -117,19 +121,178 @@ export async function claimProjectTask(
   return task.stage;
 }
 
-function next(task: Task, content: string): [Task['stage'], string?] {
+function next(
+  task: Task,
+  content: string,
+): { role?: ChannelProjectTaskRole; stage: Task['stage'] } {
   const tag = /^【([^】]+)】(?=\s*\S)/u.exec(content.trim())?.[1];
-  if (task.stage === 'planning' && tag === '派单') return ['development', task.engineer];
+  if (task.stage === 'planning' && tag === '派单')
+    return { role: 'engineer', stage: 'development' };
   if ((task.stage === 'development' || task.stage === 'rework') && tag === '开发完成')
-    return ['audit', task.auditor];
-  if (task.stage === 'audit' && tag === '审计通过') return ['acceptance', task.lead];
+    return { role: 'auditor', stage: 'audit' };
+  if (task.stage === 'audit' && tag === '审计通过') return { role: 'lead', stage: 'acceptance' };
   if (
     (task.stage === 'audit' && tag === '审计退回') ||
     (task.stage === 'acceptance' && tag === '验收退回')
   )
-    return ['rework', task.engineer];
-  if (task.stage === 'acceptance' && tag === '验收通过') return ['done'];
-  return ['blocked'];
+    return { role: 'engineer', stage: 'rework' };
+  if (task.stage === 'acceptance' && tag === '验收通过') return { stage: 'done' };
+  return { stage: 'blocked' };
+}
+
+/**
+ * Freeze the protocol decision made by a project reply. This runs when the reply is published;
+ * delivery later may only apply this exact decision to the exact task and role identities.
+ */
+export async function snapshotProjectTaskRoute(
+  tx: Transaction,
+  thread: ChannelThreadItem,
+  reply: ChannelMessageItem,
+  requestId: string,
+  speaker: string,
+  replyHops: number,
+  limit: number,
+): Promise<ChannelProjectTaskRouteSnapshot> {
+  const task = thread.metadata?.projectTask;
+  if (!task || task.requestId !== requestId || task.owner !== speaker)
+    return { state: 'inapplicable' };
+
+  const roster = await team(tx, thread.channelId);
+  const owner = roster.find((item) => item.id === speaker);
+  if (!owner?.agentId || owner.agentId !== reply.agentId) return { state: 'inapplicable' };
+
+  const transition = next(task, reply.content);
+  let { role, stage } = transition;
+  if (reply.kind === 'ask' || reply.metadata?.ask) {
+    role = undefined;
+    stage = 'blocked';
+  }
+  if (role && replyHops > limit) {
+    role = undefined;
+    stage = 'limit';
+  }
+
+  const target = role ? task[role] : undefined;
+  const member = target ? roster.find((item) => item.id === target) : undefined;
+  if (role && !member?.agentId) {
+    role = undefined;
+    stage = 'blocked';
+  }
+  const routed =
+    role && member?.agentId ? { agentId: member.agentId, memberId: member.id, role } : null;
+
+  return {
+    expected: {
+      hops: task.hops,
+      limit,
+      owner: task.owner,
+      ownerAgentId: owner.agentId,
+      replyHops,
+      requestId: task.requestId,
+      stage: task.stage,
+      taskLimit: task.limit,
+    },
+    result: {
+      hops: routed ? replyHops : task.hops,
+      limit,
+      owner: routed?.memberId ?? speaker,
+      requestId: reply.id,
+      stage,
+    },
+    state: 'ready',
+    target: routed,
+  };
+}
+
+/**
+ * Apply a publication-time project decision only while its original request, owner, stage and
+ * budget still describe the same task. A role member is also checked by its captured Agent
+ * identity, so a replacement with the same name cannot receive the delayed handoff.
+ */
+export async function applyProjectTaskRoute(
+  tx: Transaction,
+  thread: ChannelThreadItem,
+  reply: ChannelMessageItem,
+  input: {
+    hops: number;
+    limit: number;
+    snapshot: Extract<ChannelProjectTaskRouteSnapshot, { state: 'ready' }>;
+    speaker: string;
+  },
+): Promise<
+  | { ok: true; stage: Task['stage']; targets: string[] }
+  | {
+      ok: false;
+      reason:
+        | 'project_budget_changed'
+        | 'project_owner_changed'
+        | 'project_request_changed'
+        | 'project_role_unavailable'
+        | 'project_route_invalid'
+        | 'project_stage_changed';
+    }
+> {
+  const { snapshot } = input;
+  const task = thread.metadata?.projectTask;
+  if (
+    !task ||
+    reply.replyToId !== snapshot.expected.requestId ||
+    task.requestId !== snapshot.expected.requestId
+  )
+    return { ok: false, reason: 'project_request_changed' };
+  if (task.owner !== snapshot.expected.owner || input.speaker !== snapshot.expected.owner)
+    return { ok: false, reason: 'project_owner_changed' };
+  if (task.stage !== snapshot.expected.stage) return { ok: false, reason: 'project_stage_changed' };
+  if (
+    task.hops !== snapshot.expected.hops ||
+    task.limit !== snapshot.expected.taskLimit ||
+    input.hops !== snapshot.expected.replyHops ||
+    input.limit !== snapshot.expected.limit
+  )
+    return { ok: false, reason: 'project_budget_changed' };
+  const roster = await team(tx, thread.channelId);
+  if (roster.find((item) => item.id === task.owner)?.agentId !== snapshot.expected.ownerAgentId)
+    return { ok: false, reason: 'project_owner_changed' };
+
+  const transition = next(task, reply.content);
+  let { role, stage } = transition;
+  if (reply.kind === 'ask' || reply.metadata?.ask) {
+    role = undefined;
+    stage = 'blocked';
+  }
+  if (role && input.hops > input.limit) {
+    role = undefined;
+    stage = 'limit';
+  }
+
+  const captured = snapshot.target;
+  if (
+    (role && (!captured || captured.role !== role || captured.memberId !== task[role])) ||
+    (!role && captured) ||
+    snapshot.result.requestId !== reply.id ||
+    snapshot.result.limit !== snapshot.expected.limit ||
+    snapshot.result.owner !== (captured?.memberId ?? input.speaker) ||
+    snapshot.result.hops !== (captured ? input.hops : task.hops) ||
+    !(snapshot.result.stage === stage || (role && !captured && snapshot.result.stage === 'blocked'))
+  )
+    return { ok: false, reason: 'project_route_invalid' };
+
+  if (captured) {
+    const current = roster.find((item) => item.id === captured.memberId);
+    if (
+      !current ||
+      current.agentId !== captured.agentId ||
+      task[captured.role] !== captured.memberId
+    )
+      return { ok: false, reason: 'project_role_unavailable' };
+  }
+
+  await save(tx, thread, {
+    ...task,
+    ...snapshot.result,
+    updatedAt: new Date().toISOString(),
+  });
+  return { ok: true, stage: snapshot.result.stage, targets: captured ? [captured.memberId] : [] };
 }
 
 // Run under the channel lock, in the same transaction that writes the next job.
@@ -144,29 +307,31 @@ export async function advanceProjectTask(
 ) {
   const task = thread.metadata?.projectTask;
   if (!task || task.requestId !== requestId || task.owner !== speaker) return;
-  let [stage, target] = next(task, reply.content);
+  const transition = next(task, reply.content);
+  let { role, stage } = transition;
   if (reply.kind === 'ask' || reply.metadata?.ask) {
+    role = undefined;
     stage = 'blocked';
-    target = undefined;
   }
-  if (target && hops > limit) {
+  if (role && hops > limit) {
+    role = undefined;
     stage = 'limit';
-    target = undefined;
   }
+  const target = role ? task[role] : undefined;
   if (target && !(await team(tx, thread.channelId)).some((m) => m.id === target)) {
+    role = undefined;
     stage = 'blocked';
-    target = undefined;
   }
   await save(tx, thread, {
     ...task,
     stage,
-    owner: target ?? speaker,
-    hops: target ? hops : task.hops,
+    owner: role && target ? target : speaker,
+    hops: role && target ? hops : task.hops,
     limit,
     requestId: reply.id,
     updatedAt: new Date().toISOString(),
   });
-  return { targets: target ? [target] : [], stage };
+  return { targets: role && target ? [target] : [], stage };
 }
 
 export async function failProjectTask(

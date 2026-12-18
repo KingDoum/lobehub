@@ -205,6 +205,41 @@ export interface ChannelProjectTask {
   updatedAt: string;
 }
 
+export type ChannelProjectTaskRole = 'engineer' | 'auditor' | 'lead';
+
+/**
+ * The project handoff decided while an Agent reply was published. Recovery may retry delivery,
+ * but it must not decide the role, stage or budget again from the roster that happens to exist
+ * later.
+ */
+export type ChannelProjectTaskRouteSnapshot =
+  | { state: 'inapplicable' }
+  | {
+      expected: {
+        hops: number;
+        limit: number;
+        owner: string;
+        ownerAgentId: string;
+        replyHops: number;
+        requestId: string;
+        stage: ChannelProjectTask['stage'];
+        taskLimit: number;
+      };
+      result: {
+        hops: number;
+        limit: number;
+        owner: string;
+        requestId: string;
+        stage: ChannelProjectTask['stage'];
+      };
+      state: 'ready';
+      target: {
+        agentId: string;
+        memberId: string;
+        role: ChannelProjectTaskRole;
+      } | null;
+    };
+
 /** Free-form Thread state that does not need its own column. */
 export type ChannelThreadMetadata = Record<string, unknown> & {
   projectKey?: string;
@@ -255,6 +290,8 @@ export type ChannelMessageMetadata = Record<string, unknown> & {
   mentionDelivery?: 'delivered' | 'pending' | 'stopped';
   /** Member ids resolved from the reply text when the pending delivery was recorded. */
   mentionDeliveryTargets?: string[];
+  /** Project protocol decision frozen at publication, before any delayed delivery is retried. */
+  projectTaskRoute?: ChannelProjectTaskRouteSnapshot;
   /**
    * Present on the reminder posted when automatic recovery cannot continue. Its job is not
    * allowed to notify the commander again after it exhausts, so failures cannot form a wake loop.

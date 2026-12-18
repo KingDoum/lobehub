@@ -56,6 +56,7 @@ import {
   pendingReplyMentionDeliveries as findPendingReplyMentionDeliveries,
   recordMentions,
   recoverReplyMentionDelivery as recoverReplyMentionDeliveryInTransaction,
+  snapshotPendingProjectRoute,
   snapshotReplyMentionTargets,
 } from './replyMentionDelivery';
 import { channelMentionHopLimit, replyMentionHops } from './replyMentions';
@@ -627,6 +628,21 @@ export class ChannelExecutionRepository {
           routingStatus: 'reply',
           threadId: job.threadId,
         }));
+      if (mentionDelivery) {
+        const projectTaskRoute = await snapshotPendingProjectRoute(
+          tx,
+          channel,
+          reply,
+          job.memberId,
+        );
+        if (projectTaskRoute) {
+          reply.metadata = { ...reply.metadata, projectTaskRoute };
+          await tx
+            .update(channelMessages)
+            .set({ metadata: reply.metadata })
+            .where(eq(channelMessages.id, reply.id));
+        }
+      }
       await tx
         .update(channelJobs)
         .set({

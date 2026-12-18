@@ -190,7 +190,7 @@ describe('Reply mention delivery recovery', () => {
     expect(claimed.filter((row) => row.targetId === betaJob.id)).toHaveLength(1);
   });
 
-  it('binds a pending mention to the publication-time member instead of a same-name replacement', async () => {
+  it('stops a pending mention when its publication-time member is no longer active', async () => {
     const team = await fixture.createTeamChannel();
     const author = await fixture.addAgent(team.channel.id, 'Author');
     const original = await fixture.addAgent(team.channel.id, 'Target');
@@ -211,11 +211,11 @@ describe('Reply mention delivery recovery', () => {
         team.channel.id,
         replyId,
       ),
-    ).toMatchObject({ woke: false });
+    ).toMatchObject({ state: 'stopped', woke: false });
 
     expect(await messageById(replyId)).toMatchObject({
-      mentions: [original.id],
-      metadata: { mentionDelivery: 'delivered' },
+      mentions: [],
+      metadata: { mentionDelivery: 'stopped' },
     });
     expect(await jobsOf(db, replyId)).toEqual([]);
     expect(
