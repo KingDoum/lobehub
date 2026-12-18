@@ -2,7 +2,7 @@
 import './ChannelCoordinator';
 
 import type { LobeChatDatabase } from '@lobechat/database';
-import { and, asc, eq, lt, min, or } from 'drizzle-orm';
+import { and, asc, eq, lt, min, or, sql } from 'drizzle-orm';
 import pMap from 'p-map';
 
 import { channelJobs, channelMessages } from '@/database/schemas';
@@ -34,7 +34,16 @@ export const recoverChannels = async (db: LobeChatDatabase) => {
       .select({ channelId: channelMessages.channelId })
       .from(channelMessages)
       .where(
-        and(eq(channelMessages.routingStatus, 'pending'), lt(channelMessages.createdAt, cutoff)),
+        and(
+          lt(channelMessages.createdAt, cutoff),
+          or(
+            eq(channelMessages.routingStatus, 'pending'),
+            and(
+              eq(channelMessages.routingStatus, 'reply'),
+              sql`${channelMessages.metadata}->>'mentionDelivery' = 'pending'`,
+            ),
+          ),
+        ),
       )
       .groupBy(channelMessages.channelId)
       .orderBy(asc(min(channelMessages.createdAt)))

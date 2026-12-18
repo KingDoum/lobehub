@@ -253,6 +253,8 @@ export type ChannelMessageMetadata = Record<string, unknown> & {
    * a failed hand-off; `stopped` permanently fences a cancelled or otherwise invalidated reply.
    */
   mentionDelivery?: 'pending' | 'stopped';
+  /** Member ids resolved from the reply text when the pending delivery was recorded. */
+  mentionDeliveryTargets?: string[];
   /**
    * Present on the reminder posted when automatic recovery cannot continue. Its job is not
    * allowed to notify the commander again after it exhausts, so failures cannot form a wake loop.

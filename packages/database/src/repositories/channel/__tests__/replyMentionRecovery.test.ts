@@ -11,6 +11,7 @@ import {
   channelThreads,
 } from '../../../schemas';
 import { ChannelExecutionRepository } from '..';
+import { ChannelRecoveryExecutionRepository } from '../recoveryRepository';
 import { createChannelFixture, jobsOf, lease } from './testUtils';
 
 const db = await getTestDB();
@@ -189,6 +190,48 @@ describe('Reply mention delivery recovery', () => {
     expect(claimed.filter((row) => row.targetId === betaJob.id)).toHaveLength(1);
   });
 
+  it('binds a pending mention to the publication-time member instead of a same-name replacement', async () => {
+    const team = await fixture.createTeamChannel();
+    const author = await fixture.addAgent(team.channel.id, 'Author');
+    const original = await fixture.addAgent(team.channel.id, 'Target');
+    const request = await team.asOwner.send(team.channel.id, {
+      content: '@Author investigate',
+      mentions: [author.id],
+      requestKey: crypto.randomUUID(),
+      routing: 'fallback',
+    });
+    const [job] = await jobsOf(db, request.id);
+    const replyId = await publishReply(team.channel.id, job.id, '@Target verify the result');
+
+    await team.asOwner.removeMember(team.channel.id, original.id);
+    const replacement = await fixture.addAgent(team.channel.id, 'Target');
+
+    expect(
+      await new ChannelExecutionRepository(db).recoverReplyMentionDelivery(
+        team.channel.id,
+        replyId,
+      ),
+    ).toMatchObject({ woke: false });
+
+    expect(await messageById(replyId)).toMatchObject({
+      mentions: [original.id],
+      metadata: {},
+    });
+    expect(await jobsOf(db, replyId)).toEqual([]);
+    expect(
+      await db
+        .select()
+        .from(channelAudit)
+        .where(
+          and(
+            eq(channelAudit.channelId, team.channel.id),
+            eq(channelAudit.targetId, replacement.id),
+            eq(channelAudit.event, 'run_claimed'),
+          ),
+        ),
+    ).toHaveLength(0);
+  });
+
   it('only re-wakes jobs when the pending reply already has every mention task', async () => {
     const team = await fixture.createTeamChannel();
     const author = await fixture.addAgent(team.channel.id, 'Author');
@@ -337,6 +380,85 @@ describe('Reply mention delivery recovery', () => {
           ),
         ),
     ).toEqual([]);
+  });
+
+  it('recovers the same engineer job twice before it actively asks for help without another human message', async () => {
+    const team = await fixture.createTeamChannel();
+    const engineer = await fixture.addAgent(team.channel.id, 'Engineer');
+    const lead = await fixture.addAgent(team.channel.id, 'Lead');
+    const recovery = new ChannelRecoveryExecutionRepository(db);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-18T00:00:00.000Z'));
+
+    const initial = await team.asOwner.send(team.channel.id, {
+      content: '@Engineer fix the failing sync',
+      mentions: [engineer.id],
+      requestKey: crypto.randomUUID(),
+      routing: 'fallback',
+    });
+    const [engineerJob] = await jobsOf(db, initial.id);
+    await execution.claim(team.channel.id, engineerJob.id, lease);
+    await execution.accepted(team.channel.id, engineerJob.id);
+    await execution.fail(team.channel.id, engineerJob.id, { message: 'first repair failed' });
+    await execution.releaseWriter(team.channel.id, engineerJob.id);
+    await recovery.scheduleRecovery(team.channel.id, engineerJob.id, {
+      delaysMs: [1000],
+      failure: { message: 'first repair failed' },
+      maxAttempts: 1,
+    });
+
+    vi.setSystemTime(new Date(Date.now() + 1000));
+    const retried = await execution.claim(team.channel.id, engineerJob.id, lease);
+    expect(retried?.job).toMatchObject({
+      id: engineerJob.id,
+      memberId: engineer.id,
+      recoveryAttempt: 1,
+    });
+    await execution.accepted(team.channel.id, engineerJob.id);
+    await execution.saveDraft(
+      team.channel.id,
+      engineerJob.id,
+      '@Lead two repair attempts failed, decide',
+    );
+    const help = await execution.publish(team.channel.id, engineerJob.id);
+    await execution.releaseWriter(team.channel.id, engineerJob.id);
+    await recoverAcrossRestarts(team.channel.id, help);
+
+    const [helpJob] = await jobsOf(db, help);
+    expect(helpJob).toMatchObject({ memberId: lead.id, status: 'queued' });
+    await execution.claim(team.channel.id, helpJob.id, lease);
+    await execution.accepted(team.channel.id, helpJob.id);
+    await execution.saveDraft(team.channel.id, helpJob.id, '@Engineer recover the original thread');
+    const decision = await execution.publish(team.channel.id, helpJob.id);
+    await execution.releaseWriter(team.channel.id, helpJob.id);
+    await recoverAcrossRestarts(team.channel.id, decision);
+
+    const [recoveryJob] = await jobsOf(db, decision);
+    expect(recoveryJob).toMatchObject({ memberId: engineer.id, status: 'queued' });
+    expect(await execution.claim(team.channel.id, recoveryJob.id, lease)).not.toBeNull();
+
+    const allJobs = await db
+      .select()
+      .from(channelJobs)
+      .where(eq(channelJobs.channelId, team.channel.id));
+    expect(allJobs).toHaveLength(3);
+    const claims = await db
+      .select()
+      .from(channelAudit)
+      .where(
+        and(eq(channelAudit.channelId, team.channel.id), eq(channelAudit.event, 'run_claimed')),
+      );
+    expect(claims.filter((claim) => claim.targetId === engineerJob.id)).toHaveLength(2);
+    expect(claims.filter((claim) => claim.targetId === helpJob.id)).toHaveLength(1);
+    expect(claims.filter((claim) => claim.targetId === recoveryJob.id)).toHaveLength(1);
+    expect(
+      (
+        await db
+          .select()
+          .from(channelMessages)
+          .where(eq(channelMessages.channelId, team.channel.id))
+      ).filter((message) => message.userId === fixture.ownerId),
+    ).toHaveLength(1);
   });
 
   it('stops pending delivery after cancellation and does not revive it after restart', async () => {

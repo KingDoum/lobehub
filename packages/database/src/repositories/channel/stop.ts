@@ -157,7 +157,7 @@ export const stopScope = async (
     ? await tx
         .update(channelMessages)
         .set({
-          metadata: sql`coalesce(${channelMessages.metadata}, '{}'::jsonb) || '{"mentionDelivery":"stopped"}'::jsonb`,
+          metadata: sql`(coalesce(${channelMessages.metadata}, '{}'::jsonb) - 'mentionDeliveryTargets') || '{"mentionDelivery":"stopped"}'::jsonb`,
         })
         .where(
           and(

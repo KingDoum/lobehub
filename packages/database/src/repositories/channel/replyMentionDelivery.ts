@@ -50,7 +50,7 @@ const clearPendingMentionDelivery = async (tx: Transaction, messageId: string) =
   await tx
     .update(channelMessages)
     .set({
-      metadata: sql`coalesce(${channelMessages.metadata}, '{}'::jsonb) - 'mentionDelivery'`,
+      metadata: sql`coalesce(${channelMessages.metadata}, '{}'::jsonb) - 'mentionDelivery' - 'mentionDeliveryTargets'`,
     })
     .where(
       and(
@@ -69,7 +69,7 @@ const stopMentionDelivery = async (
   await tx
     .update(channelMessages)
     .set({
-      metadata: sql`coalesce(${channelMessages.metadata}, '{}'::jsonb) || '{"mentionDelivery":"stopped"}'::jsonb`,
+      metadata: sql`(coalesce(${channelMessages.metadata}, '{}'::jsonb) - 'mentionDeliveryTargets') || '{"mentionDelivery":"stopped"}'::jsonb`,
     })
     .where(eq(channelMessages.id, messageId));
   await audit(tx, channelId, 'reply_mention_delivery_stopped', messageId, { reason });
@@ -86,6 +86,17 @@ export const mentionSource = async (tx: Transaction, channelId: string, messageI
   return row;
 };
 
+/** Resolve explicit targets once, while the reply is published and its roster is still current. */
+export const snapshotReplyMentionTargets = async (
+  tx: Transaction,
+  channelId: string,
+  content: string,
+  speakerMemberId: string,
+) =>
+  findTextMentions(content, await queryMentionRoster(tx, channelId)).filter(
+    (id) => id !== speakerMemberId,
+  );
+
 /**
  * Records the members an Agent's message names (`@Name` in its text) on it, and queues the
  * mentioned Agents on it for `requesterMemberId`, unless the Channel is a conversation between
@@ -96,6 +107,7 @@ export const recordMentions = async (
   row: MentionRow,
   input: {
     hops: number;
+    mentionTargets?: string[];
     request?: {
       agentId: string | null;
       id: string;
@@ -139,7 +151,9 @@ export const recordMentions = async (
       : undefined;
   const mentions =
     transfer?.targets ??
-    findTextMentions(reply.content, members).filter((id) => id !== input.speakerMemberId);
+    (input.mentionTargets ?? findTextMentions(reply.content, members)).filter(
+      (id) => id !== input.speakerMemberId,
+    );
   const track = !reply.threadId && tracksDiscussion(channel);
   if (!mentions.length && !track && !thread) return none;
 
@@ -432,6 +446,7 @@ export const deliverReplyMentions = async (
     .where(and(eq(channelJobs.channelId, channelId), eq(channelJobs.messageId, replyMessageId)));
   const delivery = await recordMentions(tx, row, {
     hops,
+    mentionTargets: row.reply.metadata?.mentionDeliveryTargets,
     request,
     root:
       typeof request?.metadata?.discussionRoot === 'string'

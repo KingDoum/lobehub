@@ -56,6 +56,7 @@ import {
   pendingReplyMentionDeliveries as findPendingReplyMentionDeliveries,
   recordMentions,
   recoverReplyMentionDelivery as recoverReplyMentionDeliveryInTransaction,
+  snapshotReplyMentionTargets,
 } from './replyMentionDelivery';
 import { channelMentionHopLimit, replyMentionHops } from './replyMentions';
 import type { ChannelRoutingDecision } from './routing';
@@ -586,6 +587,9 @@ export class ChannelExecutionRepository {
       // still be able to cancel routing after the completed job has released its writer.
       const pending = !job.threadId && !job.manifest?.roundtable && tracksDiscussion(channel);
       const mentionDelivery = options.recoverReplyMentions ? 'pending' : undefined;
+      const mentionDeliveryTargets = mentionDelivery
+        ? await snapshotReplyMentionTargets(tx, channelId, job.draft, job.memberId)
+        : undefined;
       const published = {
         // Cards keep a text form after the reply's own words, read by everything that can't
         // draw them (previews, notifications, an Agent reading history); views show only the body.
@@ -603,6 +607,9 @@ export class ChannelExecutionRepository {
           metadata: {
             ...(pending && { discussionRouting: 'pending' }),
             ...(mentionDelivery && { mentionDelivery }),
+            ...(mentionDelivery && {
+              mentionDeliveryTargets: mentionDeliveryTargets ?? [],
+            }),
             ...(ask && { ask }),
             ...(surfaces.length > 0 && { surfaces, surfacesBodyLength: body.length }),
           },
