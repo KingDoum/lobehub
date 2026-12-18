@@ -380,6 +380,92 @@ describe('Reply mention delivery recovery', () => {
     },
   );
 
+  it.each([
+    ['missing', 'original_request_missing'],
+    ['deleted', 'original_request_deleted'],
+    ['changed', 'original_request_changed'],
+  ] as const)(
+    'stops ordinary mention recovery when its original request is %s',
+    async (change, reason) => {
+      const team = await fixture.createTeamChannel();
+      const author = await fixture.addAgent(team.channel.id, 'Author');
+      await fixture.addAgent(team.channel.id, 'Target');
+      const request = await team.asOwner.send(team.channel.id, {
+        content: '@Author investigate',
+        mentions: [author.id],
+        requestKey: crypto.randomUUID(),
+        routing: 'fallback',
+      });
+      const [job] = await jobsOf(db, request.id);
+      const replyId = await publishReply(team.channel.id, job.id, '@Target verify the result');
+      const claimsBefore = (
+        await db
+          .select()
+          .from(channelAudit)
+          .where(
+            and(eq(channelAudit.channelId, team.channel.id), eq(channelAudit.event, 'run_claimed')),
+          )
+      ).length;
+
+      if (change === 'missing') {
+        await db
+          .update(channelMessages)
+          .set({ replyToId: null })
+          .where(eq(channelMessages.id, replyId));
+      } else if (change === 'deleted') {
+        await db
+          .update(channelMessages)
+          .set({ metadata: { deletedAt: new Date().toISOString() } })
+          .where(eq(channelMessages.id, request.id));
+      } else {
+        const other = await team.asOwner.send(team.channel.id, {
+          content: 'Another request',
+          requestKey: crypto.randomUUID(),
+          routing: 'fallback',
+        });
+        await db
+          .update(channelMessages)
+          .set({ replyToId: other.id })
+          .where(eq(channelMessages.id, replyId));
+      }
+
+      expect(
+        await new ChannelExecutionRepository(db).recoverReplyMentionDelivery(
+          team.channel.id,
+          replyId,
+        ),
+      ).toMatchObject({ state: 'stopped', woke: false });
+
+      expect(await jobsOf(db, replyId)).toEqual([]);
+      expect((await messageById(replyId)).metadata?.mentionDelivery).toBe('stopped');
+      expect(
+        await db
+          .select()
+          .from(channelAudit)
+          .where(
+            and(
+              eq(channelAudit.channelId, team.channel.id),
+              eq(channelAudit.targetId, replyId),
+              eq(channelAudit.event, 'reply_mention_delivery_stopped'),
+            ),
+          ),
+      ).toEqual([expect.objectContaining({ details: expect.objectContaining({ reason }) })]);
+      expect(
+        (
+          await db
+            .select()
+            .from(channelAudit)
+            .where(
+              and(
+                eq(channelAudit.channelId, team.channel.id),
+                eq(channelAudit.event, 'run_claimed'),
+              ),
+            )
+        ).length,
+      ).toBe(claimsBefore);
+    },
+  );
+
   it('only re-wakes jobs when the pending reply already has every mention task', async () => {
     const team = await fixture.createTeamChannel();
     const author = await fixture.addAgent(team.channel.id, 'Author');

@@ -222,6 +222,137 @@ describe('project reply mention recovery', () => {
     expect(await jobsOf(db, replyId)).toEqual([]);
   });
 
+  it('rejects an inapplicable project snapshot that retains ready-only fields', async () => {
+    const { team, replyId } = await publishProjectHandoff();
+    const message = await messageById(replyId);
+    const snapshot = message.metadata!.projectTaskRoute!;
+    expect(snapshot.state).toBe('ready');
+    const claimsBefore = (
+      await db
+        .select()
+        .from(channelAudit)
+        .where(
+          and(eq(channelAudit.channelId, team.channel.id), eq(channelAudit.event, 'run_claimed')),
+        )
+    ).length;
+    await db
+      .update(channelMessages)
+      .set({
+        metadata: {
+          ...message.metadata,
+          projectTaskRoute: { ...snapshot, state: 'inapplicable' },
+        },
+      })
+      .where(eq(channelMessages.id, replyId));
+
+    expect(await recover(team.channel.id, replyId)).toMatchObject({
+      state: 'stopped',
+      woke: false,
+    });
+    expect(await jobsOf(db, replyId)).toEqual([]);
+    expect(
+      await db
+        .select()
+        .from(channelAudit)
+        .where(
+          and(eq(channelAudit.channelId, team.channel.id), eq(channelAudit.event, 'run_claimed')),
+        ),
+    ).toHaveLength(claimsBefore);
+    expect(
+      await db
+        .select()
+        .from(channelAudit)
+        .where(
+          and(
+            eq(channelAudit.channelId, team.channel.id),
+            eq(channelAudit.targetId, replyId),
+            eq(channelAudit.event, 'reply_mention_delivery_stopped'),
+          ),
+        ),
+    ).toEqual([
+      expect.objectContaining({
+        details: expect.objectContaining({ reason: 'invalid_project_route_snapshot' }),
+      }),
+    ]);
+  });
+
+  it.each([
+    ['deleted', 'original_request_deleted'],
+    ['changed', 'original_request_changed'],
+  ] as const)(
+    'does not downgrade a contradictory project snapshot when its original request is %s',
+    async (change, reason) => {
+      const { team, replyId, request } = await publishProjectHandoff();
+      const message = await messageById(replyId);
+      const snapshot = message.metadata!.projectTaskRoute!;
+      const claimsBefore = (
+        await db
+          .select()
+          .from(channelAudit)
+          .where(
+            and(eq(channelAudit.channelId, team.channel.id), eq(channelAudit.event, 'run_claimed')),
+          )
+      ).length;
+      await db
+        .update(channelMessages)
+        .set({
+          metadata: {
+            ...message.metadata,
+            projectTaskRoute: { ...snapshot, state: 'inapplicable' },
+          },
+        })
+        .where(eq(channelMessages.id, replyId));
+
+      if (change === 'deleted') {
+        await db
+          .update(channelMessages)
+          .set({ metadata: { deletedAt: new Date().toISOString() } })
+          .where(eq(channelMessages.id, request.id));
+      } else {
+        const other = await team.asOwner.send(team.channel.id, {
+          content: 'Another request',
+          requestKey: crypto.randomUUID(),
+          routing: 'fallback',
+        });
+        await db
+          .update(channelMessages)
+          .set({ replyToId: other.id })
+          .where(eq(channelMessages.id, replyId));
+      }
+
+      expect(await recover(team.channel.id, replyId)).toMatchObject({
+        state: 'stopped',
+        woke: false,
+      });
+      expect(await jobsOf(db, replyId)).toEqual([]);
+      expect(
+        (
+          await db
+            .select()
+            .from(channelAudit)
+            .where(
+              and(
+                eq(channelAudit.channelId, team.channel.id),
+                eq(channelAudit.event, 'run_claimed'),
+              ),
+            )
+        ).length,
+      ).toBe(claimsBefore);
+      expect(
+        await db
+          .select()
+          .from(channelAudit)
+          .where(
+            and(
+              eq(channelAudit.channelId, team.channel.id),
+              eq(channelAudit.targetId, replyId),
+              eq(channelAudit.event, 'reply_mention_delivery_stopped'),
+            ),
+          ),
+      ).toEqual([expect.objectContaining({ details: expect.objectContaining({ reason }) })]);
+    },
+  );
+
   it('does not deliver a project handoff after its owner changes', async () => {
     const { team, auditor, replyId, thread } = await publishProjectHandoff();
     const task = thread.metadata!.projectTask!;

@@ -395,12 +395,16 @@ const stage = (value: unknown): value is ChannelProjectTask['stage'] =>
   typeof value === 'string' && projectStages.has(value);
 const role = (value: unknown): value is ChannelProjectTaskRole =>
   typeof value === 'string' && projectRoles.has(value);
+const exactKeys = (value: Record<string, unknown>, keys: readonly string[]) =>
+  Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 
 const projectRouteSnapshot = (value: unknown): ChannelProjectTaskRouteSnapshot | undefined => {
   if (!value || typeof value !== 'object') return;
   const snapshot = value as Record<string, unknown>;
-  if (snapshot.state === 'inapplicable') return { state: 'inapplicable' };
-  if (snapshot.state !== 'ready') return;
+  if (snapshot.state === 'inapplicable')
+    return exactKeys(snapshot, ['state']) ? { state: 'inapplicable' } : undefined;
+  if (snapshot.state !== 'ready' || !exactKeys(snapshot, ['expected', 'result', 'state', 'target']))
+    return;
 
   const expected = snapshot.expected as Record<string, unknown> | undefined;
   const result = snapshot.result as Record<string, unknown> | undefined;
@@ -424,9 +428,24 @@ const projectRouteSnapshot = (value: unknown): ChannelProjectTaskRouteSnapshot |
   )
     return;
   if (
+    !exactKeys(expected as Record<string, unknown>, [
+      'hops',
+      'limit',
+      'owner',
+      'ownerAgentId',
+      'replyHops',
+      'requestId',
+      'stage',
+      'taskLimit',
+    ]) ||
+    !exactKeys(result as Record<string, unknown>, ['hops', 'limit', 'owner', 'requestId', 'stage'])
+  )
+    return;
+  if (
     target !== null &&
     (!target ||
       typeof target !== 'object' ||
+      !exactKeys(target, ['agentId', 'memberId', 'role']) ||
       !memberId(target.memberId) ||
       !nonemptyString(target.agentId) ||
       !role(target.role))
@@ -501,6 +520,22 @@ export const deliverReplyMentions = async (
   let mentionTargets: string[] | undefined;
   let projectPolicy: Awaited<ReturnType<typeof threadPolicy>>;
   let projectSnapshot: ChannelProjectTaskRouteSnapshot | undefined;
+  let publicationJob:
+    | {
+        memberId: string;
+        messageId: string;
+        requesterMemberId: string;
+      }
+    | undefined;
+  let request:
+    | {
+        agentId: string | null;
+        id: string;
+        mentions: string[];
+        metadata: ChannelMessageItem['metadata'];
+        routingStatus: string;
+      }
+    | undefined;
   if (isPending) {
     const reason = await terminalReason(tx, row.channel, row);
     if (reason) {
@@ -538,6 +573,55 @@ export const deliverReplyMentions = async (
       return { ...none, recoveryState: 'stopped' };
     }
     mentionTargets = targets;
+
+    [publicationJob] = await tx
+      .select({
+        memberId: channelJobs.memberId,
+        messageId: channelJobs.messageId,
+        requesterMemberId: channelJobs.requesterMemberId,
+      })
+      .from(channelJobs)
+      .where(
+        and(
+          eq(channelJobs.channelId, channelId),
+          eq(channelJobs.publishedMessageId, replyMessageId),
+        ),
+      )
+      .limit(1);
+    if (!publicationJob) {
+      await stopMentionDelivery(tx, channelId, replyMessageId, 'job_missing');
+      return { ...none, recoveryState: 'stopped' };
+    }
+    const requestReason = !row.reply.replyToId
+      ? 'original_request_missing'
+      : row.reply.replyToId !== publicationJob.messageId
+        ? 'original_request_changed'
+        : undefined;
+    if (requestReason) {
+      await stopMentionDelivery(tx, channelId, replyMessageId, requestReason);
+      return { ...none, recoveryState: 'stopped' };
+    }
+    [request] = await tx
+      .select({
+        agentId: channelMessages.agentId,
+        id: channelMessages.id,
+        mentions: channelMessages.mentions,
+        metadata: channelMessages.metadata,
+        routingStatus: channelMessages.routingStatus,
+      })
+      .from(channelMessages)
+      .where(
+        and(eq(channelMessages.channelId, channelId), eq(channelMessages.id, row.reply.replyToId)),
+      )
+      .limit(1);
+    if (!request) {
+      await stopMentionDelivery(tx, channelId, replyMessageId, 'original_request_missing');
+      return { ...none, recoveryState: 'stopped' };
+    }
+    if (channelMessageDeletedAt(request.metadata)) {
+      await stopMentionDelivery(tx, channelId, replyMessageId, 'original_request_deleted');
+      return { ...none, recoveryState: 'stopped' };
+    }
 
     projectPolicy = await threadPolicy(tx, row.channel, row.reply);
     if (projectPolicy?.project) {
@@ -577,39 +661,42 @@ export const deliverReplyMentions = async (
     return none;
   }
 
-  const [job] = await tx
-    .select({
-      memberId: channelJobs.memberId,
-      requesterMemberId: channelJobs.requesterMemberId,
-    })
-    .from(channelJobs)
-    .where(
-      and(eq(channelJobs.channelId, channelId), eq(channelJobs.publishedMessageId, replyMessageId)),
-    )
-    .limit(1);
-  if (!job) {
+  if (!publicationJob) {
+    [publicationJob] = await tx
+      .select({
+        memberId: channelJobs.memberId,
+        messageId: channelJobs.messageId,
+        requesterMemberId: channelJobs.requesterMemberId,
+      })
+      .from(channelJobs)
+      .where(
+        and(
+          eq(channelJobs.channelId, channelId),
+          eq(channelJobs.publishedMessageId, replyMessageId),
+        ),
+      )
+      .limit(1);
+  }
+  if (!publicationJob) {
     if (isPending) await stopMentionDelivery(tx, channelId, replyMessageId, 'job_missing');
     return { ...none, ...(isPending && { recoveryState: 'stopped' as const }) };
   }
 
-  const [request] = row.reply.replyToId
-    ? await tx
-        .select({
-          agentId: channelMessages.agentId,
-          id: channelMessages.id,
-          mentions: channelMessages.mentions,
-          metadata: channelMessages.metadata,
-          routingStatus: channelMessages.routingStatus,
-        })
-        .from(channelMessages)
-        .where(
-          and(
-            eq(channelMessages.channelId, channelId),
-            eq(channelMessages.id, row.reply.replyToId),
-          ),
-        )
-        .limit(1)
-    : [];
+  if (!request && row.reply.replyToId) {
+    [request] = await tx
+      .select({
+        agentId: channelMessages.agentId,
+        id: channelMessages.id,
+        mentions: channelMessages.mentions,
+        metadata: channelMessages.metadata,
+        routingStatus: channelMessages.routingStatus,
+      })
+      .from(channelMessages)
+      .where(
+        and(eq(channelMessages.channelId, channelId), eq(channelMessages.id, row.reply.replyToId)),
+      )
+      .limit(1);
+  }
   if (row.reply.metadata?.discussionRouting === 'stopped') {
     if (isPending) await stopMentionDelivery(tx, channelId, replyMessageId, 'discussion_stopped');
     return { ...none, ...(isPending && { recoveryState: 'stopped' as const }) };
@@ -645,7 +732,7 @@ export const deliverReplyMentions = async (
         hops,
         limit: projectPolicy.limit,
         snapshot: projectSnapshot,
-        speaker: job.memberId,
+        speaker: publicationJob.memberId,
       });
       if (!applied.ok) {
         await stopMentionDelivery(tx, channelId, replyMessageId, applied.reason);
@@ -667,8 +754,8 @@ export const deliverReplyMentions = async (
       typeof request?.metadata?.discussionRoot === 'string'
         ? request.metadata.discussionRoot
         : (row.reply.replyToId ?? undefined),
-    requesterMemberId: job.requesterMemberId,
-    speakerMemberId: job.memberId,
+    requesterMemberId: publicationJob.requesterMemberId,
+    speakerMemberId: publicationJob.memberId,
     projectDelivery,
   });
   const existingAfter = await tx
