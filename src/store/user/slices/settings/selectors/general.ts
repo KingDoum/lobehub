@@ -59,6 +59,14 @@ const interfaceDensity = (s: UserStore): InterfaceDensity =>
 const workflowStreamingExpandLevel = (s: UserStore) =>
   generalConfig(s).expandWorkflowWhileStreaming ? 'full' : 'collapsed';
 
+/** The page-level pet is opt-in so it never starts making background requests by default. */
+const desktopPetEnabled = (s: UserStore) => generalConfig(s).desktopPetEnabled ?? false;
+const desktopPetCelebrate = (s: UserStore) => generalConfig(s).desktopPetCelebrate ?? true;
+const desktopPetShowAgentNames = (s: UserStore) =>
+  generalConfig(s).desktopPetShowAgentNames ?? false;
+const desktopPetShowTopicTitles = (s: UserStore) =>
+  generalConfig(s).desktopPetShowTopicTitles ?? false;
+
 /** What a message sent during a run does; defaults to steer. */
 const followUpBehavior = (s: UserStore): FollowUpBehavior =>
   generalConfig(s).followUpBehavior ?? DEFAULT_FOLLOW_UP_BEHAVIOR;
@@ -70,6 +78,10 @@ const restartUnsteerableRun = (s: UserStore): boolean =>
 export const userGeneralSettingsSelectors = {
   animationMode,
   config: generalConfig,
+  desktopPetCelebrate,
+  desktopPetEnabled,
+  desktopPetShowAgentNames,
+  desktopPetShowTopicTitles,
   enableAutoScrollOnStreaming,
   enableMessageLinkIcon,
   enablePasteAutoConvert,

@@ -66,6 +66,36 @@ describe('settingsSelectors', () => {
     });
   });
 
+  describe('desktop pet privacy', () => {
+    it('keeps feature requests and identifying labels off until explicitly enabled', () => {
+      expect(userGeneralSettingsSelectors.desktopPetEnabled(initialState as UserStore)).toBe(false);
+      expect(userGeneralSettingsSelectors.desktopPetShowAgentNames(initialState as UserStore)).toBe(
+        false,
+      );
+      expect(
+        userGeneralSettingsSelectors.desktopPetShowTopicTitles(initialState as UserStore),
+      ).toBe(false);
+    });
+
+    it('uses explicit account choices when present', () => {
+      const s = merge(initialState, {
+        settings: {
+          general: {
+            desktopPetCelebrate: false,
+            desktopPetEnabled: true,
+            desktopPetShowAgentNames: true,
+            desktopPetShowTopicTitles: true,
+          },
+        },
+      }) as unknown as UserStore;
+
+      expect(userGeneralSettingsSelectors.desktopPetEnabled(s)).toBe(true);
+      expect(userGeneralSettingsSelectors.desktopPetCelebrate(s)).toBe(false);
+      expect(userGeneralSettingsSelectors.desktopPetShowAgentNames(s)).toBe(true);
+      expect(userGeneralSettingsSelectors.desktopPetShowTopicTitles(s)).toBe(true);
+    });
+  });
+
   describe('interfaceDensity', () => {
     it('defaults to compact when unset', () => {
       expect(userGeneralSettingsSelectors.interfaceDensity(initialState as UserStore)).toBe(

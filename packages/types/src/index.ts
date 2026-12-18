@@ -39,6 +39,7 @@ export * from './creds';
 export * from './dashboard';
 export * from './dataExport';
 export * from './dbMigration';
+export * from './desktopPet';
 export * from './device';
 export * from './deviceAgentCredential';
 export * from './deviceFilePreviewFailure';

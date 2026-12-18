@@ -1,0 +1,153 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { App } from '@/core/App';
+
+import DesktopPetWindowCtr from '../DesktopPetWindowCtr';
+
+const mocks = vi.hoisted(() => {
+  const browserWindow = {
+    destroy: vi.fn(),
+    getBounds: vi.fn(() => ({ height: 96, width: 96, x: 1808, y: 968 })),
+    hide: vi.fn(),
+    isDestroyed: vi.fn(() => false),
+    loadURL: vi.fn(async (_url: string): Promise<void> => {}),
+    on: vi.fn(),
+    once: vi.fn(),
+    setAlwaysOnTop: vi.fn(),
+    setBounds: vi.fn(),
+    setVisibleOnAllWorkspaces: vi.fn(),
+    showInactive: vi.fn(),
+    webContents: { setWindowOpenHandler: vi.fn() },
+  };
+  const BrowserWindow = vi.fn(function () {
+    return browserWindow;
+  });
+
+  return { BrowserWindow, browserWindow };
+});
+
+vi.mock('electron', () => ({
+  BrowserWindow: mocks.BrowserWindow,
+  ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
+  screen: {
+    getDisplayNearestPoint: () => ({ workArea: { height: 1080, width: 1920, x: 0, y: 0 } }),
+    getPrimaryDisplay: () => ({ workArea: { height: 1080, width: 1920, x: 0, y: 0 } }),
+  },
+}));
+vi.mock('@/const/dir', () => ({ preloadDir: '/preload' }));
+vi.mock('@/utils/logger', () => ({ createLogger: () => ({ error: vi.fn() }) }));
+vi.mock('@/utils/system-language', () => ({ resolveUILocale: () => 'en-US' }));
+
+const mainWindow = {
+  broadcast: vi.fn(),
+  browserWindow: { focus: vi.fn() },
+  show: vi.fn(),
+};
+
+const app = {
+  browserManager: { getMainWindow: () => mainWindow },
+  buildRendererUrl: async (path: string) => `app://renderer${path}`,
+  storeManager: { get: () => 'auto' },
+} as unknown as App;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.browserWindow.isDestroyed.mockReturnValue(false);
+});
+
+describe('DesktopPetWindowCtr', () => {
+  it('creates a frameless transparent always-on-top window with the current privacy config', async () => {
+    const controller = new DesktopPetWindowCtr(app);
+
+    expect(
+      controller.configure({
+        allowCelebration: false,
+        enabled: true,
+        includeAgentName: false,
+        includeTopicTitle: true,
+      }),
+    ).toEqual({ visible: true });
+    await vi.waitFor(() => expect(mocks.browserWindow.loadURL).toHaveBeenCalled());
+
+    expect(mocks.BrowserWindow).toHaveBeenCalledWith(
+      expect.objectContaining({
+        alwaysOnTop: true,
+        frame: false,
+        skipTaskbar: true,
+        transparent: true,
+      }),
+    );
+    expect(mocks.browserWindow.setAlwaysOnTop).toHaveBeenCalledWith(true, 'floating');
+    expect(mocks.browserWindow.loadURL.mock.calls[0][0]).toContain(
+      '/popup/desktop-pet?enabled=1&allowCelebration=0&includeAgentName=0&includeTopicTitle=1&lng=en-US',
+    );
+
+    controller.configure({
+      allowCelebration: false,
+      enabled: false,
+      includeAgentName: false,
+      includeTopicTitle: true,
+    });
+    expect(mocks.browserWindow.destroy).toHaveBeenCalled();
+  });
+
+  it('expands around the pet, drags in screen coordinates and opens a validated topic', async () => {
+    const controller = new DesktopPetWindowCtr(app);
+    controller.configure({
+      allowCelebration: false,
+      enabled: true,
+      includeAgentName: false,
+      includeTopicTitle: false,
+    });
+    await vi.waitFor(() => expect(mocks.browserWindow.loadURL).toHaveBeenCalled());
+
+    expect(controller.setExpanded(true)).toEqual({ horizontal: 'left', vertical: 'above' });
+    expect(mocks.browserWindow.setBounds).toHaveBeenCalledWith({
+      height: 520,
+      width: 380,
+      x: 1524,
+      y: 544,
+    });
+    controller.setExpanded(false);
+    controller.move({ offsetX: 20, offsetY: 20, screenX: 100, screenY: 120 });
+    expect(mocks.browserWindow.setBounds).toHaveBeenLastCalledWith({
+      height: 96,
+      width: 96,
+      x: 80,
+      y: 100,
+    });
+
+    controller.openTopic({ agentId: 'agent-a', topicId: 'topic-b' });
+    expect(mainWindow.show).toHaveBeenCalled();
+    expect(mainWindow.broadcast).toHaveBeenCalledWith('navigate', {
+      path: '/agent/agent-a/topic-b',
+      reuseTab: true,
+    });
+    expect(mainWindow.browserWindow.focus).toHaveBeenCalled();
+    expect(() => controller.openTopic({ agentId: 'agent/a', topicId: 'topic-b' })).toThrow(
+      'Invalid desktop pet topic locator',
+    );
+  });
+
+  it('recreates the window when the celebration switch changes', async () => {
+    const controller = new DesktopPetWindowCtr(app);
+    controller.configure({
+      allowCelebration: false,
+      enabled: true,
+      includeAgentName: false,
+      includeTopicTitle: false,
+    });
+    await vi.waitFor(() => expect(mocks.browserWindow.loadURL).toHaveBeenCalledTimes(1));
+
+    controller.configure({
+      allowCelebration: true,
+      enabled: true,
+      includeAgentName: false,
+      includeTopicTitle: false,
+    });
+    await vi.waitFor(() => expect(mocks.browserWindow.loadURL).toHaveBeenCalledTimes(2));
+
+    expect(mocks.browserWindow.destroy).toHaveBeenCalled();
+    expect(mocks.browserWindow.loadURL.mock.calls[1][0]).toContain('allowCelebration=1');
+  });
+});

@@ -1,0 +1,144 @@
+'use client';
+
+import { cssVar } from '@lobehub/ui/stylex/cssVar.stylex';
+import * as stylex from '@stylexjs/stylex';
+import { memo, type SyntheticEvent, useEffect, useState } from 'react';
+
+import {
+  DESKTOP_PET_ANIMATIONS,
+  DESKTOP_PET_DAILY_DELAY_MS,
+  DESKTOP_PET_DAILY_MAX_DURATION_MS,
+  type DesktopPetAnimationId,
+  type DesktopPetDailyAnimationId,
+  getDesktopPetDailyAnimation,
+  getPrimaryDesktopPetAnimation,
+} from './desktopPetAnimations';
+import type { DesktopPetMood } from './position';
+
+const styles = stylex.create({
+  fallback: {
+    position: 'absolute',
+    insetBlock: 20,
+    insetInline: 20,
+    borderRadius: '50%',
+    backgroundColor: cssVar.colorPrimaryBgHover,
+    boxShadow: `inset 0 0 0 2px ${cssVar.colorPrimaryBorder}`,
+  },
+  media: {
+    position: 'absolute',
+    inset: 0,
+    width: '100%',
+    height: '100%',
+    objectFit: 'cover',
+  },
+  root: {
+    position: 'relative',
+    display: 'block',
+    overflow: 'hidden',
+    width: 88,
+    height: 88,
+    borderRadius: '50%',
+    userSelect: 'none',
+  },
+});
+
+interface DesktopPetSpriteProps {
+  mood: DesktopPetMood;
+  reducedMotion?: boolean;
+}
+
+/**
+ * Plays the licensed local WebM for the current mood. Idle time occasionally
+ * yields to a short daily animation; attention and failure states never do.
+ * Reduced-motion users and failed decoders get the matching transparent poster.
+ */
+export const DesktopPetSprite = memo<DesktopPetSpriteProps>(({ mood, reducedMotion = false }) => {
+  const primaryAnimation = getPrimaryDesktopPetAnimation(mood);
+  const [dailyAnimation, setDailyAnimation] = useState<DesktopPetDailyAnimationId | null>(null);
+  const [failedVideos, setFailedVideos] = useState<DesktopPetAnimationId[]>([]);
+  const [failedPoster, setFailedPoster] = useState<string | null>(null);
+  const isDaily = !reducedMotion && dailyAnimation !== null;
+  const animation = isDaily ? dailyAnimation : primaryAnimation;
+  const source = DESKTOP_PET_ANIMATIONS[animation];
+  const videoFailed = failedVideos.includes(animation);
+  const posterFailed = failedPoster === animation;
+  const showPoster = reducedMotion || videoFailed;
+
+  useEffect(() => {
+    if (reducedMotion || mood !== 'idle' || dailyAnimation) return;
+
+    const timer = window.setTimeout(() => {
+      setDailyAnimation(getDesktopPetDailyAnimation(Math.random(), failedVideos));
+    }, DESKTOP_PET_DAILY_DELAY_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [dailyAnimation, failedVideos, mood, reducedMotion]);
+
+  useEffect(() => {
+    if (!isDaily) return;
+
+    const timer = window.setTimeout(() => {
+      setDailyAnimation(null);
+    }, DESKTOP_PET_DAILY_MAX_DURATION_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [dailyAnimation, isDaily]);
+
+  const onVideoEnd = () => {
+    if (isDaily) setDailyAnimation(null);
+  };
+
+  const onVideoError = (event: SyntheticEvent<HTMLVideoElement>) => {
+    event.stopPropagation();
+    setFailedVideos((failed) => (failed.includes(animation) ? failed : [...failed, animation]));
+    if (isDaily) setDailyAnimation(null);
+  };
+
+  const onPosterError = (event: SyntheticEvent<HTMLImageElement>) => {
+    event.stopPropagation();
+    setFailedPoster(animation);
+  };
+
+  return (
+    <span
+      aria-hidden
+      className={stylex.props(styles.root).className}
+      data-pet-animation={animation}
+      data-pet-mood={mood}
+      data-pet-reduced-motion={reducedMotion ? 'true' : 'false'}
+    >
+      {showPoster ? (
+        !posterFailed && (
+          <img
+            alt={''}
+            className={stylex.props(styles.media).className}
+            data-pet-media={'static'}
+            draggable={false}
+            src={source.poster}
+            onError={onPosterError}
+          />
+        )
+      ) : (
+        <video
+          autoPlay
+          disablePictureInPicture
+          muted
+          playsInline
+          className={stylex.props(styles.media).className}
+          data-pet-media={'video'}
+          key={animation}
+          loop={!isDaily}
+          preload={'auto'}
+          src={source.video}
+          onEnded={onVideoEnd}
+          onError={onVideoError}
+        />
+      )}
+      {showPoster && posterFailed && (
+        <span className={stylex.props(styles.fallback).className} data-pet-fallback={'true'} />
+      )}
+    </span>
+  );
+});
+
+DesktopPetSprite.displayName = 'DesktopPetSprite';

@@ -10,6 +10,7 @@ import BrowserWindowsCtr from './BrowserWindowsCtr';
 import CliCtr from './CliCtr';
 import CompletionSoundCtr from './CompletionSoundCtr';
 import ConnectorOAuthCtr from './ConnectorOAuthCtr';
+import DesktopPetWindowCtr from './DesktopPetWindowCtr';
 import DevtoolsCtr from './DevtoolsCtr';
 import GatewayConnectionCtr from './GatewayConnectionCtr';
 import GitCtr from './GitCtr';
@@ -49,6 +50,7 @@ export const controllerIpcConstructors = [
   CliCtr,
   CompletionSoundCtr,
   ConnectorOAuthCtr,
+  DesktopPetWindowCtr,
   DevtoolsCtr,
   GatewayConnectionCtr,
   GitCtr,

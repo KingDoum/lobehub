@@ -183,24 +183,30 @@ const notifyRemoteServerNetworkError = async (response: Response) => {
   }
 };
 
+const fetchLambdaResponse = async (
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  notifyProxyErrors = true,
+) => {
+  // Ensure credentials are included to send cookies (like mp_token)
+  const response = await fetch(input, { ...init, credentials: 'include' });
+  if (isDesktop && notifyProxyErrors) {
+    if (isProxyNetworkFailure(response)) void notifyRemoteServerNetworkError(response);
+    else notifiedNetworkErrorTypes.clear();
+  }
+
+  // Throw while the response is still in hand: past this point @trpc/client
+  // calls `res.json()` and, on an HTML error page, drops the response along
+  // with its status and the request id we need to trace the failure.
+  const unreadable = await detectUnreadableServerResponse(response);
+  if (unreadable) throw unreadable;
+
+  return response;
+};
+
 // 2. Shared link options
 const linkOptions = {
-  fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
-    // Ensure credentials are included to send cookies (like mp_token)
-    const response = await fetch(input, { ...init, credentials: 'include' });
-    if (isDesktop) {
-      if (isProxyNetworkFailure(response)) void notifyRemoteServerNetworkError(response);
-      else notifiedNetworkErrorTypes.clear();
-    }
-
-    // Throw while the response is still in hand: past this point @trpc/client
-    // calls `res.json()` and, on an HTML error page, drops the response along
-    // with its status and the request id we need to trace the failure.
-    const unreadable = await detectUnreadableServerResponse(response);
-    if (unreadable) throw unreadable;
-
-    return response;
-  },
+  fetch: (input: RequestInfo | URL, init?: RequestInit) => fetchLambdaResponse(input, init),
   headers: async () => {
     // dynamic import to avoid circular dependency
     const { createHeaderWithAuth } = await import('@/services/_auth');
@@ -404,8 +410,25 @@ const pinWorkspaceHeaders = (workspaceId: string | null) => async () => {
   return personal;
 };
 
-export const createWorkspaceLambdaClient = (workspaceId: string | null) => {
-  const scopedLinkOptions = { ...linkOptions, headers: pinWorkspaceHeaders(workspaceId) };
+export interface WorkspaceLambdaClientOptions {
+  /**
+   * Keep desktop proxy failures local to this client. Background probes must
+   * not reuse the interactive client's user-facing network toast policy.
+   */
+  suppressProxyErrorNotifications?: boolean;
+}
+
+export const createWorkspaceLambdaClient = (
+  workspaceId: string | null,
+  { suppressProxyErrorNotifications = false }: WorkspaceLambdaClientOptions = {},
+) => {
+  const scopedLinkOptions = {
+    ...linkOptions,
+    fetch: suppressProxyErrorNotifications
+      ? (input: RequestInfo | URL, init?: RequestInit) => fetchLambdaResponse(input, init, false)
+      : linkOptions.fetch,
+    headers: pinWorkspaceHeaders(workspaceId),
+  };
   return createTRPCClient<LambdaRouter>({
     links: [
       errorHandlingLink,

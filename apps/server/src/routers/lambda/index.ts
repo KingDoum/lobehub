@@ -66,6 +66,7 @@ import { composioRouter } from './composio';
 import { configRouter } from './config';
 import { connectorRouter } from './connector';
 import { dashboardRouter } from './dashboard';
+import { desktopPetRouter } from './desktopPet';
 import { deviceRouter } from './device';
 import { deviceMetricRouter } from './deviceMetric';
 import { documentRouter } from './document';
@@ -188,6 +189,7 @@ export const lambdaRouter = router({
   dashboard: dashboardRouter,
   device: deviceRouter,
   deviceMetric: deviceMetricRouter,
+  desktopPet: desktopPetRouter,
   document: documentRouter,
   documentComment: documentCommentRouter,
   documentLike: documentLikeRouter,
