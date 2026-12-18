@@ -250,9 +250,9 @@ export interface ChannelReplyErrorRef {
 export type ChannelMessageMetadata = Record<string, unknown> & {
   /**
    * Durable post-publish mention delivery state. `pending` lets an opt-in coordinator sweep retry
-   * a failed hand-off; `stopped` permanently fences a cancelled or otherwise invalidated reply.
+   * a failed hand-off; `delivered` and `stopped` permanently close the pending work.
    */
-  mentionDelivery?: 'pending' | 'stopped';
+  mentionDelivery?: 'delivered' | 'pending' | 'stopped';
   /** Member ids resolved from the reply text when the pending delivery was recorded. */
   mentionDeliveryTargets?: string[];
   /**

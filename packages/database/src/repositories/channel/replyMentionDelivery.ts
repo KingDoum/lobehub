@@ -46,11 +46,11 @@ type MentionRow = NonNullable<Awaited<ReturnType<typeof mentionSource>>>;
 const pending = (metadata: ChannelMessageItem['metadata'] | null | undefined) =>
   metadata?.mentionDelivery === 'pending';
 
-const clearPendingMentionDelivery = async (tx: Transaction, messageId: string) => {
+const completeMentionDelivery = async (tx: Transaction, messageId: string) => {
   await tx
     .update(channelMessages)
     .set({
-      metadata: sql`coalesce(${channelMessages.metadata}, '{}'::jsonb) - 'mentionDelivery' - 'mentionDeliveryTargets'`,
+      metadata: sql`(coalesce(${channelMessages.metadata}, '{}'::jsonb) - 'mentionDeliveryTargets') || '{"mentionDelivery":"delivered"}'::jsonb`,
     })
     .where(
       and(
@@ -350,8 +350,15 @@ export const deliverReplyMentions = async (
       ...none,
       ...(options.recovering && { recoveryState: 'stopped' as const }),
     };
+  if (row.reply.metadata?.mentionDelivery === 'delivered')
+    return {
+      ...none,
+      ...(options.recovering && { recoveryState: 'ignored' as const }),
+    };
 
   const isPending = pending(row.reply.metadata);
+  if (options.recovering && !isPending) return { ...none, recoveryState: 'ignored' as const };
+  let mentionTargets: string[] | undefined;
   if (isPending) {
     const reason = await terminalReason(tx, row.channel, row);
     if (reason) {
@@ -359,9 +366,22 @@ export const deliverReplyMentions = async (
         await stopMentionDelivery(tx, channelId, replyMessageId, reason);
       return { ...none, recoveryState: 'stopped' };
     }
+    const targets = row.reply.metadata?.mentionDeliveryTargets;
+    if (targets === undefined) {
+      await stopMentionDelivery(tx, channelId, replyMessageId, 'missing_target_snapshot');
+      return { ...none, recoveryState: 'stopped' };
+    }
+    if (
+      !Array.isArray(targets) ||
+      !targets.every((id) => typeof id === 'string' && id.trim().length > 0)
+    ) {
+      await stopMentionDelivery(tx, channelId, replyMessageId, 'invalid_target_snapshot');
+      return { ...none, recoveryState: 'stopped' };
+    }
+    mentionTargets = targets;
   }
   if (row.reply.metadata?.projectRouted) {
-    if (isPending) await clearPendingMentionDelivery(tx, replyMessageId);
+    if (isPending) await completeMentionDelivery(tx, replyMessageId);
     return { ...none, ...(isPending && { recoveryState: 'delivered' as const }) };
   }
   if (row.reply.mentions.length) {
@@ -372,7 +392,7 @@ export const deliverReplyMentions = async (
         .where(
           and(eq(channelJobs.channelId, channelId), eq(channelJobs.messageId, replyMessageId)),
         );
-      await clearPendingMentionDelivery(tx, replyMessageId);
+      await completeMentionDelivery(tx, replyMessageId);
       return {
         ...none,
         mentions: row.reply.mentions,
@@ -380,7 +400,7 @@ export const deliverReplyMentions = async (
         woke: existing.some(({ status }) => status === 'queued' || status === 'running'),
       };
     }
-    if (isPending) await clearPendingMentionDelivery(tx, replyMessageId);
+    if (isPending) await completeMentionDelivery(tx, replyMessageId);
     return none;
   }
 
@@ -434,7 +454,7 @@ export const deliverReplyMentions = async (
         .where(eq(channelMessages.id, replyMessageId));
   }
   if (skip) {
-    if (isPending) await clearPendingMentionDelivery(tx, replyMessageId);
+    if (isPending) await completeMentionDelivery(tx, replyMessageId);
     return { ...none, ...(isPending && { recoveryState: 'delivered' as const }) };
   }
   // Only a person's message resets the count; an Agent's reply carries the hops so far.
@@ -446,7 +466,7 @@ export const deliverReplyMentions = async (
     .where(and(eq(channelJobs.channelId, channelId), eq(channelJobs.messageId, replyMessageId)));
   const delivery = await recordMentions(tx, row, {
     hops,
-    mentionTargets: row.reply.metadata?.mentionDeliveryTargets,
+    mentionTargets,
     request,
     root:
       typeof request?.metadata?.discussionRoot === 'string'
@@ -459,7 +479,7 @@ export const deliverReplyMentions = async (
     .select({ id: channelJobs.id })
     .from(channelJobs)
     .where(and(eq(channelJobs.channelId, channelId), eq(channelJobs.messageId, replyMessageId)));
-  if (isPending) await clearPendingMentionDelivery(tx, replyMessageId);
+  if (isPending) await completeMentionDelivery(tx, replyMessageId);
   return {
     ...delivery,
     ...(options.recovering && {

@@ -95,7 +95,7 @@ describe('Reply mention delivery recovery', () => {
     expect(await execution.pendingReplyMentionDeliveries(team.channel.id)).toEqual([]);
     expect(await messageById(replyId)).toMatchObject({
       mentions: [target.id],
-      metadata: {},
+      metadata: { mentionDelivery: 'delivered' },
     });
     const [recoveredJob] = await jobsOf(db, replyId);
     expect(recoveredJob).toMatchObject({ memberId: target.id, status: 'queued' });
@@ -171,7 +171,7 @@ describe('Reply mention delivery recovery', () => {
     expect(jobs.find((item) => item.memberId === beta.id)?.status).toBe('queued');
     expect(await messageById(replyId)).toMatchObject({
       mentions: [alpha.id, beta.id],
-      metadata: {},
+      metadata: { mentionDelivery: 'delivered' },
     });
 
     await new ChannelExecutionRepository(db).recoverReplyMentionDelivery(team.channel.id, replyId);
@@ -215,7 +215,7 @@ describe('Reply mention delivery recovery', () => {
 
     expect(await messageById(replyId)).toMatchObject({
       mentions: [original.id],
-      metadata: {},
+      metadata: { mentionDelivery: 'delivered' },
     });
     expect(await jobsOf(db, replyId)).toEqual([]);
     expect(
@@ -230,7 +230,155 @@ describe('Reply mention delivery recovery', () => {
           ),
         ),
     ).toHaveLength(0);
+
+    await new ChannelExecutionRepository(db).deliverReplyMentions(team.channel.id, replyId);
+    expect(await jobsOf(db, replyId)).toEqual([]);
   });
+
+  it('ignores a late recovery after normal delivery cleared the pending marker', async () => {
+    const team = await fixture.createTeamChannel();
+    const author = await fixture.addAgent(team.channel.id, 'Author');
+    const originalAlpha = await fixture.addAgent(team.channel.id, 'Target');
+    const originalBeta = await fixture.addAgent(team.channel.id, 'Target');
+    const request = await team.asOwner.send(team.channel.id, {
+      content: '@Author investigate',
+      mentions: [author.id],
+      requestKey: crypto.randomUUID(),
+      routing: 'fallback',
+    });
+    const [job] = await jobsOf(db, request.id);
+    const replyId = await publishReply(team.channel.id, job.id, '@Target verify the result');
+    await new ChannelExecutionRepository(db).deliverReplyMentions(team.channel.id, replyId);
+    expect(await jobsOf(db, replyId)).toEqual([]);
+    await team.asOwner.removeMember(team.channel.id, originalAlpha.id);
+    await team.asOwner.removeMember(team.channel.id, originalBeta.id);
+    const replacement = await fixture.addAgent(team.channel.id, 'Target');
+
+    expect(
+      await new ChannelExecutionRepository(db).recoverReplyMentionDelivery(
+        team.channel.id,
+        replyId,
+      ),
+    ).toMatchObject({ state: 'ignored', woke: false });
+
+    expect((await jobsOf(db, replyId)).filter((item) => item.memberId === replacement.id)).toEqual(
+      [],
+    );
+    expect(
+      await db
+        .select()
+        .from(channelAudit)
+        .where(
+          and(
+            eq(channelAudit.channelId, team.channel.id),
+            eq(channelAudit.targetId, replacement.id),
+            eq(channelAudit.event, 'run_claimed'),
+          ),
+        ),
+    ).toHaveLength(0);
+  });
+
+  it('keeps normal delivery idempotent after compensation handles an ambiguous snapshot first', async () => {
+    const team = await fixture.createTeamChannel();
+    const author = await fixture.addAgent(team.channel.id, 'Author');
+    const originalAlpha = await fixture.addAgent(team.channel.id, 'Target');
+    const originalBeta = await fixture.addAgent(team.channel.id, 'Target');
+    const request = await team.asOwner.send(team.channel.id, {
+      content: '@Author investigate',
+      mentions: [author.id],
+      requestKey: crypto.randomUUID(),
+      routing: 'fallback',
+    });
+    const [job] = await jobsOf(db, request.id);
+    const replyId = await publishReply(team.channel.id, job.id, '@Target verify the result');
+    await team.asOwner.removeMember(team.channel.id, originalAlpha.id);
+    await team.asOwner.removeMember(team.channel.id, originalBeta.id);
+    const replacement = await fixture.addAgent(team.channel.id, 'Target');
+
+    expect(
+      await new ChannelExecutionRepository(db).recoverReplyMentionDelivery(
+        team.channel.id,
+        replyId,
+      ),
+    ).toMatchObject({ state: 'delivered', woke: false });
+    await new ChannelExecutionRepository(db).deliverReplyMentions(team.channel.id, replyId);
+
+    expect(await jobsOf(db, replyId)).toEqual([]);
+    expect(
+      await db
+        .select()
+        .from(channelAudit)
+        .where(
+          and(
+            eq(channelAudit.channelId, team.channel.id),
+            eq(channelAudit.targetId, replacement.id),
+            eq(channelAudit.event, 'run_claimed'),
+          ),
+        ),
+    ).toHaveLength(0);
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['damaged', ['not-a-member-id', 42]],
+  ])(
+    'stops recovery with a %s target snapshot instead of resolving current names',
+    async (_, targets) => {
+      const team = await fixture.createTeamChannel();
+      const author = await fixture.addAgent(team.channel.id, 'Author');
+      const original = await fixture.addAgent(team.channel.id, 'Target');
+      const request = await team.asOwner.send(team.channel.id, {
+        content: '@Author investigate',
+        mentions: [author.id],
+        requestKey: crypto.randomUUID(),
+        routing: 'fallback',
+      });
+      const [job] = await jobsOf(db, request.id);
+      const replyId = await publishReply(team.channel.id, job.id, '@Target verify the result');
+      await db
+        .update(channelMessages)
+        .set({
+          metadata: {
+            mentionDelivery: 'pending',
+            ...(targets && { mentionDeliveryTargets: targets as unknown as string[] }),
+          },
+        })
+        .where(eq(channelMessages.id, replyId));
+      await team.asOwner.removeMember(team.channel.id, original.id);
+      const replacement = await fixture.addAgent(team.channel.id, 'Target');
+
+      expect(
+        await new ChannelExecutionRepository(db).recoverReplyMentionDelivery(
+          team.channel.id,
+          replyId,
+        ),
+      ).toMatchObject({ state: 'stopped', woke: false });
+
+      expect(await jobsOf(db, replyId)).toEqual([]);
+      expect((await messageById(replyId)).metadata?.mentionDelivery).toBe('stopped');
+      expect(
+        await db
+          .select()
+          .from(channelAudit)
+          .where(
+            and(
+              eq(channelAudit.channelId, team.channel.id),
+              eq(channelAudit.targetId, replyId),
+              eq(channelAudit.event, 'reply_mention_delivery_stopped'),
+            ),
+          ),
+      ).toEqual([
+        expect.objectContaining({
+          details: expect.objectContaining({
+            reason: targets === undefined ? 'missing_target_snapshot' : 'invalid_target_snapshot',
+          }),
+        }),
+      ]);
+      expect(
+        (await jobsOf(db, replyId)).filter((item) => item.memberId === replacement.id),
+      ).toEqual([]);
+    },
+  );
 
   it('only re-wakes jobs when the pending reply already has every mention task', async () => {
     const team = await fixture.createTeamChannel();
@@ -267,7 +415,7 @@ describe('Reply mention delivery recovery', () => {
     );
     expect(await messageById(replyId)).toMatchObject({
       mentions: [alpha.id, beta.id],
-      metadata: {},
+      metadata: { mentionDelivery: 'delivered' },
     });
   });
 
@@ -344,7 +492,7 @@ describe('Reply mention delivery recovery', () => {
       [firstFailure, retry, secondFailure, decision, recovered].map(messageById),
     );
     expect(replies.map((reply) => reply.metadata?.mentionHops)).toEqual([1, 2, 3, 4, 5]);
-    expect(replies.every((reply) => reply.metadata?.mentionDelivery === undefined)).toBe(true);
+    expect(replies.every((reply) => reply.metadata?.mentionDelivery === 'delivered')).toBe(true);
     expect(replies.every((reply) => reply.threadId === thread.id)).toBe(true);
 
     const allJobs = await db
@@ -382,7 +530,7 @@ describe('Reply mention delivery recovery', () => {
     ).toEqual([]);
   });
 
-  it('recovers the same engineer job twice before it actively asks for help without another human message', async () => {
+  it('auto requeues the same engineer job twice before it actively asks for help', async () => {
     const team = await fixture.createTeamChannel();
     const engineer = await fixture.addAgent(team.channel.id, 'Engineer');
     const lead = await fixture.addAgent(team.channel.id, 'Lead');
@@ -420,7 +568,9 @@ describe('Reply mention delivery recovery', () => {
       engineerJob.id,
       '@Lead two repair attempts failed, decide',
     );
-    const help = await execution.publish(team.channel.id, engineerJob.id);
+    const help = await execution.publish(team.channel.id, engineerJob.id, [], {
+      recoverReplyMentions: true,
+    });
     await execution.releaseWriter(team.channel.id, engineerJob.id);
     await recoverAcrossRestarts(team.channel.id, help);
 
@@ -429,7 +579,9 @@ describe('Reply mention delivery recovery', () => {
     await execution.claim(team.channel.id, helpJob.id, lease);
     await execution.accepted(team.channel.id, helpJob.id);
     await execution.saveDraft(team.channel.id, helpJob.id, '@Engineer recover the original thread');
-    const decision = await execution.publish(team.channel.id, helpJob.id);
+    const decision = await execution.publish(team.channel.id, helpJob.id, [], {
+      recoverReplyMentions: true,
+    });
     await execution.releaseWriter(team.channel.id, helpJob.id);
     await recoverAcrossRestarts(team.channel.id, decision);
 
@@ -451,6 +603,83 @@ describe('Reply mention delivery recovery', () => {
     expect(claims.filter((claim) => claim.targetId === engineerJob.id)).toHaveLength(2);
     expect(claims.filter((claim) => claim.targetId === helpJob.id)).toHaveLength(1);
     expect(claims.filter((claim) => claim.targetId === recoveryJob.id)).toHaveLength(1);
+    expect(
+      (
+        await db
+          .select()
+          .from(channelMessages)
+          .where(eq(channelMessages.channelId, team.channel.id))
+      ).filter((message) => message.userId === fixture.ownerId),
+    ).toHaveLength(1);
+  });
+
+  it('reports help from one claimed run after two simulated targeted repair failures', async () => {
+    const team = await fixture.createTeamChannel();
+    const engineer = await fixture.addAgent(team.channel.id, 'Engineer');
+    const lead = await fixture.addAgent(team.channel.id, 'Lead');
+    const initial = await team.asOwner.send(team.channel.id, {
+      content: '@Engineer fix the failing sync',
+      mentions: [engineer.id],
+      requestKey: crypto.randomUUID(),
+      routing: 'fallback',
+    });
+    const [engineerJob] = await jobsOf(db, initial.id);
+    expect(await execution.claim(team.channel.id, engineerJob.id, lease)).not.toBeNull();
+    await execution.accepted(team.channel.id, engineerJob.id);
+
+    // These are deterministic in-test stand-ins for two targeted attempts inside one Agent run.
+    const targetedRepairs = [
+      { area: 'scheduler', passed: false },
+      { area: 'worker', passed: false },
+    ];
+    expect(targetedRepairs.filter((attempt) => !attempt.passed)).toHaveLength(2);
+
+    await execution.saveDraft(
+      team.channel.id,
+      engineerJob.id,
+      '@Lead both targeted repairs failed, decide',
+    );
+    const help = await execution.publish(team.channel.id, engineerJob.id, [], {
+      recoverReplyMentions: true,
+    });
+    await execution.releaseWriter(team.channel.id, engineerJob.id);
+    await recoverAcrossRestarts(team.channel.id, help);
+
+    const [helpJob] = await jobsOf(db, help);
+    expect(helpJob).toMatchObject({ memberId: lead.id, status: 'queued' });
+    await execution.claim(team.channel.id, helpJob.id, lease);
+    await execution.accepted(team.channel.id, helpJob.id);
+    await execution.saveDraft(team.channel.id, helpJob.id, '@Engineer recover the original thread');
+    const decision = await execution.publish(team.channel.id, helpJob.id, [], {
+      recoverReplyMentions: true,
+    });
+    await execution.releaseWriter(team.channel.id, helpJob.id);
+    await recoverAcrossRestarts(team.channel.id, decision);
+
+    const [recoveryJob] = await jobsOf(db, decision);
+    expect(recoveryJob).toMatchObject({ memberId: engineer.id, status: 'queued' });
+    expect(await execution.claim(team.channel.id, recoveryJob.id, lease)).not.toBeNull();
+
+    const claims = await db
+      .select()
+      .from(channelAudit)
+      .where(
+        and(eq(channelAudit.channelId, team.channel.id), eq(channelAudit.event, 'run_claimed')),
+      );
+    expect(claims.filter((claim) => claim.targetId === engineerJob.id)).toHaveLength(1);
+    expect(claims.filter((claim) => claim.targetId === helpJob.id)).toHaveLength(1);
+    expect(claims.filter((claim) => claim.targetId === recoveryJob.id)).toHaveLength(1);
+    expect(
+      await db
+        .select()
+        .from(channelAudit)
+        .where(
+          and(
+            eq(channelAudit.channelId, team.channel.id),
+            eq(channelAudit.event, 'job_recovery_scheduled'),
+          ),
+        ),
+    ).toEqual([]);
     expect(
       (
         await db
@@ -560,9 +789,9 @@ describe('Reply mention delivery recovery', () => {
     expect(result).toMatchObject({ woke: false });
     expect(await messageById(replyId)).toMatchObject({
       mentions: [target.id],
-      metadata: { discussionStop: 'tasks' },
+      metadata: { discussionStop: 'tasks', mentionDelivery: 'delivered' },
     });
-    expect((await messageById(replyId)).metadata?.mentionDelivery).toBeUndefined();
+    expect((await messageById(replyId)).metadata?.mentionDelivery).toBe('delivered');
     expect(await jobsOf(db, replyId)).toEqual([]);
     await new ChannelExecutionRepository(db).recoverReplyMentionDelivery(team.channel.id, replyId);
     expect(await jobsOf(db, replyId)).toEqual([]);
