@@ -11,7 +11,6 @@ import {
 } from '@lobechat/types';
 import { and, asc, desc, eq, gt, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
-import type { ChannelMessageItem } from '../../schemas';
 import {
   agentOperations,
   agents,
@@ -19,22 +18,14 @@ import {
   channelMembers,
   channelMessages,
   channels,
-  channelThreads,
 } from '../../schemas';
-import type { LobeChatDatabase, Transaction } from '../../type';
+import type { LobeChatDatabase } from '../../type';
 import type { ChannelClaim, ChannelClaimOptions } from './claim';
 import { claimed, claimJob, notAwaitingAccess } from './claim';
-import { activeMembers, appendMessage, deliver } from './delivery';
-import {
-  discussionMode,
-  discussionStop,
-  settleDiscussion,
-  settleEndedJob,
-  tracksDiscussion,
-} from './discussion';
+import { appendMessage, deliver } from './delivery';
+import { discussionMode, settleEndedJob, tracksDiscussion } from './discussion';
 import { ChannelError } from './error';
 import { countManifestMessages, readManifestMessages } from './manifest';
-import { mentionRoster } from './mentionRoster';
 import type { ChannelOpeningDecision } from './opening';
 import {
   applyOpening,
@@ -43,8 +34,7 @@ import {
   findOpeningCandidate,
   findOpeningReply,
 } from './opening';
-import { mentionHopLimit } from './policy';
-import { advanceProjectTask, announceProjectTaskFailure } from './projectTask';
+import { announceProjectTaskFailure } from './projectTask';
 import {
   channelRecoveryEvaluationFields,
   channelRecoverySuccessFields,
@@ -59,12 +49,19 @@ import {
   replyRequestKey,
   upsertReplyError,
 } from './replyError';
-import { channelMentionHopLimit, findTextMentions, replyMentionHops } from './replyMentions';
+import type { ChannelMentionDelivery } from './replyMentionDelivery';
+import {
+  deliverReplyMentions as deliverReplyMentionsInTransaction,
+  mentionSource,
+  pendingReplyMentionDeliveries as findPendingReplyMentionDeliveries,
+  recordMentions,
+  recoverReplyMentionDelivery as recoverReplyMentionDeliveryInTransaction,
+} from './replyMentionDelivery';
+import { channelMentionHopLimit, replyMentionHops } from './replyMentions';
 import type { ChannelRoutingDecision } from './routing';
 import { resolveRouting } from './routing';
 import type { ChannelStopScope } from './stop';
 import { stopScope } from './stop';
-import { detectMissedHandoff, reportThread, threadPolicy } from './threadHandoff';
 import { audit, withChannelLock } from './transaction';
 import type { ChannelWorktreeCandidate } from './worktree';
 import {
@@ -82,196 +79,6 @@ const REVOKED_LEASE_PREFIX = 'revoked:';
 
 /** Unseen public messages a run receives ahead of its request; see `recentContext`. */
 export const RECENT_CONTEXT_LIMIT = 5;
-
-/** What turning an Agent message's `@Name` text into mentions did. */
-export interface ChannelMentionDelivery {
-  /** The Channel's Agent-to-Agent budget this delivery was judged against. */
-  hopLimit?: number;
-  /**
-   * True when the budget stopped this delivery: the mentions are recorded, but no Agent was
-   * woken. The caller hands the interruption to the Channel's coordinator instead of dropping it.
-   */
-  hopLimitReached?: boolean;
-  mentions: string[];
-  woke: boolean;
-  workspaceId: string | null;
-}
-
-/** An Agent's message and its Channel, read under the Channel lock to record its mentions. */
-const mentionSource = async (tx: Transaction, channelId: string, messageId: string) => {
-  const [row] = await tx
-    .select({ channel: channels, reply: channelMessages })
-    .from(channelMessages)
-    .innerJoin(channels, eq(channels.id, channelMessages.channelId))
-    .where(and(eq(channelMessages.channelId, channelId), eq(channelMessages.id, messageId)))
-    .limit(1);
-  return row;
-};
-
-/**
- * Records the members an Agent's message names (`@Name` in its text) on it, and queues the
- * mentioned Agents on it for `requesterMemberId`, unless the Channel is a conversation between
- * two Agents or `hops` passed {@link channelMentionHopLimit}. The speaker naming itself is dropped.
- */
-const recordMentions = async (
-  tx: Transaction,
-  row: NonNullable<Awaited<ReturnType<typeof mentionSource>>>,
-  input: {
-    hops: number;
-    request?: {
-      agentId: string | null;
-      id: string;
-      mentions: string[];
-      metadata: ChannelMessageItem['metadata'];
-      routingStatus: string;
-    };
-    requesterMemberId: string;
-    root?: string;
-    speakerMemberId: string;
-  },
-): Promise<ChannelMentionDelivery> => {
-  const { channel, reply } = row;
-  const thread = input.request ? await threadPolicy(tx, channel, reply) : undefined;
-  const hopLimit =
-    thread?.limit ??
-    mentionHopLimit(channel, {
-      tracking: !reply.threadId && tracksDiscussion(channel),
-    });
-  const none = {
-    hopLimit,
-    hopLimitReached: false,
-    mentions: [],
-    woke: false,
-    workspaceId: channel.workspaceId,
-  };
-  const members = await mentionRoster(tx, channel.id);
-  // Resolve against everyone, the speaker included, so a longer or shared name is still
-  // recognised as the speaker's; only then drop the speaker naming itself.
-  const transfer =
-    thread?.project && input.request
-      ? await advanceProjectTask(
-          tx,
-          thread.thread,
-          reply,
-          input.request.id,
-          input.speakerMemberId,
-          input.hops,
-          hopLimit,
-        )
-      : undefined;
-  const mentions =
-    transfer?.targets ??
-    findTextMentions(reply.content, members).filter((id) => id !== input.speakerMemberId);
-  const track = !reply.threadId && tracksDiscussion(channel);
-  if (!mentions.length && !track && !thread) return none;
-
-  const agentIds = new Set(
-    members.filter((member) => member.actorType === 'agent').map((member) => member.id),
-  );
-  // A conversation between two Agents keeps its own exchange. Every other Channel wakes mentions
-  // up to its own budget (`metadata.maxMentionHops`), so a long discussion can be given more room.
-  const root = input.root ?? reply.id;
-  const count = mentions.filter((id) => agentIds.has(id)).length;
-  const stop =
-    !channel.agentPairKey && count > 0
-      ? input.hops > hopLimit
-        ? 'hops'
-        : track
-          ? await discussionStop(tx, channel, reply, root, count)
-          : undefined
-      : undefined;
-  const overBudget = !!stop;
-  const targets =
-    channel.agentPairKey || overBudget
-      ? []
-      : await activeMembers(
-          tx,
-          channel.id,
-          mentions.filter((id) => agentIds.has(id)),
-        );
-
-  // A reply with no mention may still answer an Agent's question without naming it. It is decided
-  // before the wrap-up check: a hand-off must not race a summary that already closed this root,
-  // and it is the hand-off, not the summary, that should happen first.
-  const handoff =
-    !transfer &&
-    !mentions.length &&
-    !overBudget &&
-    (!reply.threadId || (thread?.detect && reply.agentId !== thread.lead))
-      ? await detectMissedHandoff(tx, row, {
-          threadDetection: thread?.detect,
-          hops: input.hops,
-          hopLimit,
-          request: input.request,
-          requesterMemberId: input.requesterMemberId,
-          root,
-          speakerMemberId: input.speakerMemberId,
-        })
-      : false;
-
-  // Past the budget the reply keeps its mentions and the hop it reached, so the interruption can
-  // be read, handed to the Channel's coordinator and resumed later; only the wake is skipped.
-  // A hand-off writes the hop too, otherwise the next reply would restart the count at one.
-  const metadata =
-    transfer || targets.length || overBudget || handoff || track
-      ? {
-          ...reply.metadata,
-          ...(transfer && { projectRouted: true }),
-          ...(targets.length || overBudget || handoff ? { mentionHops: input.hops } : {}),
-          ...(track || overBudget ? { discussionRoot: root } : {}),
-          ...(overBudget && { discussionRequester: input.requesterMemberId, discussionStop: stop }),
-          ...(overBudget && { mentionHopLimit: hopLimit }),
-        }
-      : undefined;
-  await tx
-    .update(channelMessages)
-    .set({ mentions, ...(metadata && { metadata }) })
-    .where(eq(channelMessages.id, reply.id));
-  if (reply.threadId) {
-    // Like a person's mention, the mentioned follow the Thread they were called into.
-    const [thread] = await tx
-      .select({ followerMemberIds: channelThreads.followerMemberIds })
-      .from(channelThreads)
-      .where(eq(channelThreads.id, reply.threadId));
-    if (thread && mentions.some((id) => !thread.followerMemberIds.includes(id)))
-      await tx
-        .update(channelThreads)
-        .set({ followerMemberIds: [...new Set([...thread.followerMemberIds, ...mentions])] })
-        .where(eq(channelThreads.id, reply.threadId));
-  }
-  const woke = targets.length
-    ? (await deliver(tx, { ...reply, mentions }, targets, input.requesterMemberId)).length > 0
-    : false;
-  if (mentions.length)
-    await audit(tx, channel.id, 'reply_mentioned', reply.id, {
-      hops: input.hops,
-      hopLimit,
-      hopLimitReached: overBudget,
-      ...(stop && { stop }),
-      mentions,
-      woke: targets.map((target) => target.id),
-    });
-
-  if (
-    thread &&
-    (thread.lead === reply.agentId || (transfer && !transfer.targets.length)) &&
-    !overBudget &&
-    (thread.project || input.request?.agentId)
-  )
-    await reportThread(tx, reply, woke, transfer?.stage);
-  const closing =
-    !woke &&
-    !handoff &&
-    (track || overBudget) &&
-    (await settleDiscussion(tx, channel, root, reply.threadId, input.requesterMemberId));
-  return {
-    hopLimit,
-    hopLimitReached: stop === 'hops',
-    mentions,
-    woke: woke || handoff || closing,
-    workspaceId: channel.workspaceId,
-  };
-};
 
 /**
  * Channel writes made by the system rather than by a person: the dispatcher, native
@@ -741,6 +548,8 @@ export class ChannelExecutionRepository {
     jobId: string,
     /** Cards the run drew; they go out with its reply and keep their text in its content. */
     surfaces: ChannelMessageSurface[] = [],
+    /** Persist a durable marker so a failed post-publish mention delivery can be retried. */
+    options: { recoverReplyMentions?: boolean } = {},
   ): Promise<string> =>
     withChannelLock(this.db, channelId, async (tx, channel) => {
       const job = await claimed(tx, channelId, jobId);
@@ -776,6 +585,7 @@ export class ChannelExecutionRepository {
       // Publication and routing take separate channel locks. A stop between them must
       // still be able to cancel routing after the completed job has released its writer.
       const pending = !job.threadId && !job.manifest?.roundtable && tracksDiscussion(channel);
+      const mentionDelivery = options.recoverReplyMentions ? 'pending' : undefined;
       const published = {
         // Cards keep a text form after the reply's own words, read by everything that can't
         // draw them (previews, notifications, an Agent reading history); views show only the body.
@@ -789,9 +599,10 @@ export class ChannelExecutionRepository {
               .join('\n\n')
           : job.draft,
         ...(ask && { kind: 'ask' as const }),
-        ...((carded || pending) && {
+        ...((carded || pending || mentionDelivery) && {
           metadata: {
             ...(pending && { discussionRouting: 'pending' }),
+            ...(mentionDelivery && { mentionDelivery }),
             ...(ask && { ask }),
             ...(surfaces.length > 0 && { surfaces, surfacesBodyLength: body.length }),
           },
@@ -886,95 +697,21 @@ export class ChannelExecutionRepository {
       return true;
     });
 
-  /**
-   * Turns the `@Name` text of a published reply into real mentions: records them on the reply,
-   * so people are notified and see it in their mentions, and queues each mentioned Agent on it,
-   * for the same requester, unless the exchange already took {@link channelMentionHopLimit}
-   * Agent-to-Agent hops since a person spoke. A conversation between two Agents has its own
-   * exchange and only records them. Idempotent: a retry finds the mentions already recorded.
-   */
   deliverReplyMentions = async (
     channelId: string,
     replyMessageId: string,
   ): Promise<ChannelMentionDelivery> =>
-    withChannelLock(this.db, channelId, async (tx) => {
-      const row = await mentionSource(tx, channelId, replyMessageId);
-      const none = {
-        hopLimit: channelMentionHopLimit(row?.channel.metadata),
-        hopLimitReached: false,
-        mentions: [],
-        woke: false,
-        workspaceId: row?.channel.workspaceId ?? null,
-      };
-      if (
-        !row ||
-        row.reply.routingStatus !== 'reply' ||
-        row.reply.mentions.length ||
-        row.reply.metadata?.projectRouted
-      )
-        return none;
-      const [job] = await tx
-        .select({
-          memberId: channelJobs.memberId,
-          requesterMemberId: channelJobs.requesterMemberId,
-        })
-        .from(channelJobs)
-        .where(
-          and(
-            eq(channelJobs.channelId, channelId),
-            eq(channelJobs.publishedMessageId, replyMessageId),
-          ),
-        )
-        .limit(1);
-      if (!job) return none;
+    withChannelLock(this.db, channelId, (tx) =>
+      deliverReplyMentionsInTransaction(tx, channelId, replyMessageId),
+    );
 
-      const [request] = row.reply.replyToId
-        ? await tx
-            .select({
-              agentId: channelMessages.agentId,
-              id: channelMessages.id,
-              mentions: channelMessages.mentions,
-              metadata: channelMessages.metadata,
-              routingStatus: channelMessages.routingStatus,
-            })
-            .from(channelMessages)
-            .where(
-              and(
-                eq(channelMessages.channelId, channelId),
-                eq(channelMessages.id, row.reply.replyToId),
-              ),
-            )
-            .limit(1)
-        : [];
-      if (row.reply.metadata?.discussionRouting === 'stopped') return none;
-      const skip = request?.metadata?.discussionWrapUp || row.reply.metadata?.discussionRoot;
-      if (row.reply.metadata?.discussionRouting === 'pending') {
-        // Normally recordMentions persists this change. Clean up here on an early
-        // return or if tracking was switched off between publication and routing.
-        row.reply.metadata = { ...row.reply.metadata };
-        delete row.reply.metadata.discussionRouting;
-        if (skip || !tracksDiscussion(row.channel))
-          await tx
-            .update(channelMessages)
-            .set({ metadata: row.reply.metadata })
-            .where(eq(channelMessages.id, replyMessageId));
-      }
-      if (skip) return none;
-      // Only a person's message resets the count; an Agent's reply carries the hops so far.
-      const hops =
-        (request?.routingStatus === 'reply' ? replyMentionHops(request.metadata) : 0) + 1;
+  pendingReplyMentionDeliveries = (channelId: string) =>
+    findPendingReplyMentionDeliveries(this.db, channelId);
 
-      return recordMentions(tx, row, {
-        hops,
-        request,
-        root:
-          typeof request?.metadata?.discussionRoot === 'string'
-            ? request.metadata.discussionRoot
-            : (row.reply.replyToId ?? undefined),
-        requesterMemberId: job.requesterMemberId,
-        speakerMemberId: job.memberId,
-      });
-    });
+  recoverReplyMentionDelivery = (channelId: string, messageId: string) =>
+    withChannelLock(this.db, channelId, (tx) =>
+      recoverReplyMentionDeliveryInTransaction(tx, channelId, messageId),
+    );
 
   /**
    * The Agent-to-Agent hops a run's request already took: none for a person's message, at least

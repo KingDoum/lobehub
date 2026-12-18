@@ -51,6 +51,7 @@ import { notifyChannelMentions } from './mention';
 import { notifyChannel } from './notify';
 import { type PickedOfflineDevice, wakePickedDevices } from './pickedDeviceWake';
 import { registerLocalChannelAdvance, wakeChannel } from './queue';
+import { channelReplyDeliveryRecoveryPolicy } from './recoveryPolicy';
 import { reportChannelReplyFailure } from './replyError';
 import { openChannelReply } from './replyOpening';
 import { createRoutedDevicePresence, resolveChannelRoutedDevice } from './routedDevice';
@@ -296,6 +297,22 @@ export class ChannelCoordinator {
     }
     if (!channel.isDeleted && channel.status === 'active')
       await new ChannelRoutingService(this.db).advance(channelId);
+    if (
+      !channel.isDeleted &&
+      channel.status === 'active' &&
+      channelReplyDeliveryRecoveryPolicy().enabled
+    ) {
+      let woke = false;
+      for (const { id } of await this.executions.pendingReplyMentionDeliveries(channelId)) {
+        try {
+          if ((await this.executions.recoverReplyMentionDelivery(channelId, id)).woke) woke = true;
+        } catch (error) {
+          // A transient database or delivery fault leaves the marker pending for the next sweep.
+          console.error('[channel:reply-mentions:recover]', id, error);
+        }
+      }
+      if (woke) await wakeChannel(channelId);
+    }
     const { heads, inFlight } = await this.executions.candidates(channelId);
     // One resolver decides the Channel's collaboration settings: metadata first, then the
     // deployment's `CHANNEL_*` defaults, then the code default.
@@ -779,13 +796,24 @@ export class ChannelCoordinator {
         await this.executions.saveDraft(channelId, jobId, text ?? '');
         reply = text ?? '';
       }
-      const replyMessageId = await this.executions.publish(channelId, jobId, surfaces);
+      const replyMessageId = channelReplyDeliveryRecoveryPolicy().enabled
+        ? await this.executions.publish(channelId, jobId, surfaces, {
+            recoverReplyMentions: true,
+          })
+        : await this.executions.publish(channelId, jobId, surfaces);
       await this.stopWriters([job]);
       // `@Name` in the reply addresses people and Agents like a person's mention does.
       const mentioned = await this.executions
         .deliverReplyMentions(channelId, replyMessageId)
-        .catch((error) => {
+        .catch(async (error) => {
           console.error('[channel:reply-mentions]', error);
+          if (channelReplyDeliveryRecoveryPolicy().enabled) {
+            try {
+              await wakeChannel(channelId);
+            } catch (wakeError) {
+              console.error('[channel:reply-mentions:recover]', wakeError);
+            }
+          }
           return undefined;
         });
       await notifyChannel(this.db, channelId);

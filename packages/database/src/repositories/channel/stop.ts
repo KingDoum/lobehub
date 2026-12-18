@@ -151,11 +151,31 @@ export const stopScope = async (
         )
         .returning({ id: channelMessages.id })
     : [];
-  if (cancelled.length || revocable.length || stopped.length)
+  // A published reply whose mention delivery is still pending must not wake Agents after the
+  // branch was stopped. Keep the terminal marker so recovery can never revive it.
+  const stoppedMentions = published.length
+    ? await tx
+        .update(channelMessages)
+        .set({
+          metadata: sql`coalesce(${channelMessages.metadata}, '{}'::jsonb) || '{"mentionDelivery":"stopped"}'::jsonb`,
+        })
+        .where(
+          and(
+            eq(channelMessages.channelId, channelId),
+            inArray(channelMessages.id, published),
+            sql`${channelMessages.metadata}->>'mentionDelivery' = 'pending'`,
+          ),
+        )
+        .returning({ id: channelMessages.id })
+    : [];
+  if (cancelled.length || revocable.length || stopped.length || stoppedMentions.length)
     await audit(tx, channelId, 'stop_requested', 'jobId' in scope ? scope.jobId : channelId, {
       jobs: cancelled.map((job) => job.id),
       revoked: revocable,
       ...(stopped.length && { stoppedReplies: stopped.map((reply) => reply.id) }),
+      ...(stoppedMentions.length && {
+        stoppedMentionDeliveries: stoppedMentions.map((reply) => reply.id),
+      }),
       threadId: 'threadId' in scope ? scope.threadId : null,
     });
 

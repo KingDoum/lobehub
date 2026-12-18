@@ -249,6 +249,11 @@ export interface ChannelReplyErrorRef {
 /** Free-form public message state that does not need its own column. */
 export type ChannelMessageMetadata = Record<string, unknown> & {
   /**
+   * Durable post-publish mention delivery state. `pending` lets an opt-in coordinator sweep retry
+   * a failed hand-off; `stopped` permanently fences a cancelled or otherwise invalidated reply.
+   */
+  mentionDelivery?: 'pending' | 'stopped';
+  /**
    * Present on the reminder posted when automatic recovery cannot continue. Its job is not
    * allowed to notify the commander again after it exhausts, so failures cannot form a wake loop.
    */

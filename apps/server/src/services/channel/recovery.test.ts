@@ -1,7 +1,7 @@
 import type { ChannelReplyErrorFacts } from '@/database/repositories/channel';
 
 import { isRecoverableChannelFailure } from './recovery';
-import { channelRecoveryPolicy } from './recoveryPolicy';
+import { channelRecoveryPolicy, channelReplyDeliveryRecoveryPolicy } from './recoveryPolicy';
 
 const facts = (error: Record<string, unknown>, status = 'error') =>
   ({
@@ -37,6 +37,16 @@ describe('Channel automatic recovery policy', () => {
 
   it('can disable automatic recovery', () => {
     expect(channelRecoveryPolicy({ CHANNEL_RECOVERY_MAX_ATTEMPTS: '0' }).maxAttempts).toBe(0);
+  });
+
+  it('keeps reply mention recovery off unless explicitly enabled', () => {
+    expect(channelReplyDeliveryRecoveryPolicy({})).toEqual({ enabled: false });
+    expect(channelReplyDeliveryRecoveryPolicy({ CHANNEL_REPLY_DELIVERY_RECOVERY: '0' })).toEqual({
+      enabled: false,
+    });
+    expect(channelReplyDeliveryRecoveryPolicy({ CHANNEL_REPLY_DELIVERY_RECOVERY: '1' })).toEqual({
+      enabled: true,
+    });
   });
 });
 

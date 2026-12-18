@@ -9,6 +9,10 @@ export interface ChannelRecoveryPolicy {
   maxAttempts: number;
 }
 
+export interface ChannelReplyDeliveryRecoveryPolicy {
+  enabled: boolean;
+}
+
 const integer = (value: string | undefined) => {
   if (!value?.trim()) return undefined;
   const parsed = Number(value.trim());
@@ -48,3 +52,21 @@ export const channelRecoveryPolicy = (
     maxAttempts,
   };
 };
+
+const enabledFlag = (value: string | undefined) => {
+  if (!value?.trim()) return false;
+  return ['1', 'on', 'true', 'yes'].includes(value.trim().toLowerCase());
+};
+
+/**
+ * Automatic recovery of a published reply whose mention delivery failed.
+ *
+ * Defaults off so existing deployments keep their delivery semantics. Enable with
+ * `CHANNEL_REPLY_DELIVERY_RECOVERY=1`; pending markers are then retried by
+ * `ChannelCoordinator.advance`.
+ */
+export const channelReplyDeliveryRecoveryPolicy = (
+  source: Record<string, string | undefined> = process.env,
+): ChannelReplyDeliveryRecoveryPolicy => ({
+  enabled: enabledFlag(source.CHANNEL_REPLY_DELIVERY_RECOVERY),
+});

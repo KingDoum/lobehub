@@ -12,6 +12,7 @@ const {
   openChannelReply,
   resolveChannelRoutedDevice,
   routedPresence,
+  wakeChannel,
   wakePickedDevices,
 } = vi.hoisted(() => ({
   createChannelWorktree: vi.fn(),
@@ -25,7 +26,9 @@ const {
     input: vi.fn(),
     coAddressed: vi.fn(),
     openingReply: vi.fn(),
+    pendingReplyMentionDeliveries: vi.fn(),
     primaryReply: vi.fn(),
+    recoverReplyMentionDelivery: vi.fn(),
     recentContext: vi.fn(),
     worktreeCandidate: vi.fn(),
     worktreeUnavailable: vi.fn(),
@@ -36,6 +39,7 @@ const {
   openChannelReply: vi.fn(),
   resolveChannelRoutedDevice: vi.fn(),
   routedPresence: { isOnline: vi.fn(), prefetch: vi.fn() },
+  wakeChannel: vi.fn(),
   wakePickedDevices: vi.fn(),
 }));
 vi.mock('@/database/repositories/channel', async () => ({
@@ -63,7 +67,7 @@ vi.mock('./ChannelRoutingService', () => ({
   },
 }));
 vi.mock('./notify', () => ({ notifyChannel }));
-vi.mock('./queue', () => ({ registerLocalChannelAdvance: vi.fn(), wakeChannel: vi.fn() }));
+vi.mock('./queue', () => ({ registerLocalChannelAdvance: vi.fn(), wakeChannel }));
 vi.mock('./pickedDeviceWake', () => ({ wakePickedDevices }));
 vi.mock('./replyOpening', () => ({ openChannelReply }));
 vi.mock('./routedDevice', () => ({
@@ -95,7 +99,9 @@ const coordinator = (count = 3, recovering = false, members: unknown[] = []) => 
   };
   const select = vi
     .fn()
-    .mockReturnValueOnce(query([{ id: 'channel', workspaceId: null }]))
+    .mockReturnValueOnce(
+      query([{ id: 'channel', isDeleted: false, status: 'active', workspaceId: null }]),
+    )
     .mockReturnValueOnce(query([]))
     .mockReturnValueOnce(query(members));
   return new ChannelCoordinator({ select } as never);
@@ -111,6 +117,12 @@ describe('Channel concurrent startup', () => {
     executions.coAddressed.mockResolvedValue([]);
     executions.openingReply.mockResolvedValue(undefined);
     executions.heartbeat.mockResolvedValue(true);
+    executions.pendingReplyMentionDeliveries.mockResolvedValue([]);
+    executions.recoverReplyMentionDelivery.mockResolvedValue({
+      messageId: 'reply',
+      state: 'ignored',
+      woke: false,
+    });
     execAgent.mockResolvedValue({ success: true });
     executions.claim.mockImplementation(async (_channelId, id: string) => ({
       job: {
@@ -132,7 +144,37 @@ describe('Channel concurrent startup', () => {
       topic: { id, userId: 'user' },
     }));
   });
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it('leaves reply mention recovery off by default', async () => {
+    await coordinator(0).advance('channel');
+
+    expect(executions.pendingReplyMentionDeliveries).not.toHaveBeenCalled();
+    expect(executions.recoverReplyMentionDelivery).not.toHaveBeenCalled();
+  });
+
+  it('recovers pending reply mentions before looking for dispatchable work', async () => {
+    vi.stubEnv('CHANNEL_REPLY_DELIVERY_RECOVERY', '1');
+    executions.pendingReplyMentionDeliveries.mockResolvedValue([{ id: 'reply' }]);
+    executions.recoverReplyMentionDelivery.mockResolvedValue({
+      messageId: 'reply',
+      state: 'delivered',
+      woke: true,
+    });
+
+    await coordinator(0).advance('channel');
+
+    expect(executions.pendingReplyMentionDeliveries).toHaveBeenCalledWith('channel');
+    expect(executions.recoverReplyMentionDelivery).toHaveBeenCalledWith('channel', 'reply');
+    expect(wakeChannel).toHaveBeenCalledWith('channel');
+    expect(executions.candidates).toHaveBeenCalledWith('channel');
+    expect(executions.recoverReplyMentionDelivery.mock.invocationCallOrder[0]).toBeLessThan(
+      executions.candidates.mock.invocationCallOrder[0],
+    );
+  });
 
   it.each(['deepseek-flash', 'gpt-6.3-astra'])(
     'forwards the frozen Codex model %s',

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChannelCoordinator } from './ChannelCoordinator';
 import { notifyChannel } from './notify';
@@ -67,6 +67,7 @@ vi.mock('./replyError', () => ({ reportChannelReplyFailure }));
 
 describe('Channel completion physical writer confirmation', () => {
   beforeEach(() => vi.clearAllMocks());
+  afterEach(() => vi.unstubAllEnvs());
 
   const coordinator = (
     publicationRevoked = false,
@@ -179,7 +180,9 @@ describe('Channel completion physical writer confirmation', () => {
       await coordinator(false, 'codex', null, status).complete('channel', 'job', 'op');
 
       expect(executions.fail).toHaveBeenCalledWith('channel', 'job', expect.any(Object));
-      expect(reportChannelReplyFailure).toHaveBeenCalledWith(expect.anything(), 'channel', 'job');
+      expect(reportChannelReplyFailure).toHaveBeenCalledWith(expect.anything(), 'channel', 'job', {
+        autoRecover: true,
+      });
       expect(executions.publish).not.toHaveBeenCalled();
     },
   );
@@ -226,19 +229,49 @@ describe('Channel completion physical writer confirmation', () => {
     if (woke) expect(wakeChannel).toHaveBeenCalledWith('channel');
   });
 
-  it('does not wake or retry when post-publish mention delivery rejects', async () => {
-    executeToolCall.mockResolvedValue({ success: true, state: { exited: true } });
-    executions.publish.mockResolvedValueOnce('answer');
-    executions.deliverReplyMentions.mockRejectedValueOnce(new Error('delivery failed'));
-    executions.deliverAnswerToAsker.mockResolvedValueOnce(false);
+  it.each([false, true])(
+    'wakes durable recovery after post-publish mention delivery rejects (%s)',
+    async (enabled) => {
+      if (enabled) vi.stubEnv('CHANNEL_REPLY_DELIVERY_RECOVERY', '1');
+      executeToolCall.mockResolvedValue({ success: true, state: { exited: true } });
+      executions.publish.mockResolvedValueOnce('answer');
+      executions.deliverReplyMentions.mockRejectedValueOnce(new Error('delivery failed'));
+      executions.deliverAnswerToAsker.mockResolvedValueOnce(false);
 
-    await coordinator(false).complete('channel', 'job', 'op');
+      await coordinator(false).complete('channel', 'job', 'op');
 
-    expect(executions.publish).toHaveBeenCalledTimes(1);
-    expect(executions.deliverReplyMentions).toHaveBeenCalledTimes(1);
-    expect(wakeChannel).not.toHaveBeenCalled();
-    expect(notifyChannel).toHaveBeenCalledWith(expect.anything(), 'channel');
-  });
+      expect(executions.publish).toHaveBeenCalledTimes(1);
+      expect(executions.publish).toHaveBeenCalledWith(
+        'channel',
+        'job',
+        [],
+        ...(enabled ? [{ recoverReplyMentions: true }] : []),
+      );
+      expect(executions.deliverReplyMentions).toHaveBeenCalledTimes(1);
+      expect(wakeChannel).toHaveBeenCalledTimes(enabled ? 1 : 0);
+      if (enabled) expect(wakeChannel).toHaveBeenCalledWith('channel');
+      expect(notifyChannel).toHaveBeenCalledWith(expect.anything(), 'channel');
+    },
+  );
+
+  it.each([false, true])(
+    'persists reply mention recovery only when enabled (%s)',
+    async (enabled) => {
+      if (enabled) vi.stubEnv('CHANNEL_REPLY_DELIVERY_RECOVERY', '1');
+      executeToolCall.mockResolvedValue({ success: true, state: { exited: true } });
+      executions.publish.mockResolvedValueOnce('answer');
+      executions.deliverAnswerToAsker.mockResolvedValueOnce(false);
+
+      await coordinator(false).complete('channel', 'job', 'op');
+
+      expect(executions.publish).toHaveBeenCalledWith(
+        'channel',
+        'job',
+        [],
+        ...(enabled ? [{ recoverReplyMentions: true }] : []),
+      );
+    },
+  );
 
   it('names an untitled topic from the request and the published reply', async () => {
     executeToolCall.mockResolvedValue({ success: true, state: { exited: true } });
