@@ -212,7 +212,11 @@ describe('Channel completion physical writer confirmation', () => {
   it.each([false, true])('uses the routing result to wake the channel (woke: %s)', async (woke) => {
     executeToolCall.mockResolvedValue({ success: true, state: { exited: true } });
     executions.publish.mockResolvedValueOnce('answer');
-    executions.deliverReplyMentions.mockResolvedValueOnce({ mentions: [], woke, workspaceId: null });
+    executions.deliverReplyMentions.mockResolvedValueOnce({
+      mentions: [],
+      woke,
+      workspaceId: null,
+    });
     executions.deliverAnswerToAsker.mockResolvedValueOnce(false);
 
     await coordinator(false).complete('channel', 'job', 'op');
@@ -220,6 +224,20 @@ describe('Channel completion physical writer confirmation', () => {
     expect(executions.deliverReplyMentions).toHaveBeenCalledWith('channel', 'answer');
     expect(wakeChannel).toHaveBeenCalledTimes(woke ? 1 : 0);
     if (woke) expect(wakeChannel).toHaveBeenCalledWith('channel');
+  });
+
+  it('does not wake or retry when post-publish mention delivery rejects', async () => {
+    executeToolCall.mockResolvedValue({ success: true, state: { exited: true } });
+    executions.publish.mockResolvedValueOnce('answer');
+    executions.deliverReplyMentions.mockRejectedValueOnce(new Error('delivery failed'));
+    executions.deliverAnswerToAsker.mockResolvedValueOnce(false);
+
+    await coordinator(false).complete('channel', 'job', 'op');
+
+    expect(executions.publish).toHaveBeenCalledTimes(1);
+    expect(executions.deliverReplyMentions).toHaveBeenCalledTimes(1);
+    expect(wakeChannel).not.toHaveBeenCalled();
+    expect(notifyChannel).toHaveBeenCalledWith(expect.anything(), 'channel');
   });
 
   it('names an untitled topic from the request and the published reply', async () => {
