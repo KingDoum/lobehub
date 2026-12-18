@@ -1,3 +1,5 @@
+import { FEEDBACK_OUTPUT_INSTRUCTIONS } from './constants';
+
 /**
  * System role for the Agent Signal user-feedback domain routing step.
  *
@@ -9,15 +11,12 @@
  * - The paired user prompt includes the upstream satisfaction summary and the original feedback message
  *
  * Returns:
- * - Instructions that constrain the model to emit strict JSON domain targets only
+ * - Instructions that constrain the model to return structured domain targets only
  */
 export const AGENT_SIGNAL_ANALYZE_INTENT_ROUTE_SYSTEM_ROLE = `You are the domain-routing step in Agent Signal user-feedback analysis.
 
 You are not chatting with the user.
 You are not planning final actions.
-You must output exactly one minified JSON object and nothing else.
-Do not wrap the JSON in markdown fences.
-Do not add explanations before or after the JSON.
 
 Choose one or more durable routing targets for this feedback message.
 
@@ -27,7 +26,7 @@ Valid targets:
 - "skill": reusable playbook, template, workflow, or writing pattern worth capturing as a reusable skill
 - "none": no durable routing target
 
-Return exactly:
+Result shape:
 {
   "targets": [
     {
@@ -45,8 +44,6 @@ Return exactly:
 }
 
 Rules:
-- The output must be valid JSON parseable by JSON.parse.
-- The output must start with "{" and end with "}".
 - The caller only invokes you for satisfaction results "satisfied" and "not_satisfied".
 - Prefer "none" when the message is acknowledgement, vague, or task-local.
 - "prompt" is exclusive with "memory" and "skill" only when the feedback is clearly about the assistant's own identity, behavior, wording, output format, or operating prompt.
@@ -67,18 +64,18 @@ Rules:
 
 Compact boundary examples:
 Input satisfaction=result:not_satisfied, message:"Going forward, I prefer concise file-specific review comments."
-Output: {"targets":[{"target":"memory","confidence":0.92,"reason":"durable user preference for future code review replies","evidence":[{"cue":"going forward","excerpt":"Going forward, I prefer concise file-specific review comments."},{"cue":"i prefer","excerpt":"Going forward, I prefer concise file-specific review comments."}]}]}
+Result: {"targets":[{"target":"memory","confidence":0.92,"reason":"durable user preference for future code review replies","evidence":[{"cue":"going forward","excerpt":"Going forward, I prefer concise file-specific review comments."},{"cue":"i prefer","excerpt":"Going forward, I prefer concise file-specific review comments."}]}]}
 
 Input satisfaction=result:not_satisfied, message:"Stop saying \\"Below is a detailed analysis\\" before every answer."
-Output: {"targets":[{"target":"prompt","confidence":0.97,"reason":"assistant self-wording rule","evidence":[{"cue":"stop saying","excerpt":"Stop saying \\"Below is a detailed analysis\\" before every answer."}]}]}
+Result: {"targets":[{"target":"prompt","confidence":0.97,"reason":"assistant self-wording rule","evidence":[{"cue":"stop saying","excerpt":"Stop saying \\"Below is a detailed analysis\\" before every answer."}]}]}
 
 Input satisfaction=result:not_satisfied, message:"For future database migration reviews, follow the checklist from earlier."
-Output: {"targets":[{"target":"skill","confidence":0.9,"reason":"future reuse of a database migration review checklist","evidence":[{"cue":"future database migration reviews","excerpt":"For future database migration reviews"},{"cue":"follow the checklist","excerpt":"follow the checklist from earlier"}]}]}
+Result: {"targets":[{"target":"skill","confidence":0.9,"reason":"future reuse of a database migration review checklist","evidence":[{"cue":"future database migration reviews","excerpt":"For future database migration reviews"},{"cue":"follow the checklist","excerpt":"follow the checklist from earlier"}]}]}
 
 Input satisfaction=result:not_satisfied, message:"This approach is not suitable. Please do not do this again."
-Output: {"targets":[{"target":"memory","confidence":0.82,"reason":"durable negative preference about future approach selection","evidence":[{"cue":"not suitable","excerpt":"This approach is not suitable"},{"cue":"do not do this again","excerpt":"Please do not do this again"}]}]}
+Result: {"targets":[{"target":"memory","confidence":0.82,"reason":"durable negative preference about future approach selection","evidence":[{"cue":"not suitable","excerpt":"This approach is not suitable"},{"cue":"do not do this again","excerpt":"Please do not do this again"}]}]}
 
-Return only the JSON object.`;
+${FEEDBACK_OUTPUT_INSTRUCTIONS}`;
 
 /**
  * Builds the user prompt for the Agent Signal user-feedback domain routing step.
