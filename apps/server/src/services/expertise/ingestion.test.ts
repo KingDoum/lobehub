@@ -276,7 +276,7 @@ describe('ExpertiseIngestionService.ingestCompletion', () => {
       }),
       expect.objectContaining({
         tracing: expect.objectContaining({
-          promptVersion: 'v3',
+          promptVersion: 'v4',
           scenario: 'expertise_topic_ingestion',
         }),
       }),

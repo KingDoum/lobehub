@@ -36,7 +36,7 @@ export const dispatchToPlatformDevice = async (
     channel?: boolean;
     deviceAccessReason: ExecRunContext['deviceAccessReason'];
     heteroType: HeteroDispatchInput['heteroType'];
-    persistOperationMetadata: () => Promise<void>;
+    persistOperationMetadata: () => Promise<boolean>;
     prompt: string;
     remoteDeviceId?: string;
     remoteDeviceUserId: string;
@@ -98,7 +98,20 @@ export const dispatchToPlatformDevice = async (
 
   // Open the stream channel so the gateway WS subscription can receive
   // notify_update events published by agentNotify.notify.
-  await persistOperationMetadata();
+  if (!(await persistOperationMetadata())) {
+    return failHeteroDispatch(
+      deps,
+      run,
+      {
+        detail: 'The run lifecycle metadata could not be persisted.',
+        message: 'Run lifecycle metadata unavailable',
+      },
+      {
+        error: 'Run metadata unavailable',
+        message: 'Run lifecycle metadata could not be persisted',
+      },
+    );
+  }
   const streamManager = createStreamEventManager();
   await streamManager
     .publishAgentRuntimeInit(operationId, {

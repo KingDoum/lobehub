@@ -143,21 +143,42 @@ const getEmbeddingRetryDelayMs = (retry: number) =>
   EMBEDDING_RETRY_BASE_DELAY_MS * 2 ** (retry - 1) +
   Math.floor(Math.random() * EMBEDDING_RETRY_JITTER_MS);
 
-const wait = (delayMs: number) =>
-  new Promise<void>((resolve) => {
-    setTimeout(resolve, delayMs);
+const abortReason = (signal: AbortSignal) =>
+  signal.reason instanceof Error
+    ? signal.reason
+    : new DOMException('The operation was aborted', 'AbortError');
+
+const wait = (delayMs: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortReason(signal));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortReason(signal!));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
 
-const requestEmbeddingsWithRetry = async <T>(request: () => Promise<T>): Promise<T> => {
+const requestEmbeddingsWithRetry = async <T>(
+  request: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> => {
   for (let attempt = 1; ; attempt++) {
     try {
       return await request();
     } catch (error) {
       const { kind } = summarizeEmbeddingError(error);
       const retryable = kind === 'network' || kind === 'timeout';
+      if (signal?.aborted) throw abortReason(signal);
       if (attempt >= EMBEDDING_MAX_ATTEMPTS || !retryable) throw error;
 
-      await wait(getEmbeddingRetryDelayMs(attempt));
+      await wait(getEmbeddingRetryDelayMs(attempt), signal);
     }
   }
 };
@@ -191,6 +212,8 @@ export interface EmbedUserMemoryTextsParams {
    * Runtime that performs the provider request.
    */
   runtime: UserMemoryEmbeddingRuntime;
+  /** Cancels an in-flight provider request and any retry backoff. */
+  signal?: AbortSignal;
   /**
    * Stable call-site label used for trim diagnostics.
    */
@@ -264,24 +287,27 @@ export const embedUserMemoryTexts = async (
   const outputs = params.input.map<number[] | undefined>(() => undefined);
   if (requests.length === 0) return outputs;
 
-  const embeddings = await requestEmbeddingsWithRetry(() =>
-    params.runtime.embeddings(
-      {
-        dimensions: params.dimensions ?? DEFAULT_USER_MEMORY_EMBEDDING_DIMENSIONS,
-        input: requests.map((item) => item.text),
-        model: params.model,
-      },
-      {
-        metadata: {
-          ...params.spendOrigin,
-          trigger: params.spendOrigin?.trigger ?? RequestTrigger.Memory,
+  const embeddings = await requestEmbeddingsWithRetry(
+    () =>
+      params.runtime.embeddings(
+        {
+          dimensions: params.dimensions ?? DEFAULT_USER_MEMORY_EMBEDDING_DIMENSIONS,
+          input: requests.map((item) => item.text),
+          model: params.model,
         },
-        // The shared retry loop owns the complete three-attempt budget for each memory embedding.
-        // Disabling per-attempt SDK retries keeps actual provider requests within that budget.
-        maxRetries: 0,
-        user: params.userId,
-      },
-    ),
+        {
+          metadata: {
+            ...params.spendOrigin,
+            trigger: params.spendOrigin?.trigger ?? RequestTrigger.Memory,
+          },
+          // The shared retry loop owns the complete three-attempt budget for each memory
+          // embedding. Disabling per-attempt SDK retries keeps actual provider requests within it.
+          maxRetries: 0,
+          ...(params.signal ? { signal: params.signal } : {}),
+          user: params.userId,
+        },
+      ),
+    params.signal,
   );
 
   for (const [requestIndex, embeddingVector] of (embeddings ?? []).entries()) {

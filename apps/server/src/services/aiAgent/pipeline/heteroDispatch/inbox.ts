@@ -30,7 +30,7 @@ export const queueToExternalInbox = async (
     /** The run answers a Channel message. */
     channel?: boolean;
     heteroType: string;
-    persistOperationMetadata: () => Promise<void>;
+    persistOperationMetadata: () => Promise<boolean>;
     prompt: string;
     topicStartOwnerOperationId?: string;
   },
@@ -39,7 +39,20 @@ export const queueToExternalInbox = async (
     params;
   const { agentId, assistantMessageId, operationId, topicId } = run;
 
-  await persistOperationMetadata();
+  if (!(await persistOperationMetadata())) {
+    return failHeteroDispatch(
+      deps,
+      run,
+      {
+        detail: 'The run lifecycle metadata could not be persisted.',
+        message: 'Run lifecycle metadata unavailable',
+      },
+      {
+        error: 'Run metadata unavailable',
+        message: 'Run lifecycle metadata could not be persisted',
+      },
+    );
+  }
   // The reply lands on this placeholder (`agentNotify`). Mark it as the run's own, as a device
   // run's messages are, so whatever reads the run's turns by `metadata.operationId` finds it.
   await deps.messageModel

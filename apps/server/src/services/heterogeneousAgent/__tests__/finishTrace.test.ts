@@ -67,7 +67,7 @@ const setup = ({
   });
   const service = new HeterogeneousAgentService({} as any, 'user-1', {
     agentOperationModel: {
-      findById: vi.fn(async () => ({ metadata: {} })),
+      findById: vi.fn(async () => ({ metadata: { personalMemoryToolsExposed: false } })),
       settleRunning: vi.fn(async () => undefined),
     } as any,
     persistenceHandler: { finish: vi.fn(async () => undefined) } as any,

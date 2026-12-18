@@ -16,8 +16,10 @@ const mocks = vi.hoisted(() => ({
   createOperationMetadata: vi.fn(),
   dispatchAgentRun: vi.fn(),
   finalizeHeteroDispatchError: vi.fn(),
+  mergeOperationMetadata: vi.fn(),
   publishAgentRuntimeInit: vi.fn(),
   readDeviceSystemInfo: vi.fn(),
+  resolveHeteroMemoryAccess: vi.fn(),
   recordStart: vi.fn(),
   resolveDeviceDispatchAuthorizationFailure: vi.fn(),
   resolveSandboxSessionConfig: vi.fn(),
@@ -30,6 +32,7 @@ vi.mock('@/server/services/agentRuntime/CompletionLifecycle', () => ({
   CompletionLifecycle: vi.fn().mockImplementation(function () {
     return {
       completeOperation: vi.fn(),
+      mergeMetadata: mocks.mergeOperationMetadata,
       recordStart: mocks.recordStart,
       waitForVerifyPlan: vi.fn().mockResolvedValue(undefined),
     };
@@ -47,6 +50,9 @@ vi.mock('@/server/services/heterogeneousAgent', () => ({
   HeterogeneousAgentService: vi.fn().mockImplementation(function () {
     return { getHeterogeneousResumeSessionId: vi.fn().mockResolvedValue(undefined) };
   }),
+}));
+vi.mock('@/server/services/memory/userMemory/access', () => ({
+  resolveHeteroMemoryAccess: mocks.resolveHeteroMemoryAccess,
 }));
 vi.mock('@/libs/trpc/utils/internalJwt', () => ({
   signHeteroOperationJWT: mocks.signHeteroOperationJWT,
@@ -158,6 +164,7 @@ const deviceConfig = {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.recordStart.mockResolvedValue(true);
+  mocks.mergeOperationMetadata.mockResolvedValue(true);
   mocks.signHeteroOperationJWT.mockResolvedValue('op-jwt');
   mocks.signUserJWT.mockResolvedValue('visitor-jwt');
   mocks.finalizeHeteroDispatchError.mockResolvedValue(true);
@@ -170,6 +177,10 @@ beforeEach(() => {
   });
   mocks.publishAgentRuntimeInit.mockResolvedValue('init');
   mocks.createOperationMetadata.mockResolvedValue(undefined);
+  mocks.resolveHeteroMemoryAccess.mockResolvedValue({
+    allowedApis: new Set(),
+    read: false,
+  });
 });
 
 describe('dispatchHeteroAgent — share visitor run', () => {
@@ -200,6 +211,104 @@ describe('dispatchHeteroAgent — share visitor run', () => {
         }),
       }),
     );
+  });
+
+  it('refuses to dispatch a memory-exposed run without durable visibility metadata', async () => {
+    mocks.resolveHeteroMemoryAccess.mockResolvedValue({
+      allowedApis: new Set(['searchUserMemory']),
+      read: true,
+    });
+    mocks.createOperationMetadata.mockRejectedValueOnce(new Error('metadata store down'));
+    const ctx = { ...createCtx(deviceConfig), shareGate: undefined };
+
+    const result = await dispatchHeteroAgent(createDeps(), ctx, input);
+
+    expect(result).toMatchObject({
+      message: expect.stringContaining('Personal-memory run metadata could not be persisted'),
+      success: false,
+    });
+    expect(mocks.publishAgentRuntimeInit).not.toHaveBeenCalled();
+    expect(mocks.dispatchAgentRun).not.toHaveBeenCalled();
+  });
+
+  it('stores the initial memory API grant on the durable operation row before dispatch', async () => {
+    mocks.resolveHeteroMemoryAccess.mockResolvedValue({
+      allowedApis: new Set(['searchUserMemory']),
+      read: true,
+    });
+
+    await dispatchHeteroAgent(
+      createDeps(),
+      { ...createCtx(deviceConfig), shareGate: undefined },
+      input,
+    );
+
+    expect(mocks.mergeOperationMetadata).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        personalMemoryReadApis: ['searchUserMemory'],
+        personalMemoryToolsExposed: true,
+      }),
+    );
+    expect(mocks.createOperationMetadata).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.not.objectContaining({ personalMemoryToolsExposed: expect.anything() }),
+    );
+  });
+
+  it('refuses to dispatch when the durable memory grant cannot be written', async () => {
+    mocks.resolveHeteroMemoryAccess.mockResolvedValue({
+      allowedApis: new Set(['searchUserMemory']),
+      read: true,
+    });
+    mocks.mergeOperationMetadata.mockResolvedValueOnce(false);
+
+    const result = await dispatchHeteroAgent(
+      createDeps(),
+      { ...createCtx(deviceConfig), shareGate: undefined },
+      input,
+    );
+
+    expect(result).toMatchObject({ success: false });
+    expect(mocks.dispatchAgentRun).not.toHaveBeenCalled();
+  });
+
+  it('stores a negative memory grant so ordinary runs remain traceable and resumable', async () => {
+    mocks.resolveHeteroMemoryAccess.mockResolvedValue({
+      allowedApis: new Set(),
+      read: false,
+    });
+
+    await dispatchHeteroAgent(
+      createDeps(),
+      { ...createCtx(deviceConfig), shareGate: undefined },
+      input,
+    );
+
+    expect(mocks.mergeOperationMetadata).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        personalMemoryReadApis: [],
+        personalMemoryToolsExposed: false,
+      }),
+    );
+  });
+
+  it('does not dispatch an ordinary run when its lifecycle marker cannot be persisted', async () => {
+    mocks.resolveHeteroMemoryAccess.mockResolvedValue({
+      allowedApis: new Set(),
+      read: false,
+    });
+    mocks.mergeOperationMetadata.mockResolvedValueOnce(false);
+
+    const result = await dispatchHeteroAgent(
+      createDeps(),
+      { ...createCtx(deviceConfig), shareGate: undefined },
+      input,
+    );
+
+    expect(result).toMatchObject({ success: false });
+    expect(mocks.dispatchAgentRun).not.toHaveBeenCalled();
   });
 
   // The visitor runs the creator's agent on the creator's machine, whose own

@@ -241,6 +241,15 @@ export class CompletionLifecycle {
     return persisted;
   }
 
+  /** Persist a security boundary that later requests must read from the durable operation row. */
+  async mergeMetadata(operationId: string, patch: Record<string, unknown>): Promise<boolean> {
+    try {
+      return await this.agentOperationModel.mergeMetadata(operationId, patch);
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Wait, within a bound, for the verify plan {@link recordStart} began. A
    * dispatched run keeps working on another machine while this request ends, so

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { getCodexProcessEnv, pickCodexRunProvenance, withCodexThreadEnv } from './environment';
+import {
+  getCodexProcessEnv,
+  pickCodexRunProvenance,
+  withCodexThreadEnv,
+  withCodexThreadMcpServer,
+} from './environment';
 
 describe('Codex thread environment', () => {
   it('picks only run provenance from a launch environment', () => {
@@ -62,5 +67,27 @@ describe('Codex thread environment', () => {
       },
     });
     expect(params.config.shell_environment_policy.set.LOBEHUB_OPERATION_ID).toBe('old');
+  });
+
+  it('updates or removes only this operation’s lobe_cc MCP URL in thread config', () => {
+    const base = {
+      config: {
+        'features.default_mode_request_user_input': true,
+        'mcp_servers.other.url': 'https://other.example/mcp',
+      },
+      cwd: '/workspace',
+    };
+
+    const attached = withCodexThreadMcpServer(base, 'http://127.0.0.1:4311/mcp?op=one');
+    expect(attached.config).toMatchObject({
+      'mcp_servers.lobe_cc.url': 'http://127.0.0.1:4311/mcp?op=one',
+      'mcp_servers.other.url': 'https://other.example/mcp',
+    });
+
+    const detached = withCodexThreadMcpServer(attached, null);
+    expect(detached.config).not.toHaveProperty('mcp_servers.lobe_cc.url');
+    expect(detached.config).toMatchObject({
+      'mcp_servers.other.url': 'https://other.example/mcp',
+    });
   });
 });

@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   createOperationMetadata: vi.fn(),
   dispatchAgentRun: vi.fn(),
   executeToolCall: vi.fn(),
+  lifecycleMergeMetadata: vi.fn(),
   mergeOperationMetadata: vi.fn(),
   finalizeHeteroDispatchError: vi.fn(),
   planDeviceRouting: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock('@/server/services/agentRuntime/CompletionLifecycle', () => ({
   CompletionLifecycle: vi.fn().mockImplementation(function () {
     return {
       completeOperation: mocks.completeOperation,
+      mergeMetadata: mocks.lifecycleMergeMetadata,
       recordStart: mocks.recordStart,
       waitForVerifyPlan: mocks.waitForVerifyPlan,
     };
@@ -218,6 +220,7 @@ const finalizeParams = (fields: Record<string, unknown>) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.recordStart.mockResolvedValue(true);
+  mocks.lifecycleMergeMetadata.mockResolvedValue(true);
   mocks.waitForVerifyPlan.mockResolvedValue(undefined);
   mocks.signHeteroOperationJWT.mockResolvedValue('op-jwt');
   mocks.signUserJWT.mockResolvedValue('user-jwt');

@@ -35,6 +35,7 @@ export const getCodexProcessEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =>
 };
 
 const SHELL_POLICY_KEY = 'shell_environment_policy';
+const LOBE_CC_MCP_URL_KEY = 'mcp_servers.lobe_cc.url';
 
 /**
  * Sets run provenance in a thread's shell environment. Missing IDs become empty strings, so
@@ -67,6 +68,21 @@ export const withCodexThreadEnv = (
     ...Object.fromEntries(CODEX_PROVENANCE_KEYS.map((key) => [key, provenance[key] ?? ''])),
   };
   config[SHELL_POLICY_KEY] = policy;
+  return { ...params, config };
+};
+
+/**
+ * Point only this thread at the current operation's `lobe_cc` MCP endpoint.
+ * `undefined` keeps an endpoint supplied when the thread was created; `null` removes it.
+ */
+export const withCodexThreadMcpServer = (
+  params: ThreadStartParams,
+  url?: string | null,
+): ThreadStartParams => {
+  if (url === undefined) return params;
+  const config = { ...params.config };
+  if (url === null) delete config[LOBE_CC_MCP_URL_KEY];
+  else config[LOBE_CC_MCP_URL_KEY] = url;
   return { ...params, config };
 };
 

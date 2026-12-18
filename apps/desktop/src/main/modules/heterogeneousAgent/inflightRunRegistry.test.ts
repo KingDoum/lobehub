@@ -65,6 +65,17 @@ describe('HeteroInflightRunRegistry', () => {
     ]);
   });
 
+  it('never records a session id after a turn exposed personal memory', () => {
+    registry.upsert(
+      run('memory-session', {
+        memoryContextMayBeExposed: true,
+      }),
+    );
+    registry.patch('memory-session', { agentSessionId: 'must-not-persist' });
+
+    expect(registry.list()[0]).not.toHaveProperty('agentSessionId');
+  });
+
   it('removes only the named entry', () => {
     registry.upsert(run('s1'));
     registry.upsert(run('s2'));

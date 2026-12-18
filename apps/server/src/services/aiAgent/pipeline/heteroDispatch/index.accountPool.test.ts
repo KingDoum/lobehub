@@ -30,6 +30,7 @@ vi.mock('@/server/services/agentRuntime/CompletionLifecycle', () => ({
   CompletionLifecycle: vi.fn().mockImplementation(function () {
     return {
       completeOperation: mocks.completeOperation,
+      mergeMetadata: vi.fn().mockResolvedValue(true),
       recordStart: mocks.recordStart,
       waitForVerifyPlan: mocks.waitForVerifyPlan,
     };

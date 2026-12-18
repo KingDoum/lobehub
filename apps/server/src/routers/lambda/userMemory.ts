@@ -1,3 +1,4 @@
+/* eslint-disable no-console -- Direct extraction reports long-running progress through stdout. */
 import {
   AsyncTaskError,
   AsyncTaskErrorType,
@@ -29,20 +30,28 @@ import {
   UserPersonaVersionNotFoundError,
   UserPersonaVersionSnapshotMissingError,
 } from '@/database/models/userMemory/persona';
-import { appEnv } from '@/envs/app';
 import { router } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
-import { parseMemoryExtractionConfig } from '@/server/globalConfig/parseMemoryExtractionConfig';
+import { MemoryExtractionExecutor } from '@/server/services/memory/userMemory/extract';
+
 import {
-  buildWorkflowPayloadInput,
-  MemoryExtractionExecutor,
-  MemoryExtractionWorkflowService,
-  normalizeMemoryExtractionPayload,
-} from '@/server/services/memory/userMemory/extract';
+  assertOperationMemoryAccess,
+  memoryAccessRequirementForProcedure,
+} from './_helpers/operationMemoryAccess';
 
 const userMemoryProcedure = wsCompatProcedure.use(serverDatabase).use(async (opts) => {
   const { ctx } = opts;
   const wsId = ctx.workspaceId ?? undefined;
+  await assertOperationMemoryAccess(
+    {
+      heteroCallerCapabilities: ctx.heteroCallerCapabilities,
+      heteroCallerOperationScope: ctx.heteroCallerOperationScope,
+      serverDB: ctx.serverDB,
+      userId: ctx.userId,
+      workspaceId: wsId,
+    },
+    memoryAccessRequirementForProcedure(opts.type, opts.path),
+  );
 
   return opts.next({
     ctx: {
@@ -327,9 +336,6 @@ export const userMemoryRouter = router({
         };
       }
 
-      const { webhook, upstashWorkflowExtraHeaders } = parseMemoryExtractionConfig();
-      const baseUrl = webhook.baseUrl || appEnv.INTERNAL_APP_URL || appEnv.APP_URL;
-
       try {
         const MAX_TOPICS = 10;
         console.log(
@@ -360,7 +366,8 @@ export const userMemoryRouter = router({
         // 3. 没有话题可处理
         if (topicBatch.ids.length === 0) {
           console.log('[memory-extraction] no topics to process for user', ctx.userId);
-          await ctx.asyncTaskModel.update(taskId, { metadata: {
+          await ctx.asyncTaskModel.update(taskId, {
+            metadata: {
               ...metadata,
               progress: { completedTopics: 0, totalTopics },
             } as UserMemoryExtractionMetadata,
@@ -416,7 +423,8 @@ export const userMemoryRouter = router({
             ? AsyncTaskStatus.Error
             : AsyncTaskStatus.Success;
 
-        await ctx.asyncTaskModel.update(taskId, { metadata: {
+        await ctx.asyncTaskModel.update(taskId, {
+          metadata: {
             ...metadata,
             progress: { completedTopics: processedTopics.length, totalTopics },
           } as UserMemoryExtractionMetadata,

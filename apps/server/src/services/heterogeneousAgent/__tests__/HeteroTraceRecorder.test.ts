@@ -18,7 +18,7 @@ class FakeSnapshotStore implements ISnapshotStore {
     const p = this.partials.get(operationId);
     // return a deep clone so the recorder mutating the loaded object doesn't
     // accidentally short-circuit the persist round-trip we want to exercise.
-    return p ? (JSON.parse(JSON.stringify(p)) as Partial<ExecutionSnapshot>) : null;
+    return p ? structuredClone(p) : null;
   }
   async savePartial(
     operationId: string,
@@ -359,5 +359,23 @@ describe('HeteroTraceRecorder', () => {
 
   it('returns null from finalize when no partial was accumulated', async () => {
     expect(await recorder.finalize('never-seen', { completionReason: 'done' })).toBeNull();
+  });
+
+  it('discards a stale partial and trace log before finalizing a redacted run', async () => {
+    const memory = 'SYNTHETIC-MEMORY-ONLY-FOR-TRACE-PRIVACY-24b8';
+    const traceLog = {
+      append: vi.fn(async () => {}),
+      read: vi.fn(async () => []),
+      remove: vi.fn(async () => {}),
+    };
+    const redacted = new HeteroTraceRecorder(store, traceLog, async () => true);
+    await store.savePartial('op-redacted', {
+      steps: [{ content: memory, stepIndex: 0, stepType: 'call_llm' }],
+    });
+
+    expect(await redacted.finalize('op-redacted', { completionReason: 'done' })).toBeNull();
+    expect(store.partials.has('op-redacted')).toBe(false);
+    expect(traceLog.remove).toHaveBeenCalledWith('op-redacted');
+    expect(traceLog.append).not.toHaveBeenCalled();
   });
 });

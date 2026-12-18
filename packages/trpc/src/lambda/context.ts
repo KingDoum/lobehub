@@ -110,6 +110,14 @@ export interface AuthContext {
   clientGeo?: RequestClientGeo | null;
   clientIp?: string | null;
   clientMetadata?: ClientMetadata;
+  /** Capabilities carried by the `caller:act` token represented by the scope above. */
+  heteroCallerCapabilities?: HeteroOperationCapability[];
+  /**
+   * The operation behind a `caller:act` token on an ordinary user route. Unlike
+   * `heteroOperationScope`, the request is still running as the caller and remains subject to
+   * caller scopes; routes with stronger-origin rules can inspect this to enforce them.
+   */
+  heteroCallerOperationScope?: string;
   /**
    * Set with `heteroOperationScope`: what the operation token was minted for,
    * so a route open to several capabilities can tell which of its writes this

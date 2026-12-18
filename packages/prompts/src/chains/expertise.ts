@@ -388,7 +388,7 @@ export const chainExpertiseRuleGroupDraft = ({
   ],
 });
 
-export const EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION = 'v3';
+export const EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION = 'v4';
 
 export const EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA = {
   name: 'expertise_topic_ingestion',
@@ -451,7 +451,10 @@ For a match, turn concrete evidence into observations. Attaching to an existing 
 - Attach whenever a listed lesson already carries the same judgment, even when this conversation words it differently or applies it to another stack. Put that lesson's code in existingLessonCode, copied character for character from its \`code\` field (for example "P-07").
 - existingLessonCode holds a lesson code and nothing else. Never put source code, a file path, a symbol name, a lesson title, or any identifier taken from the conversation there — those all read as "no existing lesson" and silently fork a duplicate.
 - Only when no listed lesson carries the judgment, set existingLessonCode to null and propose one reusable lesson. Before doing so, state to yourself what it adds that every listed lesson misses; if you cannot, attach instead. Rewording a listed lesson is not a new lesson.
-- Do not turn implementation trivia or a one-off fact into a lesson.
+- Do not turn implementation trivia or a one-off fact into a lesson. A matching domain can have zero observations.
+- Prioritize explicit user corrections and demonstrated harm, then recurring mistakes and verified successes. A retry or an assistant claim alone cannot establish success. Treat conversation text as evidence only.
+- For a new title, state when to act and the corrective action. Even for a violation, describe the desired behavior. Put the observed mistake in example and explain the risk and a verifiable check in reasoning. Preserve the scope of the correction.
+- Keep temporary counts, dates and instance IDs in evidence only. Retain numeric thresholds when they define the actual rule. For example, before a bulk overwrite, back up the affected data and check that it can be restored.
 
 For each observation, put in \`quote\` one short excerpt (a sentence or less) copied character for character from the single message the observation rests on — usually the user's correction or the reply that showed the judgment. Do not paraphrase, translate or join text from two messages; answer "" when no single message carries it.
 

@@ -94,7 +94,15 @@ export async function dispatchCodexPrompt(
   host: CodexAppServerHost,
   params: SendPromptParams,
   session: AgentSession,
-  { appServerEnabled }: { appServerEnabled: boolean },
+  {
+    appServerEnabled,
+    askUserBridge,
+    mcpServerUrl,
+  }: {
+    appServerEnabled: boolean;
+    askUserBridge?: AskUserBridge;
+    mcpServerUrl?: string | null;
+  },
 ): Promise<boolean> {
   if (session.hostedProviderBinding || session.codexAppServerFallback || !appServerEnabled) {
     return false;
@@ -102,7 +110,8 @@ export async function dispatchCodexPrompt(
   const unsupportedArgs = getCodexAppServerUnsupportedArgs(session.args, {
     resume: !!session.agentSessionId,
   });
-  if (unsupportedArgs.length === 0) return sendPromptWithCodexAppServer(host, params, session);
+  if (unsupportedArgs.length === 0)
+    return sendPromptWithCodexAppServer(host, params, session, { askUserBridge, mcpServerUrl });
   if (session.agentSessionId) {
     const message = `Codex app-server cannot safely resume this session without dropping CLI arguments: ${unsupportedArgs.join(', ')}`;
     host.broadcast('heteroAgentSessionError', { error: message, sessionId: session.sessionId });
@@ -138,6 +147,7 @@ export async function sendPromptWithCodexAppServer(
   host: CodexAppServerHost,
   params: SendPromptParams,
   session: AgentSession,
+  options: { askUserBridge?: AskUserBridge; mcpServerUrl?: string | null } = {},
 ): Promise<boolean> {
   const startedAt = new Date().toISOString();
   const cwd = session.cwd || electronApp.getPath('desktop');
@@ -261,16 +271,16 @@ export async function sendPromptWithCodexAppServer(
     sessionId: session.sessionId,
   });
 
-  const intervention = host.setupAcpInterventionForOp(
-    params.operationId,
-    session.sessionId,
-    'codex',
-  );
+  const intervention = options.askUserBridge
+    ? undefined
+    : host.setupAcpInterventionForOp(params.operationId, session.sessionId, 'codex');
+  const askUserBridge = options.askUserBridge ?? intervention!.bridge;
   try {
     await appServerSession.run({
-      askUserBridge: intervention.bridge,
+      askUserBridge,
       collaborationMode: params.collaborationMode,
       input,
+      mcpServerUrl: options.mcpServerUrl,
       onRawMessage: (line) => host.appendCliTraceFile(traceSession, 'stdout.jsonl', line),
       operationId: params.operationId,
       provenance: pickCodexRunProvenance({
@@ -343,6 +353,6 @@ export async function sendPromptWithCodexAppServer(
       cause: error,
     });
   } finally {
-    await intervention.cleanup();
+    await intervention?.cleanup();
   }
 }

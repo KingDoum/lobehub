@@ -17,7 +17,11 @@ import {
 import type { CodexAppServerClient } from './CodexAppServerClient';
 import { CodexAppServerConnectionError, CodexAppServerRpcError } from './CodexAppServerClient';
 import type { CodexRunProvenance } from './environment';
-import { isSameCodexRunProvenance, withCodexThreadEnv } from './environment';
+import {
+  isSameCodexRunProvenance,
+  withCodexThreadEnv,
+  withCodexThreadMcpServer,
+} from './environment';
 import type {
   ThreadResumeParams,
   ThreadResumeResponse,
@@ -103,6 +107,8 @@ export interface CodexThreadTurnOptions {
    */
   collaborationMode?: CodexCollaborationMode;
   input: UserInput[];
+  /** Operation-scoped MCP server; omitted keeps the thread config, null removes it. */
+  mcpServerUrl?: string | null;
   onRawMessage: (line: string) => Promise<void> | void;
   operationId: string;
   /** IDs exposed to this run's shell tools; omitted keeps the caller's thread config. */
@@ -138,6 +144,7 @@ export class CodexThreadSession {
   private lastOperationId?: string;
   private model?: string;
   private effort?: ReasoningEffort | null;
+  private mcpServerUrl?: string | null;
   /** The mode this run's turns send; a mid-run switch changes it for the next turn. */
   private collaborationMode?: CodexCollaborationMode;
   /**
@@ -179,6 +186,13 @@ export class CodexThreadSession {
     const traceUnsubscribers: Array<() => void> = [];
 
     try {
+      const nextMcpServerUrl =
+        options.mcpServerUrl === undefined ? this.mcpServerUrl : options.mcpServerUrl;
+      if (options.mcpServerUrl !== undefined && this.mcpServerUrl !== options.mcpServerUrl) {
+        this.unsubscribeAll(this.threadUnsubscribers);
+        this.attached = false;
+        this.mcpServerUrl = options.mcpServerUrl;
+      }
       if (options.provenance) {
         if (!this.provenance || !isSameCodexRunProvenance(this.provenance, options.provenance)) {
           // Re-resume with the new IDs; this also drops reconnect params queued with the old ones.
@@ -186,7 +200,10 @@ export class CodexThreadSession {
           this.attached = false;
         }
         this.provenance = options.provenance;
-        this.threadParams = withCodexThreadEnv(this.options.threadParams, options.provenance);
+      }
+      this.threadParams = withCodexThreadMcpServer(this.options.threadParams, nextMcpServerUrl);
+      if (options.provenance) {
+        this.threadParams = withCodexThreadEnv(this.threadParams, options.provenance);
       }
       await this.ensureThread();
       if (this.closedByHost) return;
@@ -398,12 +415,13 @@ export class CodexThreadSession {
       this.canFallback = false;
       // Claimed before unsubscribing, which would otherwise cut off another local owner.
       this.releaseThread ??= this.options.client.acquireThread(this.threadId);
-      const response = this.provenance
-        ? await this.resumeWithShellEnv(this.threadId)
-        : await this.options.client.request<ThreadResumeResponse>(
-            'thread/resume',
-            toThreadResumeParams(this.threadId, this.threadParams),
-          );
+      const response =
+        this.provenance || this.mcpServerUrl !== undefined
+          ? await this.resumeWithThreadConfig(this.threadId)
+          : await this.options.client.request<ThreadResumeResponse>(
+              'thread/resume',
+              toThreadResumeParams(this.threadId, this.threadParams),
+            );
       if (!response || this.closedByHost) return;
       await this.attachThread(response.thread.id, response.model, response.reasoningEffort);
       return;
@@ -430,7 +448,7 @@ export class CodexThreadSession {
   }
 
   /**
-   * Resumes a thread so the next turn's shell sees this run's provenance.
+   * Resumes a thread so the next turn sees this run's provenance and operation-scoped MCP endpoint.
    *
    * NOTICE:
    * Codex has no per-turn shell environment, and `thread/resume` ignores config overrides for a
@@ -440,7 +458,9 @@ export class CodexThreadSession {
    * `https://github.com/openai/codex/blob/rust-v0.160.1/codex-rs/app-server/src/request_processors/thread_processor.rs#L4336-L4386`.
    * Remove when `turn/start` can set the shell environment.
    */
-  private async resumeWithShellEnv(threadId: string): Promise<ThreadResumeResponse | undefined> {
+  private async resumeWithThreadConfig(
+    threadId: string,
+  ): Promise<ThreadResumeResponse | undefined> {
     const deadline = Date.now() + RESUME_SETTLE_TIMEOUT_MS;
     while (true) {
       await this.options.client.request<ThreadUnsubscribeResponse>('thread/unsubscribe', {

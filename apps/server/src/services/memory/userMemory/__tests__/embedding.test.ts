@@ -246,6 +246,34 @@ describe('embedUserMemoryTexts', () => {
     expect(runtime.embeddings).toHaveBeenCalledTimes(3);
   });
 
+  it('cancels retry backoff and forwards the signal to the provider runtime', async () => {
+    vi.useFakeTimers();
+    const cancellation = new AbortController();
+    const runtime = {
+      embeddings: vi.fn(async (_payload: unknown, options: { signal?: AbortSignal }) => {
+        expect(options.signal).toBe(cancellation.signal);
+        throw new Error('ECONNRESET');
+      }),
+    } satisfies UserMemoryEmbeddingRuntime;
+
+    const resultPromise = embedUserMemoryTexts({
+      input: ['short text'],
+      model: 'text-embedding-3-large',
+      runtime,
+      signal: cancellation.signal,
+      source: 'test:cancelled',
+      userId: 'user-test',
+    });
+    const expectation = expect(resultPromise).rejects.toThrow('cancelled');
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.embeddings).toHaveBeenCalledTimes(1);
+    cancellation.abort(new Error('cancelled'));
+    await expectation;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(runtime.embeddings).toHaveBeenCalledTimes(1);
+  });
+
   it('does not retry permanent provider errors', async () => {
     vi.useFakeTimers();
     const error = Object.assign(new Error('Invalid API key provided: sk-secret'), {

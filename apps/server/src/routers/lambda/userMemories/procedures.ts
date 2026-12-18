@@ -12,6 +12,11 @@ import { authedProcedure } from '@/libs/trpc/lambda';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { createFtsSearchRepo } from '@/server/services/ftsSearch';
 
+import {
+  assertOperationMemoryAccess,
+  memoryAccessRequirementForProcedure,
+} from '../_helpers/operationMemoryAccess';
+
 export type MemoryEffort = 'high' | 'low' | 'medium';
 
 export const normalizeMemoryEffort = (value: unknown): MemoryEffort => {
@@ -21,6 +26,16 @@ export const normalizeMemoryEffort = (value: unknown): MemoryEffort => {
 
 export const memoryProcedure = authedProcedure.use(serverDatabase).use(async (opts) => {
   const { ctx } = opts;
+  await assertOperationMemoryAccess(
+    {
+      heteroCallerCapabilities: ctx.heteroCallerCapabilities,
+      heteroCallerOperationScope: ctx.heteroCallerOperationScope,
+      serverDB: ctx.serverDB,
+      userId: ctx.userId,
+      workspaceId: ctx.workspaceId,
+    },
+    memoryAccessRequirementForProcedure(opts.type, opts.path),
+  );
   const userSettingsRow = await ctx.serverDB.query.userSettings.findFirst({
     columns: { memory: true },
     where: eq(userSettings.id, ctx.userId),

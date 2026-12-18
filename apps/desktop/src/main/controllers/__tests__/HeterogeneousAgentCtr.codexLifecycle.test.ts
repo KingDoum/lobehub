@@ -171,7 +171,6 @@ describe('HeterogeneousAgentCtr Codex lifecycle', () => {
     const { sessionId } = await ctr.startSession({
       agentType: 'codex',
       command: 'codex',
-      resumeSessionId: 'thread-existing',
       useCodexAppServer: true,
     });
     const prompt = ctr.sendPrompt({
@@ -187,7 +186,6 @@ describe('HeterogeneousAgentCtr Codex lifecycle', () => {
     // Without the ledger entry the old session keeps the native thread claimed.
     await expect(ctr.listInterruptedRuns({})).resolves.toEqual([
       expect.objectContaining({
-        agentSessionId: 'thread-existing',
         agentType: 'codex',
         ipcSessionId: sessionId,
         topicId: 'topic-1',

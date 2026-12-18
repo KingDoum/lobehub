@@ -27,6 +27,9 @@ export const CODEX_LOBEHUB_CONTEXT_ENV_KEYS = [
   'LOBEHUB_WORKSPACE_ID',
 ] as const;
 
+/** Per-run HTTP MCP endpoint mounted as `lobe_cc`; translated into a Codex `-c` override. */
+export const CODEX_LOBEHUB_MCP_URL_ENV = 'LOBEHUB_CODEX_MCP_URL';
+
 /**
  * Points the CLI at a 0600 file holding the run's JWT. The token itself never
  * goes into Codex argv (readable by any local user through `ps`); only this
@@ -62,15 +65,21 @@ export const buildCodexShellEnvSetArgs = (key: string, value: string): string[] 
   `${CODEX_SHELL_ENV_SET_PREFIX}${key}=${toTomlBasicString(value)}`,
 ];
 
+/** Configure Codex's native MCP client without changing the user's persistent config. */
+export const buildCodexMcpConfigArgs = (url?: string): string[] =>
+  url ? ['-c', `mcp_servers.lobe_cc.url=${toTomlBasicString(url)}`] : [];
+
 /**
  * `-c` overrides that forward the non-secret LobeHub run context present in
  * `env` into Codex's shell commands. Never includes `LOBEHUB_JWT`.
  */
-export const buildCodexLobeHubContextArgs = (env: Record<string, string | undefined>): string[] =>
-  CODEX_LOBEHUB_CONTEXT_ENV_KEYS.flatMap((key) => {
+export const buildCodexLobeHubContextArgs = (env: Record<string, string | undefined>): string[] => [
+  ...CODEX_LOBEHUB_CONTEXT_ENV_KEYS.flatMap((key) => {
     const value = env[key];
     return value ? buildCodexShellEnvSetArgs(key, value) : [];
-  });
+  }),
+  ...buildCodexMcpConfigArgs(env[CODEX_LOBEHUB_MCP_URL_ENV]),
+];
 
 export interface CodexJwtFile {
   /** `-c` override exposing the file path as `LOBEHUB_JWT_FILE` in Codex's shell. */

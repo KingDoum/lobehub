@@ -58,11 +58,14 @@ describe('chainExpertiseTopicIngestion', () => {
       domains: [{ domainFilter: '比喻写作', id: 'domain-1' }],
     });
 
-    expect(EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION).toBe('v3');
+    expect(EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION).toBe('v4');
     expect(EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name).toBe('expertise_topic_ingestion');
     expect(result.messages[0].content).toContain('domainFilter and outOfScope');
     expect(result.messages[0].content).toContain('matches=false');
     expect(result.messages[0].content).toContain('one-off fact');
+    expect(result.messages[0].content).toContain('explicit user corrections');
+    expect(result.messages[0].content).toContain('temporary counts');
+    expect(result.messages[0].content).toContain('corrective action');
     expect(result.messages[0].content).toContain('Attaching to an existing lesson is the default');
     expect(result.messages[0].content).toContain(
       'existingLessonCode holds a lesson code and nothing else',

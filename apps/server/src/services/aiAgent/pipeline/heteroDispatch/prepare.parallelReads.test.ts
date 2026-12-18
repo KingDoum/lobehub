@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => {
    */
   const STAGE_COUNT = 5;
   const started: string[] = [];
+  let expectedStageCount = STAGE_COUNT;
   let openBarrier: () => void = () => {};
   let barrier = new Promise<void>((resolve) => {
     openBarrier = resolve;
@@ -20,7 +21,7 @@ const mocks = vi.hoisted(() => {
     <T>(stage: string, value: () => T) =>
     async () => {
       started.push(stage);
-      if (started.length >= STAGE_COUNT) openBarrier();
+      if (started.length >= expectedStageCount) openBarrier();
       await barrier;
       return value();
     };
@@ -33,14 +34,18 @@ const mocks = vi.hoisted(() => {
   const spans = { ended: [] as string[], failed: [] as string[] };
 
   return {
+    buildMemoryGuidance: vi.fn(),
     gated,
     findSkills: vi.fn(),
     getFullFileUrl: vi.fn(),
     getGoalGraph: vi.fn(),
     getResumeSessionId: vi.fn(),
     getThreadResumeSessionId: vi.fn(),
+    loadMemoryContext: vi.fn(),
+    resolveMemoryAccess: vi.fn(),
     reset: () => {
       started.length = 0;
+      expectedStageCount = STAGE_COUNT;
       spans.ended.length = 0;
       spans.failed.length = 0;
       barrier = new Promise<void>((resolve) => {
@@ -49,6 +54,9 @@ const mocks = vi.hoisted(() => {
     },
     resolveInlineImages: vi.fn(),
     resolveSandboxSessionConfig: vi.fn(),
+    setExpectedStageCount: (count: number) => {
+      expectedStageCount = count;
+    },
     signHeteroOperationJWT: vi.fn(),
     span,
     spans,
@@ -108,6 +116,14 @@ vi.mock('@/database/models/goalGraph', () => ({
 
 vi.mock('../projectContext', () => ({
   buildHeteroProjectContext: vi.fn().mockResolvedValue(undefined),
+}));
+
+vi.mock('@/server/services/memory/userMemory/access', () => ({
+  resolveHeteroMemoryAccess: mocks.resolveMemoryAccess,
+}));
+vi.mock('@/server/services/memory/userMemory/heteroContext', () => ({
+  buildHeteroMemoryToolGuidance: mocks.buildMemoryGuidance,
+  loadHeteroMemoryContext: mocks.loadMemoryContext,
 }));
 
 vi.mock('../finalizeHeteroDispatchError', () => ({ finalizeHeteroDispatchError: vi.fn() }));
@@ -170,6 +186,13 @@ beforeEach(() => {
   mocks.signHeteroOperationJWT.mockImplementation(mocks.gated('sign_operation_jwt', () => 'jwt'));
   mocks.resolveSandboxSessionConfig.mockResolvedValue(undefined);
   mocks.resolveInlineImages.mockResolvedValue([]);
+  mocks.resolveMemoryAccess.mockResolvedValue({
+    allowedApis: new Set(),
+    read: false,
+    write: false,
+  });
+  mocks.loadMemoryContext.mockResolvedValue(undefined);
+  mocks.buildMemoryGuidance.mockReturnValue(undefined);
 });
 
 describe('prepareHeteroRun — overlapping reads', () => {
@@ -197,6 +220,7 @@ describe('prepareHeteroRun — overlapping reads', () => {
       expect.arrayContaining([
         'hetero_dispatch github_token',
         'hetero_dispatch history',
+        'hetero_dispatch memory_access',
         'hetero_dispatch resume_session',
         'hetero_dispatch sandbox_session',
         'hetero_dispatch sign_operation_jwt',
@@ -205,6 +229,86 @@ describe('prepareHeteroRun — overlapping reads', () => {
       ]),
     );
     expect(mocks.spans.failed).toEqual([]);
+  });
+
+  it('injects private Codex memory context and tool guidance for the current turn', async () => {
+    const { deps } = createDeps();
+    mocks.getResumeSessionId.mockImplementation(
+      mocks.gated('resume_session', () => 'old-memory-session'),
+    );
+    mocks.resolveMemoryAccess.mockResolvedValue({
+      allowedApis: new Set(['searchUserMemory']),
+      read: true,
+      write: false,
+    });
+    mocks.loadMemoryContext.mockResolvedValue(
+      '<personal_memory_context>\n<memory type="context">Launch notes</memory>\n</personal_memory_context>',
+    );
+    mocks.buildMemoryGuidance.mockReturnValue(
+      '<personal_memory_tools>\nUse lobehub_search for memory.\n</personal_memory_tools>',
+    );
+
+    const prepared = await prepareHeteroRun(
+      deps,
+      ctx,
+      { ...input, heteroType: 'codex', heterogeneousProvider: { type: 'codex' } },
+      'op-memory',
+      inSandbox,
+    );
+
+    expect(mocks.resolveMemoryAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: 'agent-1',
+        operationGroupId: undefined,
+        operationTrigger: 'chat',
+        topicId: 'topic-1',
+        userId: 'user-1',
+      }),
+    );
+    expect(mocks.loadMemoryContext).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: 'hello', userId: 'user-1' }),
+    );
+    expect(prepared.resumeSessionId).toBeUndefined();
+    expect(prepared.personalMemoryToolsExposed).toBe(true);
+    expect(prepared.heteroParams.systemContext).toContain('Launch notes');
+    expect(prepared.heteroParams.systemContext).toContain('Use lobehub_search for memory');
+  });
+
+  it('marks every harness turn that can call personal memory', async () => {
+    const { deps } = createDeps();
+    mocks.resolveMemoryAccess.mockResolvedValue({
+      allowedApis: new Set(['searchUserMemory']),
+      read: true,
+    });
+    mocks.buildMemoryGuidance.mockReturnValue(
+      '<personal_memory_tools>\nUse lobehub_search for memory.\n</personal_memory_tools>',
+    );
+
+    const prepared = await prepareHeteroRun(deps, ctx, input, 'op-memory-cli', inSandbox);
+
+    expect(prepared.personalMemoryToolsExposed).toBe(true);
+    expect(prepared.resumeSessionId).toBeUndefined();
+    expect(prepared.heteroParams.systemContext).toContain('<personal_memory_tools>');
+  });
+
+  it('never injects creator memory into a shared-agent visitor run', async () => {
+    const { deps } = createDeps();
+    // A shared-agent visitor run never fetches the creator's GitHub token.
+    mocks.setExpectedStageCount(4);
+
+    await prepareHeteroRun(
+      deps,
+      {
+        ...ctx,
+        shareGate: { shareId: 'shr_1', visitorUserId: 'visitor-1' },
+      },
+      { ...input, heteroType: 'codex', heterogeneousProvider: { type: 'codex' } },
+      'op-visitor',
+      inSandbox,
+    );
+
+    expect(mocks.resolveMemoryAccess).not.toHaveBeenCalled();
+    expect(mocks.loadMemoryContext).not.toHaveBeenCalled();
   });
 
   // A sub-agent resumes its own session, never the topic's.

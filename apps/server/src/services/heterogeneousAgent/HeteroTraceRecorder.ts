@@ -13,6 +13,7 @@ import { buildFinalSnapshotKey } from '@/server/modules/AgentTracing';
 import { eventKey } from './HeterogeneousPersistenceHandler/operationState';
 
 const log = debug('lobe-server:hetero-trace-recorder');
+const REDACTION_CACHE_MAX = 2048;
 
 /**
  * What to log for a failure. Never the error object: an ioredis `ReplyError`
@@ -235,10 +236,48 @@ export class HeteroTraceRecorder {
   constructor(
     private readonly store: ISnapshotStore | null,
     private readonly traceLog: HeteroTraceLog | null = null,
+    private readonly shouldRedactOperation?: (operationId: string) => Promise<boolean>,
   ) {}
 
   get enabled(): boolean {
     return this.store !== null;
+  }
+
+  private readonly redactionDecisions = new Map<string, Promise<boolean>>();
+  private readonly redactionCleanups = new Map<string, Promise<void>>();
+
+  private isRedacted(operationId: string): Promise<boolean> {
+    const existing = this.redactionDecisions.get(operationId);
+    if (existing) return existing;
+
+    const decision = Promise.resolve()
+      .then(() => this.shouldRedactOperation?.(operationId) ?? false)
+      .catch(() => true);
+    this.redactionDecisions.set(operationId, decision);
+    if (this.redactionDecisions.size > REDACTION_CACHE_MAX) {
+      const oldest = this.redactionDecisions.keys().next().value;
+      if (oldest) this.redactionDecisions.delete(oldest);
+    }
+    return decision;
+  }
+
+  /** Remove anything a previous policy or producer may already have written for this operation. */
+  private discardRedacted(operationId: string): Promise<void> {
+    const existing = this.redactionCleanups.get(operationId);
+    if (existing) return existing;
+
+    const cleanup = (async () => {
+      await Promise.allSettled([
+        this.store?.removePartial(operationId),
+        this.traceLog?.remove(operationId),
+      ]);
+    })();
+    this.redactionCleanups.set(operationId, cleanup);
+    if (this.redactionCleanups.size > REDACTION_CACHE_MAX) {
+      const oldest = this.redactionCleanups.keys().next().value;
+      if (oldest) this.redactionCleanups.delete(oldest);
+    }
+    return cleanup;
   }
 
   /**
@@ -252,6 +291,10 @@ export class HeteroTraceRecorder {
    */
   async appendBatch(operationId: string, events: AgentStreamEvent[]): Promise<void> {
     if (!this.store || events.length === 0) return;
+    if (await this.isRedacted(operationId)) {
+      await this.discardRedacted(operationId);
+      return;
+    }
 
     if (this.traceLog) {
       try {
@@ -385,6 +428,10 @@ export class HeteroTraceRecorder {
   ): Promise<PreparedHeteroTrace | null> {
     const store = this.store;
     if (!store) return null;
+    if (await this.isRedacted(operationId)) {
+      await this.discardRedacted(operationId);
+      return null;
+    }
     const traceLog = this.traceLog;
 
     try {

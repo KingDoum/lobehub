@@ -34,7 +34,7 @@ const authorizeHeteroCaller = async (
       db: await getServerDB(),
       requestedWorkspaceId: workspaceId,
     });
-    return principal.userId;
+    return principal;
   } catch (error) {
     if (!(error instanceof HeteroCallerTokenError)) throw error;
     throw new TRPCError({
@@ -104,9 +104,15 @@ export const oidcAuth = trpc.middleware(async (opts) => {
         return next({ ctx: { ...scope, oidcAuth: ctx.oidcAuth } });
       }
 
-      const userId = await authorizeHeteroCaller(claims, ctx.workspaceId);
+      const principal = await authorizeHeteroCaller(claims, ctx.workspaceId);
       return next({
-        ctx: { apiKeyScopes: [...HETERO_CALLER_SCOPES], oidcAuth: ctx.oidcAuth, userId },
+        ctx: {
+          apiKeyScopes: [...HETERO_CALLER_SCOPES],
+          heteroCallerCapabilities: claims.capabilities,
+          heteroCallerOperationScope: principal.operationId,
+          oidcAuth: ctx.oidcAuth,
+          userId: principal.userId,
+        },
       });
     }
 

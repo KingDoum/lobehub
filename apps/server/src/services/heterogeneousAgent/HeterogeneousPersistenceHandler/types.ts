@@ -79,6 +79,11 @@ export interface HeterogeneousPersistenceHandlerDeps {
    */
   isOperationLiveOnTopic?: (operationId: string, topicId: string) => Promise<boolean>;
   messageModel: MessageModel;
+  /**
+   * Decide whether this operation's native session may become resumable. A
+   * personal-memory run must return false before its stream_start is stored.
+   */
+  shouldPersistHeteroSession?: (operationId: string) => Promise<boolean>;
   threadModel: ThreadModel;
   topicModel: TopicModel;
   userId?: string;

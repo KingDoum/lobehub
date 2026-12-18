@@ -32,6 +32,11 @@ import { buildCloudHeteroContext } from '@/server/services/heterogeneousAgent/cl
 import { expectPermissionModeReport } from '@/server/services/heterogeneousAgent/permissionModeReport';
 import type { UnansweredUserTurn } from '@/server/services/heterogeneousAgent/unansweredUserTurns';
 import { collectUnansweredUserTurns } from '@/server/services/heterogeneousAgent/unansweredUserTurns';
+import { resolveHeteroMemoryAccess } from '@/server/services/memory/userMemory/access';
+import {
+  buildHeteroMemoryToolGuidance,
+  loadHeteroMemoryContext,
+} from '@/server/services/memory/userMemory/heteroContext';
 import { resolveSandboxSessionConfig } from '@/server/services/sandbox/session';
 
 import { supportsCloudHeterogeneousSandbox } from '../../helpers/heteroErrors';
@@ -197,7 +202,48 @@ export const prepareHeteroRun = async (
   // waits until these required reads have succeeded, as before.
   const githubTokenPromise = traceHeteroStage('github_token', resolveGithubToken);
   const recentMessagesPromise = traceHeteroStage('history', loadRecentMessages);
-  const [resumeSessionId, operationJwt, topic] = await settleInOrder([
+  const memoryAccessPromise = shareGate
+    ? Promise.resolve({
+        allowedApis: new Set<string>(),
+        read: false,
+        reason: 'private-chat-only' as const,
+      })
+    : traceHeteroStage('memory_access', async () => {
+        try {
+          return await resolveHeteroMemoryAccess({
+            agentId: agentConfig.id,
+            db: deps.db,
+            operationGroupId: appContext?.groupId,
+            operationTrigger: ctx.trigger ?? '',
+            shareVisitor: false,
+            topicId,
+            userId: deps.userId,
+            workspaceId: deps.workspaceId,
+          });
+        } catch {
+          return {
+            allowedApis: new Set<string>(),
+            read: false,
+            reason: 'unavailable' as const,
+          };
+        }
+      });
+  const memoryContextPromise =
+    heteroType === 'codex'
+      ? traceHeteroStage('memory_context', async () => {
+          const access = await memoryAccessPromise;
+          if (!access.read) return undefined;
+          return loadHeteroMemoryContext({
+            access,
+            db: deps.db,
+            prompt,
+            userId: deps.userId,
+            workspaceId: deps.workspaceId,
+          });
+        }).catch(() => undefined)
+      : Promise.resolve(undefined);
+  const memoryAccess = await memoryAccessPromise;
+  const [storedResumeSessionId, operationJwt, topic] = await settleInOrder([
     // A sub-agent resumes its own session, never the topic's: the topic's
     // belongs to the conversation's agent or to another sub-agent. The thread
     // decides, not `isolationThread`: that flag is only set when the sub-agent
@@ -211,6 +257,9 @@ export const prepareHeteroRun = async (
     // Read repos from topic metadata for sandbox setup (web/cloud only).
     traceHeteroStage('topic', () => deps.topicModel.findById(topicId)),
   ]);
+  // A thread that exposed personal-memory context is never reused. Its native
+  // transcript can contain memory text after the current turn's policy changes.
+  const resumeSessionId = memoryAccess.read ? undefined : storedResumeSessionId;
   const topicRepos: string[] = topic?.metadata?.repos ?? [];
   const permissionMode = resolveDispatchPermissionMode({
     heteroType,
@@ -301,7 +350,7 @@ export const prepareHeteroRun = async (
     githubToken,
     { conversationHistory, unansweredUserTurns },
     sandbox,
-    [viewedTaskContext, viewedGoalContext, projectContext, skillContext],
+    [viewedTaskContext, viewedGoalContext, projectContext, skillContext, memoryContext],
     inlineImages,
   ] = await settleInOrder([
     githubTokenPromise,
@@ -326,6 +375,7 @@ export const prepareHeteroRun = async (
         heteroType === 'codex' && !shareGate
           ? buildCodexSkillContext(deps, agentConfig.plugins, userMessageMetadata?.selectedSkillIds)
           : undefined,
+        memoryContextPromise,
       ]),
     ),
     // Images pasted into the message body ride in the markdown as file links,
@@ -358,6 +408,8 @@ export const prepareHeteroRun = async (
     shareGate ? shareVisitorContextPrompt : undefined,
     providerContext,
     skillContext,
+    memoryContext,
+    buildHeteroMemoryToolGuidance(memoryAccess),
     projectContext,
     viewedTaskContext,
     viewedGoalContext,
@@ -466,6 +518,8 @@ export const prepareHeteroRun = async (
     conversationHistory,
     heteroExecArgs,
     heteroParams,
+    personalMemoryReadApis: [...memoryAccess.allowedApis],
+    personalMemoryToolsExposed: memoryAccess.read,
     resumeSessionId,
     sandbox,
     topic,

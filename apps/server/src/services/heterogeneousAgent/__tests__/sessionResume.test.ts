@@ -38,6 +38,15 @@ const createFinishTopicModel = (
   updateMetadata,
 });
 
+const finishOperationModel = () => ({
+  findById: vi.fn(async () => ({
+    metadata: { personalMemoryToolsExposed: false },
+    parentOperationId: null,
+    threadId: null,
+  })),
+  settleRunning: vi.fn(async () => true),
+});
+
 describe('HeterogeneousAgentService — phase 2c session id persistence + resume', () => {
   beforeEach(() => {
     __resetOperationStatesForTesting();
@@ -81,6 +90,7 @@ describe('HeterogeneousAgentService — phase 2c session id persistence + resume
       });
 
       const service = new HeterogeneousAgentService({} as any, 'user-1', {
+        agentOperationModel: finishOperationModel() as never,
         persistenceHandler: handler,
         streamEventManager: createSilentStreamManager(),
         topicModel: createFinishTopicModel(findById, updateMetadata) as any,
@@ -96,6 +106,47 @@ describe('HeterogeneousAgentService — phase 2c session id persistence + resume
 
       expect(updateMetadata).toHaveBeenCalledWith('topic-1', {
         heteroSessionId: 'cc-session-fresh',
+      });
+    });
+
+    it('clears the resumable session after a run that exposed personal memory', async () => {
+      const updateMetadata = vi.fn(async () => undefined);
+      const findById = vi.fn(async () => ({
+        agentId: null,
+        id: 'topic-memory',
+        metadata: {
+          heteroSessionId: 'session-from-before-revocation',
+          runningOperation: {
+            assistantMessageId: 'asst-memory',
+            operationId: 'op-memory',
+          },
+        },
+      }));
+      const handler = createPersistenceHandler(findById, updateMetadata);
+      const service = new HeterogeneousAgentService({} as any, 'user-1', {
+        agentOperationModel: {
+          findById: vi.fn(async () => ({
+            metadata: { personalMemoryToolsExposed: true },
+            parentOperationId: null,
+            threadId: null,
+          })),
+          settleRunning: vi.fn(async () => true),
+        } as never,
+        persistenceHandler: handler,
+        streamEventManager: createSilentStreamManager(),
+        topicModel: createFinishTopicModel(findById, updateMetadata) as any,
+      });
+
+      await service.heteroFinish({
+        agentType: 'codex',
+        operationId: 'op-memory',
+        result: 'success',
+        sessionId: 'session-that-saw-memory',
+        topicId: 'topic-memory',
+      });
+
+      expect(updateMetadata).toHaveBeenCalledWith('topic-memory', {
+        heteroSessionId: undefined,
       });
     });
 
@@ -128,6 +179,7 @@ describe('HeterogeneousAgentService — phase 2c session id persistence + resume
       });
 
       const service = new HeterogeneousAgentService({} as any, 'user-1', {
+        agentOperationModel: finishOperationModel() as never,
         persistenceHandler: handler,
         streamEventManager: createSilentStreamManager(),
         topicModel: createFinishTopicModel(findById, updateMetadata) as any,
@@ -172,6 +224,7 @@ describe('HeterogeneousAgentService — phase 2c session id persistence + resume
       });
 
       const service = new HeterogeneousAgentService({} as any, 'user-1', {
+        agentOperationModel: finishOperationModel() as never,
         persistenceHandler: handler,
         streamEventManager: createSilentStreamManager(),
         topicModel: createFinishTopicModel(findById, updateMetadata) as any,
@@ -227,6 +280,7 @@ describe('HeterogeneousAgentService — phase 2c session id persistence + resume
         topicId: 'topic-busy',
       });
       const service = new HeterogeneousAgentService({} as any, 'user-1', {
+        agentOperationModel: finishOperationModel() as never,
         persistenceHandler: handler,
         streamEventManager: createSilentStreamManager(),
         topicModel: {
@@ -278,6 +332,7 @@ describe('HeterogeneousAgentService — phase 2c session id persistence + resume
       });
 
       const service = new HeterogeneousAgentService({} as any, 'user-1', {
+        agentOperationModel: finishOperationModel() as never,
         persistenceHandler: handler,
         streamEventManager: createSilentStreamManager(),
         topicModel: createFinishTopicModel(findById, updateMetadata) as any,
@@ -330,6 +385,7 @@ describe('HeterogeneousAgentService — phase 2c session id persistence + resume
       });
 
       const service = new HeterogeneousAgentService({} as any, 'user-1', {
+        agentOperationModel: finishOperationModel() as never,
         persistenceHandler: handler,
         streamEventManager: createSilentStreamManager(),
         topicModel: createFinishTopicModel(findById, updateMetadata) as any,

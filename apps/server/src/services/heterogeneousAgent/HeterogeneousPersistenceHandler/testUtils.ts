@@ -54,6 +54,7 @@ export const createHarness = (params: {
   /** Stands in for the operation row: is this run still live on this topic? */
   isOperationLiveOnTopic?: (operationId: string, topicId: string) => Promise<boolean>;
   operationId: string;
+  shouldPersistHeteroSession?: (operationId: string) => Promise<boolean>;
   topicAgentId?: string | null;
   topicId: string;
   threadId?: string;
@@ -226,6 +227,7 @@ export const createHarness = (params: {
   const handler = new HeterogeneousPersistenceHandler({
     isOperationLiveOnTopic: params.isOperationLiveOnTopic,
     messageModel: messageModel as any,
+    shouldPersistHeteroSession: params.shouldPersistHeteroSession,
     threadModel: threadModel as any,
     topicModel: topicModel as any,
   });

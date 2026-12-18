@@ -59,6 +59,29 @@ describe('HeterogeneousPersistenceHandler — external sub-agent in an isolation
     },
   );
 
+  it('keeps a memory-exposed session out of resumable topic and thread metadata', async () => {
+    const h = createHarness({
+      assistantMessageId: 'memory-asst',
+      isOperationLiveOnTopic: async () => true,
+      operationId: 'op-memory',
+      shouldPersistHeteroSession: async () => false,
+      topicId: 'topic-memory',
+    });
+
+    await h.handler.ingest({
+      events: [buildEvent('stream_start', 0, { sessionId: 'session-with-memory' })],
+      assistantMessageId: 'memory-asst',
+      operationId: 'op-memory',
+      topicId: 'topic-memory',
+    });
+
+    expect(h.topicModel.updateMetadata).not.toHaveBeenCalledWith(
+      'topic-memory',
+      expect.objectContaining({ heteroSessionId: expect.anything() }),
+    );
+    expect([...h.threads.values()].some((thread) => thread.metadata.heteroSessionId)).toBe(false);
+  });
+
   // Without the marker the run used to lose its thread, so every later step
   // landed in the parent conversation.
   it('keeps later steps in the thread when the marker no longer names the run', async () => {

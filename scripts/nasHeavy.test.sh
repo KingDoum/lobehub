@@ -6,10 +6,16 @@ export HOME
 trap 'rm -rf "$HOME"' EXIT
 mkdir -p "$HOME/.config/lobehub"
 touch "$HOME/.config/lobehub/serialize-heavy"
-for name in dev type-check build dev:next dev:bun build:docker build:raw; do
+for name in dev lint type-check type-check:tsc build dev:next dev:bun build:docker build:raw; do
   node -e 'if (!require("./package.json").scripts[process.argv[1]].startsWith("sh scripts/nasHeavy.sh ")) process.exit(1)' "$name" || { echo "unguarded $name"; exit 1; }
 done
 run_guard() { sh scripts/nasHeavy.sh "$@"; }
+npm_lifecycle_event=lint run_guard --preflight
+touch "$HOME/.config/lobehub/no-type-check"
+for name in lint type-check type-check:tsc; do
+  npm_lifecycle_event=$name run_guard true && exit 1 || [[ $? == 78 ]]
+done
+[[ ! -e $HOME/.config/lobehub/heavy.lock ]]
 run_guard bash -c 'touch "$HOME/ready"; sleep 1; touch "$HOME/done"' &
 first=$!
 for i in {1..100}; do [[ -f $HOME/ready ]] && break; sleep .02; done
@@ -27,8 +33,17 @@ touch "$HOME/.config/lobehub/memory-guard"
 mkdir -p "$HOME/bin"
 cat > "$HOME/bin/awk" <<'SH'
 #!/bin/sh
-echo 1024
+echo "$TEST_AVAILABLE_KIB"
 SH
-chmod +x "$HOME/bin/awk"
-PATH="$HOME/bin:$PATH" run_guard true && exit 1 || [[ $? == 75 ]]
+cat > "$HOME/bin/systemd-run" <<'SH'
+#!/bin/sh
+touch "$HOME/launched"
+SH
+chmod +x "$HOME/bin/awk" "$HOME/bin/systemd-run"
+export PATH="$HOME/bin:$PATH"
+TEST_AVAILABLE_KIB=2097151 run_guard true 2>"$HOME/error" && exit 1 || [[ $? == 75 ]]
+[[ ! -f $HOME/launched ]]
+TEST_AVAILABLE_KIB=2097152 run_guard true
+[[ -f $HOME/launched ]]
+grep -q 'Less than 2 GiB available' "$HOME/error"
 printf 'NAS heavy task checks passed\n'

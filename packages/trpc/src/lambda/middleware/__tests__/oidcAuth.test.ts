@@ -18,6 +18,10 @@ vi.mock('@/server/services/heterogeneousAgent/callerToken', async (importOrigina
 // Minimal router that exercises oidcAuth
 const testRouter = trpc.router({
   ping: trpc.procedure.use(oidcAuth).query(({ ctx }) => ctx.userId ?? null),
+  scope: trpc.procedure.use(oidcAuth).query(({ ctx }) => ({
+    capabilities: ctx.heteroCallerCapabilities,
+    operationId: ctx.heteroCallerOperationScope,
+  })),
 });
 
 const createCaller = createCallerFactory(testRouter);
@@ -97,6 +101,15 @@ describe('oidcAuth with a device run caller token', () => {
         requestedWorkspaceId: 'ws-team',
       }),
     );
+  });
+
+  it('retains the operation scope on caller:act requests for route-level policy', async () => {
+    const caller = createCaller({ oidcAuth: callerToken(), workspaceId: 'ws-team' } as any);
+
+    await expect(caller.scope()).resolves.toEqual({
+      capabilities: ['caller:act', 'hetero:ingest', 'hetero:finish'],
+      operationId: 'op-1',
+    });
   });
 
   it('still refuses an operation token without caller:act, with the message lh recognizes', async () => {

@@ -1,11 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type * as MemoryAccessModule from '@/server/services/memory/userMemory/access';
+
+import type { HeteroToolRun } from './index';
+
 const mocks = vi.hoisted(() => ({
   callConnectorToolById: vi.fn(),
   composioManifests: vi.fn(),
   executeTool: vi.fn(),
   getAgentToolPolicy: vi.fn(),
   getAgentVisibility: vi.fn(),
+  memoryConversation: vi.fn(),
   queryByConnector: vi.fn(),
   resolveByIdentifiers: vi.fn(),
   resolveRunSettings: vi.fn(),
@@ -35,7 +40,18 @@ vi.mock('@lobechat/builtin-tools', () => ({
     ].map((tool) => ({
       ...tool,
       manifest: {
-        api: [{ description: 'Internal', name: 'run', parameters: {} }],
+        api: (tool.identifier === 'lobe-user-memory'
+          ? [
+              'searchUserMemory',
+              'queryTaxonomyOptions',
+              'addContextMemory',
+              'addIdentityMemory',
+              'addPreferenceMemory',
+              'updateIdentityMemory',
+              'removeIdentityMemory',
+            ]
+          : ['run']
+        ).map((name) => ({ description: name, name, parameters: {} })),
         identifier: tool.identifier,
         meta: { title: tool.identifier },
       },
@@ -56,6 +72,10 @@ vi.mock('@/server/services/toolExecution/serverRuntimes', () => ({
 }));
 vi.mock('@/server/services/contextReplay/toolDispatch', () => ({
   createToolDispatchFilter: async () => () => true,
+}));
+vi.mock('@/server/services/memory/userMemory/access', async (importOriginal) => ({
+  ...(await importOriginal<typeof MemoryAccessModule>()),
+  resolveHeteroMemoryConversation: mocks.memoryConversation,
 }));
 vi.mock('@/server/services/toolExecution', () => ({
   ToolExecutionService: class {
@@ -109,8 +129,15 @@ vi.mock('@/server/modules/KeyVaultsEncrypt', () => ({
 
 const { HeteroToolBridge } = await import('./index');
 
-const run = { agentId: 'agt_1', operationId: 'op_1', topicId: 'tpc_1', userId: 'u_1' };
-const bridge = () => new HeteroToolBridge({} as any, run);
+const run = {
+  agentId: 'agt_1',
+  operationId: 'op_1',
+  personalMemoryReadApis: ['queryTaxonomyOptions', 'searchUserMemory'],
+  topicId: 'tpc_1',
+  userId: 'u_1',
+};
+const bridge = (overrides: Partial<HeteroToolRun> = {}) =>
+  new HeteroToolBridge({} as never, { ...run, ...overrides });
 
 const manifest = (identifier: string, api: string) => ({
   api: [{ description: `${api} on ${identifier}`, name: api, parameters: { type: 'object' } }],
@@ -133,6 +160,10 @@ describe('HeteroToolBridge', () => {
       uninstalledBuiltinIds: [],
     });
     mocks.queryByConnector.mockResolvedValue([]);
+    mocks.memoryConversation.mockResolvedValue({
+      conversation: { groupId: null, trigger: 'chat', verified: true },
+      ok: true,
+    });
   });
 
   it('keeps a Composio or LobeHub Skill tool the user set to need approval out of reach', async () => {
@@ -332,16 +363,126 @@ describe('HeteroToolBridge', () => {
     });
   });
 
-  it('keeps the agent’s read-only memory permission', async () => {
+  it('exposes only read APIs when the agent grants read-only memory access', async () => {
     mocks.getAgentToolPolicy.mockResolvedValue({
       chatConfig: { memory: { toolPermission: 'read-only' } },
       plugins: [],
     });
-    await bridge().exec({ api: 'run', identifier: 'lobe-user-memory' });
+    const listed = (await bridge().search({ category: 'lobe-user-memory' })) as {
+      tools: Array<{ api: string }>;
+    };
+    expect(listed.tools.map(({ api }) => api)).toEqual(
+      expect.arrayContaining(['queryTaxonomyOptions', 'searchUserMemory']),
+    );
+    expect(listed.tools.map(({ api }) => api)).not.toContain('addContextMemory');
+
+    await expect(
+      bridge().exec({ api: 'addContextMemory', identifier: 'lobe-user-memory' }),
+    ).rejects.toThrow('read-only');
+    expect(mocks.executeTool).not.toHaveBeenCalled();
+
+    await bridge().exec({ api: 'searchUserMemory', identifier: 'lobe-user-memory' });
     expect(mocks.executeTool).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ memoryToolPermission: 'read-only' }),
     );
+  });
+
+  it('never exposes MCP memory writes even when the agent grants read-write memory access', async () => {
+    mocks.getAgentToolPolicy.mockResolvedValue({
+      chatConfig: { memory: { toolPermission: 'read-write' } },
+      plugins: [],
+    });
+
+    const listed = (await bridge().search({ category: 'lobe-user-memory' })) as {
+      tools: Array<{ api: string }>;
+    };
+    const apis = listed.tools.map(({ api }) => api);
+    expect(apis).toEqual(expect.arrayContaining(['queryTaxonomyOptions', 'searchUserMemory']));
+    expect(apis).not.toContain('addContextMemory');
+    expect(apis).not.toContain('addPreferenceMemory');
+    expect(apis).not.toContain('updateIdentityMemory');
+    expect(apis).not.toContain('removeIdentityMemory');
+
+    for (const api of [
+      'addContextMemory',
+      'addPreferenceMemory',
+      'updateIdentityMemory',
+      'removeIdentityMemory',
+    ]) {
+      await expect(
+        bridge().exec({
+          api,
+          arguments: {
+            withPreference: { conclusionDirectives: 'The user explicitly requested this write' },
+          },
+          identifier: 'lobe-user-memory',
+        }),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+    expect(mocks.executeTool).not.toHaveBeenCalled();
+
+    await bridge().exec({ api: 'searchUserMemory', identifier: 'lobe-user-memory' });
+    expect(mocks.executeTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-checks memory access before executing even when the catalog was already cached', async () => {
+    const scoped = bridge();
+    await scoped.search({ category: 'lobe-user-memory' });
+
+    mocks.memoryConversation.mockResolvedValue({
+      ok: false,
+      reason: 'private-chat-only',
+    });
+
+    const afterRevoke = (await scoped.search({})) as {
+      categories: Array<{ identifier: string }>;
+    };
+    expect(afterRevoke.categories.map(({ identifier }) => identifier)).not.toContain(
+      'lobe-user-memory',
+    );
+    await expect(
+      scoped.exec({ api: 'searchUserMemory', identifier: 'lobe-user-memory' }),
+    ).rejects.toThrow('not available');
+    expect(mocks.executeTool).not.toHaveBeenCalled();
+  });
+
+  it('does not grant memory to a run whose initial operation policy was never recorded', async () => {
+    const local = bridge({ personalMemoryReadApis: undefined });
+
+    const categories = ((await local.search({})) as { categories: Array<{ identifier: string }> })
+      .categories;
+    expect(categories.map(({ identifier }) => identifier)).not.toContain('lobe-user-memory');
+    await expect(
+      local.exec({ api: 'searchUserMemory', identifier: 'lobe-user-memory' }),
+    ).rejects.toThrow('not available');
+    expect(mocks.executeTool).not.toHaveBeenCalled();
+  });
+
+  it('does not re-enable a denied run when the user turns memory on mid-run', async () => {
+    const initiallyDenied = bridge({ personalMemoryReadApis: [] });
+
+    await expect(
+      initiallyDenied.exec({ api: 'searchUserMemory', identifier: 'lobe-user-memory' }),
+    ).rejects.toThrow('not available');
+    expect(mocks.executeTool).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a channel run', { trigger: 'channel' }],
+    ['a group chat', { groupId: 'group_1' }],
+    ['a shared-agent run', { shareVisitor: true }],
+  ])('does not expose or run personal memory tools in %s', async (_, overrides) => {
+    const scopedBridge = new HeteroToolBridge({} as any, { ...run, ...overrides });
+
+    const categories = (
+      (await scopedBridge.search({})) as { categories: Array<{ identifier: string }> }
+    ).categories;
+    expect(categories.map(({ identifier }) => identifier)).not.toContain('lobe-user-memory');
+    await expect(
+      scopedBridge.exec({ api: 'searchUserMemory', identifier: 'lobe-user-memory' }),
+    ).rejects.toThrow('not available');
+    expect(mocks.executeTool).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -352,9 +493,9 @@ describe('HeteroToolBridge', () => {
     ],
   ])('refuses the memory tool when %s', async (_, settings) => {
     mocks.resolveRunSettings.mockResolvedValue(settings);
-    await expect(bridge().exec({ api: 'run', identifier: 'lobe-user-memory' })).rejects.toThrow(
-      'not available',
-    );
+    await expect(
+      bridge().exec({ api: 'searchUserMemory', identifier: 'lobe-user-memory' }),
+    ).rejects.toThrow('not available');
     expect(mocks.executeTool).not.toHaveBeenCalled();
   });
 
@@ -400,8 +541,20 @@ describe('HeteroToolBridge.resolveRun', () => {
     mocks.resolveTopicWorkspace.mockResolvedValue('ws_1');
     await expect(HeteroToolBridge.resolveRun(dbWith([]), unrecorded)).resolves.toMatchObject({
       agentId: 'agt_1',
+      personalMemoryReadApis: undefined,
       workspaceId: 'ws_1',
     });
+  });
+
+  it('never exposes personal memory through the bridge for an unrecorded desktop run', async () => {
+    mocks.resolveTopicWorkspace.mockResolvedValue(undefined);
+    const desktop = await HeteroToolBridge.resolveRun(dbWith([]), unrecorded);
+    const localBridge = new HeteroToolBridge({} as never, desktop);
+
+    await expect(
+      localBridge.exec({ api: 'searchUserMemory', identifier: 'lobe-user-memory' }),
+    ).rejects.toThrow('not available');
+    expect(mocks.executeTool).not.toHaveBeenCalled();
   });
 
   it('refuses an unrecorded run in a topic outside the user’s scope', async () => {
@@ -491,5 +644,21 @@ describe('HeteroToolBridge.resolveRun', () => {
     await expect(HeteroToolBridge.resolveRun(dbWith([operation]), params)).resolves.toMatchObject({
       agentId: 'agt_1',
     });
+  });
+
+  it('marks a share-visitor operation for the memory policy, even when its trigger is chat', async () => {
+    await expect(
+      HeteroToolBridge.resolveRun(
+        dbWith([
+          {
+            ...operation,
+            metadata: {
+              agentShareVisitor: { shareId: 'shr_1', visitorUserId: 'visitor_1' },
+            },
+          },
+        ]),
+        { operationId: 'op_1', userId: 'u_1' },
+      ),
+    ).resolves.toMatchObject({ shareVisitor: true, trigger: 'chat' });
   });
 });

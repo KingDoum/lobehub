@@ -63,6 +63,8 @@ export interface HeteroTraceRecorderOptions {
   /** Best-effort warning sink. A trace failure must never fail the run. */
   onError?: (message: string) => void;
   operationId: string;
+  /** A run with personal-memory tools must not persist model or tool content. */
+  redactContent?: boolean;
   store: ISnapshotStore;
   topicId?: string;
 }
@@ -117,6 +119,7 @@ export class HeteroTraceRecorder {
 
   /** Feed one event. Never throws. */
   observe(event: AgentStreamEvent): void {
+    if (this.options.redactContent) return;
     try {
       this.handle(event);
     } catch (error) {
@@ -132,6 +135,11 @@ export class HeteroTraceRecorder {
     error?: { message: string; type: string };
     result: HeteroRunResult;
   }): Promise<void> {
+    if (this.options.redactContent) {
+      // A stale partial with the same id must not survive a more restrictive policy.
+      await this.options.store.removePartial(this.options.operationId).catch(() => {});
+      return;
+    }
     try {
       this.closeLlmStep();
       for (const toolCallId of this.toolSteps.keys()) this.closeToolStep(toolCallId);

@@ -434,6 +434,13 @@ export class HeterogeneousPersistenceHandler {
   private async persistSessionId(state: OperationState, sessionId: string): Promise<void> {
     const { threadId, topicId } = state;
     try {
+      if (
+        this.deps.shouldPersistHeteroSession &&
+        !(await this.deps.shouldPersistHeteroSession(state.operationId))
+      ) {
+        log('kept sessionId non-resumable for memory-exposed operation=%s', state.operationId);
+        return;
+      }
       if (threadId) {
         const thread = await this.deps.threadModel.findById(threadId);
         if (thread?.type === ThreadType.Isolation) {
