@@ -1,0 +1,41 @@
+name: Isolated approval verification
+on:
+  push:
+    branches: [acceptance/home-approvals]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [types, image]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-env
+        if: matrix.task == 'types'
+      - name: Type check
+        if: matrix.task == 'types'
+        run: |
+          pnpm install --frozen-lockfile
+          bun run type-check
+      - uses: docker/setup-buildx-action@v3
+        if: matrix.task == 'image'
+      - name: Build isolated image
+        if: matrix.task == 'image'
+        run: |
+          docker buildx build --platform linux/amd64 --label "acceptance.commit=$GITHUB_SHA" --tag "approval-test:$GITHUB_SHA" --output type=docker,dest="$RUNNER_TEMP/image.tar" .
+          cd "$RUNNER_TEMP"
+          sha256sum image.tar > image.sha256
+      - uses: actions/upload-artifact@v4
+        if: matrix.task == 'image'
+        with:
+          name: approval-test
+          path: |
+            ${{ runner.temp }}/image.tar
+            ${{ runner.temp }}/image.sha256
+          retention-days: 1

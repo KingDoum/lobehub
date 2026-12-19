@@ -41,6 +41,7 @@ import MarkAllReadButton from './MarkAllReadButton';
 import NeedsYouRailCard from './NeedsYouRailCard';
 import { resolveShownNewsOffset, shouldShowNewsItemTime } from './newsDayOffset';
 import NewsList from './NewsList';
+import PendingDecisionRailCard from './PendingDecisionRailCard';
 import { type RailContentState, resolveRailContentState } from './railContentState';
 import { ownsRailSections } from './railSectionPlacement';
 import RunningTasksCard from './RunningTasksCard';
@@ -49,6 +50,7 @@ import { arrangeDayNews, splitBriefs } from './splitBriefs';
 import { ThreadInboxCard } from './ThreadInboxCard';
 import UnreadTopicList from './UnreadTopicList';
 import { useHomeInboxTopics } from './useHomeInboxTopics';
+import { usePendingDecisionList } from './usePendingDecisionList';
 
 const styles = createStaticStyles(({ css }) => ({
   subtitle: css`
@@ -236,6 +238,13 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   const recommendationsVisible = useRecommendationsVisible();
   const hiddenWidgets = useGlobalStore(systemStatusSelectors.hiddenHomeWidgets);
 
+  const showPendingDecisions =
+    isLogin === true && showRailSections && !hiddenWidgets.includes('pendingDecisions');
+  const pendingDecisionList = usePendingDecisionList(showPendingDecisions, cacheScope);
+  const hasDecisions = Boolean(
+    pendingDecisionList.data?.actionableCount || pendingDecisionList.data?.resultCount,
+  );
+
   // Business-slot widget: `enabled` false while it's toggled off or its column
   // isn't on the page, so the slot implementation can skip its fetches.
   const usageActive = useHomeUsageWidgetActive();
@@ -268,13 +277,15 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   const blockState = resolveInboxBlockState({
     hasError: Boolean(briefsSWR.error),
     hasProposalContent:
-      channelsEnabled &&
-      Boolean(
-        notices.length ||
-        threadInbox.error ||
-        channelProposals.proposals.length ||
-        channelProposals.error,
-      ),
+      hasDecisions ||
+      Boolean(pendingDecisionList.error) ||
+      (channelsEnabled &&
+        Boolean(
+          notices.length ||
+          threadInbox.error ||
+          channelProposals.proposals.length ||
+          channelProposals.error,
+        )),
     hiddenWidgets,
     hideNeedsYou,
     isBriefsInit,
@@ -392,6 +403,33 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
         />
       ),
     });
+
+  // Pending decisions come before goals: they expire and block execution.
+  if (showPendingDecisions) {
+    if (pendingDecisionList.error) {
+      sections.push({
+        key: 'pendingDecisions-error',
+        label: t('inbox.pendingDecision.title'),
+        node: (
+          <AsyncError
+            error={pendingDecisionList.error}
+            variant={'inline'}
+            onRetry={() => void pendingDecisionList.mutate()}
+          />
+        ),
+      });
+    }
+    if (hasDecisions) {
+      sections.push({
+        count: pendingDecisionList.data?.actionableCount,
+        key: 'pendingDecisions',
+        label: t('inbox.pendingDecision.title'),
+        node: (
+          <PendingDecisionRailCard key={cacheScope} list={pendingDecisionList} scope={cacheScope} />
+        ),
+      });
+    }
+  }
 
   // First: a goal is the longest-lived thing on the page, and the only one whose
   // absence from the rail leaves it with no home at all.
@@ -567,6 +605,7 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   // loading skeleton rather than collapse it and slide the page back when the
   // cards land.
   const railFeedsSettled =
+    (!showPendingDecisions || Boolean(pendingDecisionList.data || pendingDecisionList.error)) &&
     (!showGoals || goals !== undefined || Boolean(goalsSWR.error)) &&
     (!showRailSections || Boolean(dayNews) || Boolean(newsSync.error));
   const railState = resolveRailContentState({

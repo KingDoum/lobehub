@@ -2,6 +2,7 @@
 // main column's standalone block (recents) is rendered by HomeModeContent
 // rather than HomeInbox.
 export const HOME_INBOX_WIDGET_KEYS = [
+  'pendingDecisions',
   'goals',
   'needsYou',
   'unread',
@@ -34,7 +35,7 @@ export type HomeWidgetKey = (typeof HOME_WIDGET_KEYS)[number];
  */
 export const HOME_WIDGET_GROUPS = [
   { key: 'agent', widgets: ['unread', 'needsYou', 'running', 'recents'] },
-  { key: 'rail', widgets: ['goals', 'news', 'usage', 'suggestions'] },
+  { key: 'rail', widgets: ['pendingDecisions', 'goals', 'news', 'usage', 'suggestions'] },
 ] as const satisfies ReadonlyArray<{ key: string; widgets: readonly HomeWidgetKey[] }>;
 
 export type HomeWidgetGroupKey = (typeof HOME_WIDGET_GROUPS)[number]['key'];
@@ -111,6 +112,21 @@ const HOME_DEFAULTS_HISTORY: readonly (typeof HOME_CUSTOMIZE_DEFAULTS)[] = [
   // 2: Minimal with the portrait, so its promo bubble and the new-model row show.
   {
     hiddenHomeWidgets: [
+      'goals',
+      'needsYou',
+      'unread',
+      'running',
+      'news',
+      'usage',
+      'suggestions',
+      'recents',
+    ],
+    homeRecentsCount: 5,
+    showHomePortrait: true,
+  },  // 3: pending decisions rail widget added (hidden in Minimal like other widgets).
+  {
+    hiddenHomeWidgets: [
+      'pendingDecisions',
       'goals',
       'needsYou',
       'unread',

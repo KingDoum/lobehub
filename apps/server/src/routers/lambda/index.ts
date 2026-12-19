@@ -28,6 +28,7 @@ import { publicProcedure, router } from '@/libs/trpc/lambda';
 
 import { a2uiRouter } from './a2ui';
 import { acceptanceRouter } from './acceptance';
+import { pendingDecisionRouter } from './pendingDecision';
 import { acceptanceCommentRouter } from './acceptanceComment';
 import { agentRouter } from './agent';
 import { agentAccountRouter } from './agentAccount';
@@ -144,6 +145,7 @@ import { workspaceUserSettingsRouter } from './workspaceUserSettings';
 export const lambdaRouter = router({
   mcpElicitation: mcpElicitationRouter,
   acceptance: acceptanceRouter,
+  pendingDecision: pendingDecisionRouter,
   acceptanceComment: acceptanceCommentRouter,
   agent: agentRouter,
   agentAccount: agentAccountRouter,

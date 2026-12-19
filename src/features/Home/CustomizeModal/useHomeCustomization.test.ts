@@ -144,7 +144,7 @@ describe('HOME_WIDGET_GROUPS', () => {
   // panel now lies.
   it.each([
     ['agent', ['unread', 'needsYou', 'running', 'recents']],
-    ['rail', ['goals', 'news', 'usage', 'suggestions']],
+    ['rail', ['pendingDecisions', 'goals', 'news', 'usage', 'suggestions']],
   ])('groups %s by where those sections render on Home', (key, widgets) => {
     expect(HOME_WIDGET_GROUPS.find((group) => group.key === key)?.widgets).toEqual(widgets);
   });
@@ -266,7 +266,16 @@ describe('isUntouchedHomeDefault', () => {
   it('reads a version 1 status by the portrait-less Minimal defaults, in any stored order', () => {
     expect(
       isUntouchedHomeDefault({
-        hiddenHomeWidgets: [...HOME_WIDGET_KEYS].reverse(),
+        hiddenHomeWidgets: [
+          'goals',
+          'needsYou',
+          'unread',
+          'running',
+          'news',
+          'usage',
+          'suggestions',
+          'recents',
+        ].reverse(),
         homeDefaultsVersion: 1,
         homeRecentsCount: 5,
         showHomePortrait: false,
