@@ -117,6 +117,18 @@ export {
   mentionHopLimit,
 } from './policy';
 export type { ChannelAgentPostInput } from './post';
+export type { ProjectLearningCloseResult, ProjectLearningCloseScope } from './projectLearning';
+export {
+  processProjectLearningClosures,
+  PROJECT_LEARNING_CLOSE_EVENT,
+  PROJECT_LEARNING_SEARCH_EVENT,
+  recordProjectLearningSearch,
+} from './projectLearning';
+export type { ProjectLearningCloseState } from './projectLearningState';
+export {
+  canEnqueueProjectLearningClose,
+  nextProjectLearningCloseState,
+} from './projectLearningState';
 export type { ChannelReplyErrorDraft, ChannelReplyErrorFacts } from './replyError';
 export type { ChannelRetryMode } from './retry';
 export type { AppliedChannelRouting, ChannelRoutingDecision } from './routing';

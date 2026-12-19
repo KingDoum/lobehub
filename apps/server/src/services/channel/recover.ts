@@ -5,14 +5,16 @@ import type { LobeChatDatabase } from '@lobechat/database';
 import { and, asc, eq, lt, min, or, sql } from 'drizzle-orm';
 import pMap from 'p-map';
 
-import { channelJobs, channelMessages } from '@/database/schemas';
+import { PROJECT_LEARNING_CLOSE_EVENT } from '@/database/repositories/channel';
+import { channelAudit, channelJobs, channelMessages } from '@/database/schemas';
 
+import { projectLearningFlags } from './projectLearning/policy';
 import { wakeChannel } from './queue';
 
 /** Bounded outbox recovery, invoked by the existing runtime recovery sweep. Never replays a run. */
 export const recoverChannels = async (db: LobeChatDatabase) => {
   const cutoff = new Date(Date.now() - 60_000);
-  const [jobs, routing] = await Promise.all([
+  const [jobs, routing, learning] = await Promise.all([
     db
       .select({ channelId: channelJobs.channelId })
       .from(channelJobs)
@@ -48,8 +50,23 @@ export const recoverChannels = async (db: LobeChatDatabase) => {
       .groupBy(channelMessages.channelId)
       .orderBy(asc(min(channelMessages.createdAt)))
       .limit(50),
+    projectLearningFlags().extraction
+      ? db
+          .select({ channelId: channelAudit.channelId })
+          .from(channelAudit)
+          .where(
+            and(
+              lt(channelAudit.createdAt, cutoff),
+              eq(channelAudit.event, PROJECT_LEARNING_CLOSE_EVENT),
+              sql`${channelAudit.details}->>'state' = 'pending'`,
+            ),
+          )
+          .groupBy(channelAudit.channelId)
+          .orderBy(asc(min(channelAudit.createdAt)))
+          .limit(50)
+      : Promise.resolve([]),
   ]);
-  const ids = [...new Set([...jobs, ...routing].map((row) => row.channelId))];
+  const ids = [...new Set([...jobs, ...routing, ...learning].map((row) => row.channelId))];
   // Try every wakeup even when one fails, then report the failure once.
   let failed = false;
   await pMap(

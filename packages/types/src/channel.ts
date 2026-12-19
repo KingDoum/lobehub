@@ -188,6 +188,11 @@ export interface ChannelProjectTask {
   auditor: string;
   engineer: string;
   hops: number;
+  /**
+   * The request that started this run. Handoffs overwrite `requestId`; learning scope must not
+   * move when the current owner does. Absent only on tasks created before this field existed.
+   */
+  initialRequestId?: string;
   lead: string;
   limit: number;
   owner: string;

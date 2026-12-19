@@ -3,15 +3,22 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 
 import { getTestDB } from '../../../core/getTestDB';
-import { channelMessages, channels, channelThreads } from '../../../schemas';
-import { ChannelExecutionRepository } from '..';
+import { channelAudit, channelMessages, channels, channelThreads } from '../../../schemas';
+import {
+  ChannelExecutionRepository,
+  processProjectLearningClosures,
+  PROJECT_LEARNING_CLOSE_EVENT,
+} from '..';
 import { createChannelFixture, deviceConfig, jobsOf, lease } from './testUtils';
 
 const db = await getTestDB();
 const fixture = createChannelFixture(db, 'channel-project-thread');
 const execution = new ChannelExecutionRepository(db);
 beforeEach(fixture.setup);
-afterEach(fixture.cleanup);
+afterEach(async () => {
+  delete process.env.CHANNEL_PROJECT_LEARNING_EXTRACTION_ENABLED;
+  await fixture.cleanup();
+});
 async function setup(device = false) {
   const team = await fixture.createTeamChannel();
   const id = team.channel.id;
@@ -93,10 +100,15 @@ it('requires a worktree even on an idle device and shares the project checkout w
 });
 
 it('routes development, rework and independent approval before accepting a project', async () => {
+  process.env.CHANNEL_PROJECT_LEARNING_EXTRACTION_ENABLED = '1';
   const { id, send, finish, lead } = await setup();
   const engineer = await fixture.addAgent(id, 'Codex工程师');
   const auditor = await fixture.addAgent(id, 'Codex审计官');
   let job = await send('Review');
+  let initialRequestId: string | undefined;
+  let acceptanceReplyId: string | undefined;
+  let auditEvidenceId: string | undefined;
+  let engineeringEvidenceId: string | undefined;
   for (const [member, text] of [
     [lead, '【派单】 implement'],
     [engineer, '【开发完成】 tests passed'],
@@ -108,7 +120,11 @@ it('routes development, rework and independent approval before accepting a proje
     expect(job?.memberId).toBe(member.id);
     const claimed = await execution.claim(id, job.id, lease);
     expect(claimed?.job.manifest?.projectStage).toBeTruthy();
+    initialRequestId ??= claimed?.job.manifest?.requestMessageId;
     const reply = await finish(job.id, text);
+    if (text.startsWith('【验收通过】')) acceptanceReplyId = reply;
+    if (text === '【开发完成】 added') engineeringEvidenceId = reply;
+    if (text === '【审计通过】 verified') auditEvidenceId = reply;
     await execution.deliverReplyMentions(id, reply);
     const jobs = await jobsOf(db, reply);
     expect(jobs.length).toBe(text.startsWith('【验收通过】') ? 0 : 1);
@@ -116,6 +132,113 @@ it('routes development, rework and independent approval before accepting a proje
   }
   const [thread] = await db.select().from(channelThreads).where(eq(channelThreads.channelId, id));
   expect(thread.metadata?.projectTask).toMatchObject({ stage: 'done', hops: 5 });
+
+  const audit = await db.select().from(channelAudit).where(eq(channelAudit.channelId, id));
+  const closes = audit.filter(({ event }) => event === PROJECT_LEARNING_CLOSE_EVENT);
+  expect(closes).toHaveLength(1);
+  expect(closes[0]).toMatchObject({
+    details: {
+      acceptanceReplyId,
+      initialRequestId,
+      readerAgentId: lead.agentId,
+      readerMemberId: lead.id,
+      state: 'pending',
+    },
+    targetId: acceptanceReplyId,
+  });
+
+  let extractions = 0;
+  const extract = () => {
+    extractions += 1;
+    return {
+      candidateCount: 1,
+      evidence: [
+        { kind: 'engineering' as const, messageId: engineeringEvidenceId! },
+        { kind: 'audit' as const, messageId: auditEvidenceId! },
+      ],
+      outcome: 'candidate' as const,
+    };
+  };
+  expect(await processProjectLearningClosures(db, id, extract)).toBe(1);
+  expect(await processProjectLearningClosures(db, id, extract)).toBe(0);
+  expect(extractions).toBe(1);
+  const [processed] = await db.select().from(channelAudit).where(eq(channelAudit.id, closes[0].id));
+  expect(processed.details).toMatchObject({
+    candidateCount: 1,
+    outcome: 'candidate',
+    state: 'processed',
+  });
+});
+
+it('does not record or retroactively process a close while extraction is disabled', async () => {
+  delete process.env.CHANNEL_PROJECT_LEARNING_EXTRACTION_ENABLED;
+  const { id, send, finish, lead } = await setup();
+  const engineer = await fixture.addAgent(id, 'Codex工程师');
+  const auditor = await fixture.addAgent(id, 'Codex审计官');
+  let job = await send('Disabled');
+  for (const [member, text] of [
+    [lead, '【派单】 implement'],
+    [engineer, '【开发完成】 added'],
+    [auditor, '【审计通过】 verified'],
+    [lead, '【验收通过】 done'],
+  ] as const) {
+    expect(job?.memberId).toBe(member.id);
+    await execution.claim(id, job.id, lease);
+    const reply = await finish(job.id, text);
+    await execution.deliverReplyMentions(id, reply);
+    job = (await jobsOf(db, reply))[0];
+  }
+
+  const closes = (
+    await db.select().from(channelAudit).where(eq(channelAudit.channelId, id))
+  ).filter(({ event }) => event === PROJECT_LEARNING_CLOSE_EVENT);
+  expect(closes).toHaveLength(0);
+  process.env.CHANNEL_PROJECT_LEARNING_EXTRACTION_ENABLED = '1';
+  expect(
+    await processProjectLearningClosures(db, id, () => ({
+      candidateCount: 0,
+      outcome: 'checked-no-new',
+    })),
+  ).toBe(0);
+});
+
+it('keeps a candidate needing evidence when its references are not this project roles', async () => {
+  process.env.CHANNEL_PROJECT_LEARNING_EXTRACTION_ENABLED = '1';
+  const { id, send, finish, lead } = await setup();
+  const engineer = await fixture.addAgent(id, 'Codex工程师');
+  const auditor = await fixture.addAgent(id, 'Codex审计官');
+  let job = await send('Evidence');
+  for (const [member, text] of [
+    [lead, '【派单】 implement'],
+    [engineer, '【开发完成】 added'],
+    [auditor, '【审计通过】 verified'],
+    [lead, '【验收通过】 done'],
+  ] as const) {
+    expect(job?.memberId).toBe(member.id);
+    await execution.claim(id, job.id, lease);
+    const reply = await finish(job.id, text);
+    await execution.deliverReplyMentions(id, reply);
+    job = (await jobsOf(db, reply))[0];
+  }
+
+  expect(
+    await processProjectLearningClosures(db, id, () => ({
+      candidateCount: 1,
+      evidence: [
+        { kind: 'engineering', messageId: 'missing-engineering' },
+        { kind: 'audit', messageId: 'missing-audit' },
+      ],
+      outcome: 'candidate',
+    })),
+  ).toBe(1);
+  const close = (await db.select().from(channelAudit).where(eq(channelAudit.channelId, id))).find(
+    ({ event }) => event === PROJECT_LEARNING_CLOSE_EVENT,
+  );
+  expect(close?.details).toMatchObject({
+    candidateCount: 0,
+    outcome: 'extraction-failed',
+    state: 'needs-evidence',
+  });
 });
 
 it.each(['limit', 'blocked', 'failed'])('stops once with an actionable %s state', async (stage) => {
@@ -145,6 +268,12 @@ it.each(['limit', 'blocked', 'failed'])('stops once with an actionable %s state'
   }
   const [thread] = await db.select().from(channelThreads).where(eq(channelThreads.channelId, id));
   expect(thread.metadata?.projectTask?.stage).toBe(stage);
+  expect(
+    await db
+      .select()
+      .from(channelAudit)
+      .where(eq(channelAudit.event, PROJECT_LEARNING_CLOSE_EVENT)),
+  ).toHaveLength(0);
   const notices = (
     await db.select().from(channelMessages).where(eq(channelMessages.channelId, id))
   ).filter((m) => !m.threadId && /交接已达上限|交接暂停|异常中断/.test(m.content));

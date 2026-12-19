@@ -3,7 +3,10 @@ import { getTestDB } from '@lobechat/database/test-utils';
 import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ChannelExecutionRepository } from '@/database/repositories/channel';
+import {
+  ChannelExecutionRepository,
+  PROJECT_LEARNING_CLOSE_EVENT,
+} from '@/database/repositories/channel';
 import {
   createChannelFixture,
   jobsOf,
@@ -27,12 +30,38 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  delete process.env.CHANNEL_PROJECT_LEARNING_EXTRACTION_ENABLED;
   await fixture.cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
 describe('Channel recovery sweep', () => {
+  it('wakes an idle Channel for a pending close only while extraction is enabled', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const team = await fixture.createTeamChannel();
+    const createdAt = new Date('2026-12-18T00:00:00.000Z');
+    const [record] = await db
+      .insert(channelAudit)
+      .values({
+        channelId: team.channel.id,
+        details: { state: 'pending' },
+        event: PROJECT_LEARNING_CLOSE_EVENT,
+        targetId: 'acceptance-reply-1',
+      })
+      .returning({ id: channelAudit.id });
+    await db.update(channelAudit).set({ createdAt }).where(eq(channelAudit.id, record.id));
+    vi.setSystemTime(new Date(createdAt.getTime() + 2 * 60_000));
+
+    delete process.env.CHANNEL_PROJECT_LEARNING_EXTRACTION_ENABLED;
+    await recoverChannels(db);
+    expect(wakeChannel).not.toHaveBeenCalled();
+
+    process.env.CHANNEL_PROJECT_LEARNING_EXTRACTION_ENABLED = '1';
+    await recoverChannels(db);
+    expect(wakeChannel).toHaveBeenCalledWith(team.channel.id);
+  });
+
   it('finds a quiet published reply after its wake fails and recovers it exactly once', async () => {
     const publishedAt = new Date('2026-12-18T00:00:00.000Z');
     vi.useFakeTimers({ toFake: ['Date'] });
