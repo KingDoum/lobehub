@@ -22,6 +22,7 @@ import type { Transaction } from '../../type';
 import { appendMessage, memberNotMuted } from './delivery';
 import { channelCollaborationPolicy } from './policy';
 import { projectKey } from './projectKey';
+import { enqueueProjectLearningClose } from './projectLearning';
 import { audit } from './transaction';
 
 type Task = ChannelProjectTask;
@@ -107,6 +108,7 @@ export async function claimProjectTask(
     return;
   if (prior && !['done', 'failed', 'limit', 'blocked'].includes(prior.stage)) return;
   const task: Task = {
+    initialRequestId: requestId,
     lead: member.id,
     engineer: engineer.id,
     auditor: auditor.id,
@@ -292,6 +294,15 @@ export async function applyProjectTaskRoute(
     ...snapshot.result,
     updatedAt: new Date().toISOString(),
   });
+  if (snapshot.result.stage === 'done')
+    await enqueueProjectLearningClose(tx, {
+      channelId: thread.channelId,
+      initialRequestId: task.initialRequestId,
+      readerMemberId: input.speaker,
+      replyId: reply.id,
+      stage: snapshot.result.stage,
+      threadId: thread.id,
+    });
   return { ok: true, stage: snapshot.result.stage, targets: captured ? [captured.memberId] : [] };
 }
 
@@ -331,6 +342,15 @@ export async function advanceProjectTask(
     requestId: reply.id,
     updatedAt: new Date().toISOString(),
   });
+  if (stage === 'done')
+    await enqueueProjectLearningClose(tx, {
+      channelId: thread.channelId,
+      initialRequestId: task.initialRequestId,
+      readerMemberId: speaker,
+      replyId: reply.id,
+      stage,
+      threadId: thread.id,
+    });
   return { targets: role && target ? [target] : [], stage };
 }
 

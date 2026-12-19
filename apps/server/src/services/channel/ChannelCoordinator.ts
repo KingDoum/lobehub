@@ -50,6 +50,7 @@ import { announceDeviceGrants } from './deviceGrantCard';
 import { notifyChannelMentions } from './mention';
 import { notifyChannel } from './notify';
 import { type PickedOfflineDevice, wakePickedDevices } from './pickedDeviceWake';
+import { ProjectLearningService } from './projectLearning/ProjectLearningService';
 import { registerLocalChannelAdvance, wakeChannel } from './queue';
 import { channelReplyDeliveryRecoveryPolicy } from './recoveryPolicy';
 import { reportChannelReplyFailure } from './replyError';
@@ -158,9 +159,14 @@ const STARTUP_CONCURRENCY = 5;
 /** Source-side coordination. Both Native and Codex execute through the ordinary Agent pipeline. */
 export class ChannelCoordinator {
   private readonly executions: ChannelExecutionRepository;
+  private readonly learning: ProjectLearningService;
 
-  constructor(private readonly db: LobeChatDatabase) {
+  constructor(
+    private readonly db: LobeChatDatabase,
+    learning?: ProjectLearningService,
+  ) {
     this.executions = new ChannelExecutionRepository(db);
+    this.learning = learning ?? new ProjectLearningService(db);
   }
 
   /** A shared Agent's run is its owner's, on topics tagged with the requester as sender. */
@@ -297,6 +303,8 @@ export class ChannelCoordinator {
     }
     if (!channel.isDeleted && channel.status === 'active')
       await new ChannelRoutingService(this.db).advance(channelId);
+    if (!channel.isDeleted && channel.status === 'active')
+      await this.learning.processPendingCloseExtractions(channelId);
     if (
       !channel.isDeleted &&
       channel.status === 'active' &&
@@ -635,6 +643,45 @@ export class ChannelCoordinator {
               ...(options.coordinatorName ? { coordinatorName: options.coordinatorName } : {}),
             }
           : undefined;
+      let experiencePrompt: string | undefined;
+      if (!share && request && job.manifest.projectStage) {
+        try {
+          experiencePrompt = (
+            await this.learning.retrieve({
+              channelId: job.channelId,
+              executionUserId: topic.userId,
+              memberId: job.memberId,
+              projectStage: job.manifest.projectStage,
+              requestContent: request.content,
+              targetId: job.id,
+              threadId: job.threadId,
+            })
+          ).prompt;
+        } catch (error) {
+          // Retrieval is advisory. A failed query or audit write keeps the original dispatch.
+          console.error('[channel:project-learning:retrieve]', error);
+        }
+      }
+      const channelPrompt = buildChannelPrompt(job.manifest, input, {
+        canInvite: options.canInvite && !share && config.runtime === 'native',
+        context: context.messages,
+        handoff,
+        mainFirst: options.mainFirst && !share,
+        omitted: context.omitted,
+        opening,
+        peers: coAddressed.map(describePeer).filter((peer): peer is string => !!peer),
+        primaryReply,
+        ...(resumed && { resume: { reason: failure?.summary } }),
+        discussion: context.discussion,
+        wake: job.wake,
+      });
+      const prompt = [
+        channelPrompt,
+        experiencePrompt,
+        share ? undefined : this.learning.closeInstruction(job.manifest.projectStage),
+      ]
+        .filter(Boolean)
+        .join('\n\n');
       const result = await this.service(topic.userId, workspaceId, !!share).execAgent({
         // A reply may answer with a card; its surfaces publish with the reply's text.
         additionalPluginIds: [
@@ -655,19 +702,7 @@ export class ChannelCoordinator {
         ...attachments,
         hooks: [completion],
         instructions: CHANNEL_INSTRUCTIONS,
-        prompt: buildChannelPrompt(job.manifest, input, {
-          canInvite: options.canInvite && !share && config.runtime === 'native',
-          context: context.messages,
-          handoff,
-          mainFirst: options.mainFirst && !share,
-          omitted: context.omitted,
-          opening,
-          peers: coAddressed.map(describePeer).filter((peer): peer is string => !!peer),
-          primaryReply,
-          ...(resumed && { resume: { reason: failure?.summary } }),
-          discussion: context.discussion,
-          wake: job.wake,
-        }),
+        prompt,
         reservedOperationId: job.operationId,
         shareGate,
         // A shared Agent's run is the owner's, paid by the share and read by a visitor: it is
