@@ -920,6 +920,9 @@ importers:
       '@lydell/node-pty':
         specifier: 1.2.0-beta.15
         version: 1.2.0-beta.15
+      shell-quote:
+        specifier: ^1.8.3
+        version: 1.12.0
       ws:
         specifier: ^8.21.0
         version: 8.22.0
@@ -1032,9 +1035,6 @@ importers:
       semver:
         specifier: ^7.8.5
         version: 7.8.5
-      shell-quote:
-        specifier: ^1.8.3
-        version: 1.12.0
       superjson:
         specifier: ^2.2.6
         version: 2.2.6
