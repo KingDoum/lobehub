@@ -27,6 +27,7 @@ import {
   HETERO_OPERATION_SILENCE_MS,
   OPERATION_LEASE_STALE_MS,
 } from '../agentRuntime/operationLease';
+import { list } from '../autonomy/records';
 
 const TOPIC_LIMIT = 50;
 const COMPLETION_WINDOW_MS = 60_000;
@@ -306,10 +307,12 @@ const activityFromSummary = (
 export const buildDesktopPetStatus = (
   snapshot: DesktopPetPersonalSnapshot,
   {
+    executions = [],
     generatedAt,
     includeAgentName = false,
     includeTopicTitle = false,
   }: {
+    executions?: Awaited<ReturnType<typeof list>>;
     generatedAt: Date;
     includeAgentName?: boolean;
     includeTopicTitle?: boolean;
@@ -319,7 +322,58 @@ export const buildDesktopPetStatus = (
   const representativeByTopic = new Map<string, DesktopPetStatusItem>();
   const completedItems: DesktopPetCompletedItem[] = [];
 
+  const managed = new Set(executions.map((row) => row.operationId));
+  const working = new Set<string>();
+  let waiting = 0;
+  let reworks = 0;
+  for (const row of executions) {
+    const { agentId, operationId, topicId, updatedAt: since, state } = row;
+    if (state.source === 'channel' || state.status === 'paused' || state.status === 'terminated')
+      continue;
+    if (state.status === 'completed') {
+      if (now - Number(since) < COMPLETION_WINDOW_MS)
+        completedItems.push({
+          agentId,
+          operationId,
+          topicId,
+          since,
+          sinceSource: 'operationUpdatedAt',
+          activity: 'completed',
+          completionId: `autonomy:${row.id}`,
+          reason: 'completed',
+        });
+      continue;
+    }
+    if (state.status === 'failed' && now - Number(since) >= FAILURE_WINDOW_MS) continue;
+    const activity =
+      state.status === 'decision'
+        ? 'waitingForHuman'
+        : state.status === 'failed'
+          ? 'failed'
+          : 'running';
+    if (activity === 'running') working.add(agentId);
+    waiting += Number(state.status === 'waiting');
+    reworks += Number(state.status === 'reworking');
+    if (!representativeByTopic.has(topicId))
+      representativeByTopic.set(topicId, {
+        agentId,
+        operationId,
+        topicId,
+        since,
+        sinceSource: 'operationUpdatedAt',
+        activity,
+        reason:
+          activity === 'waitingForHuman'
+            ? 'approvalPending'
+            : activity === 'failed'
+              ? 'operationError'
+              : state.status === 'waiting'
+                ? 'waitingForTool'
+                : null,
+      });
+  }
   for (const operation of snapshot.operations) {
+    if (managed.has(operation.id) && operation.status !== 'waiting_for_human') continue;
     const classified = classifyDesktopPetOperation(operation, now);
     if (!classified) continue;
 
@@ -346,6 +400,7 @@ export const buildDesktopPetStatus = (
     { failed: 0, running: 0, waitingForHuman: 0 },
   );
 
+  if (working.size) summary.autonomy = { agents: working.size, waiting, reworks };
   const channelAgents = snapshot.channelAgents ?? [];
   if (channelAgents.length) summary.channelRunning = channelAgents.length;
   const channelAgentNames = includeAgentName
@@ -381,7 +436,10 @@ export const buildDesktopPetStatus = (
 export class DesktopPetService {
   private readonly model: DesktopPetModel;
 
-  constructor(db: ConstructorParameters<typeof DesktopPetModel>[0], userId: string) {
+  constructor(
+    private readonly db: ConstructorParameters<typeof DesktopPetModel>[0],
+    private readonly userId: string,
+  ) {
     this.model = new DesktopPetModel(db, userId);
   }
 
@@ -400,6 +458,14 @@ export class DesktopPetService {
         includeAgentName,
         includeTopicTitle,
       }),
-      { generatedAt, includeAgentName, includeTopicTitle },
+      {
+        generatedAt,
+        includeAgentName,
+        includeTopicTitle,
+        executions:
+          process.env.AUTONOMY_ENABLED === '1'
+            ? await list(this.db, { userId: this.userId }).catch(() => [])
+            : [],
+      },
     );
 }

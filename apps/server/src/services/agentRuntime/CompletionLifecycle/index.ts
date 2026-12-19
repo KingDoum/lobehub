@@ -638,6 +638,22 @@ export class CompletionLifecycle {
         after(() => onTopicRunSettled({ operationId, topicId: settledTopicId }));
       }
 
+      if (process.env.AUTONOMY_ENABLED === '1' && !isAgentShareRun(state)) {
+        await import('@/server/services/autonomy')
+          .then(({ finish }) =>
+            finish(this.serverDB, {
+              operationId,
+              reason,
+              reply: event.lastAssistantContent ?? '',
+              toolCalls: event.toolCalls ?? 0,
+              tokens: event.totalTokens,
+              cost: event.cost,
+              error: event.errorMessage,
+            }),
+          )
+          .catch(() => log('[%s] autonomy completion deferred', operationId));
+      }
+
       // Delivery checker: on a successful completion, run the confirmed verify
       // plan against the deliverable. Fire-and-forget and self-guarded — a run
       // without an opted-in plan is a no-op, and failures never affect the run.

@@ -7,6 +7,7 @@ import {
 } from '@/database/repositories/channel';
 import { channelMembers, channels, channelThreads } from '@/database/schemas';
 
+import { recallChannel } from '../../autonomy/learning';
 import { extractProjectLearningClose } from './closeSummary';
 import {
   buildProjectLearningContext,
@@ -25,19 +26,49 @@ import type {
   ProjectLearningSearchResult,
 } from './types';
 
-const unavailableAdapter: ProjectLearningSearchAdapter = {
-  search: async (input) => ({
-    hits: [],
-    readerAgentId: input.principal.agentId,
-    scopeKey: projectLearningScopeKey(input.scope),
-    status: 'unavailable',
-  }),
-};
+const autonomyLearningAdapter = (db: LobeChatDatabase): ProjectLearningSearchAdapter => ({
+  search: async ({ principal, query, scope, signal }) => {
+    if (signal.aborted)
+      return {
+        hits: [],
+        readerAgentId: principal.agentId,
+        scopeKey: projectLearningScopeKey(scope),
+        status: 'timeout',
+      };
+    const experiences = await recallChannel(db, {
+      agentId: principal.agentId,
+      channelId: scope.channelId,
+      executionId: scope.initialRequestId,
+      goal: query.goal,
+      topicId: scope.threadId,
+      userId: principal.userId,
+      ...(scope.workspaceId ? { workspaceId: scope.workspaceId } : {}),
+    });
+    const hits = experiences.map((experience) => {
+      const match = /^Experience (\S+) v(\S+):\s*([\s\S]*)$/u.exec(experience);
+      return {
+        applicability: 'same Agent and reviewed channel',
+        checks: [],
+        exclusions: '',
+        id: match?.[1] ?? `autonomy:${scope.threadId}`,
+        source: 'autonomy learning',
+        summary: (match?.[3] ?? experience).slice(0, 1200),
+        version: match?.[2] ?? '1',
+      };
+    });
+    return {
+      hits,
+      readerAgentId: principal.agentId,
+      scopeKey: projectLearningScopeKey(scope),
+      status: experiences.length ? 'hit' : 'no-hit',
+    };
+  },
+});
 
 export class ProjectLearningService {
   constructor(
     private readonly db: LobeChatDatabase,
-    private readonly adapter: ProjectLearningSearchAdapter = unavailableAdapter,
+    private readonly adapter?: ProjectLearningSearchAdapter,
     private readonly flags: () => { extraction: boolean; retrieval: boolean } = () =>
       projectLearningFlags(),
   ) {}
@@ -172,7 +203,7 @@ export class ProjectLearningService {
         status: 'invalid',
       };
     const result = await searchProjectLearning(
-      this.adapter,
+      this.adapter ?? autonomyLearningAdapter(this.db),
       {
         principal: reader,
         query: {
@@ -188,10 +219,12 @@ export class ProjectLearningService {
     if (signal.aborted) return { status: 'timeout' };
     const [current] = await this.db
       .select({
+        channel: channels,
         member: channelMembers,
         thread: channelThreads,
       })
       .from(channelThreads)
+      .innerJoin(channels, eq(channels.id, channelThreads.channelId))
       .innerJoin(
         channelMembers,
         and(
@@ -205,7 +238,11 @@ export class ProjectLearningService {
     if (signal.aborted) return { status: 'timeout' };
     if (
       !current ||
+      current.channel.id !== input.channelId ||
+      current.channel.workspaceId !== (scope.workspaceId ?? null) ||
+      (!scope.workspaceId && current.channel.userId !== scope.ownerUserId) ||
       current.member.agentId !== reader.agentId ||
+      current.thread.metadata?.projectTask?.initialRequestId !== scope.initialRequestId ||
       !canReadProjectLearning({
         member: current.member,
         projectStage: input.projectStage,

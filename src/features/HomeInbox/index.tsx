@@ -9,6 +9,8 @@ import {
   useHomeUsageWidgetActive,
 } from '@/business/client/features/HomeUsageWidget';
 import AsyncError from '@/components/AsyncError';
+import { ExecutionListView, ExecutionMetrics } from '@/features/Autonomy';
+import { useExecutions } from '@/features/Autonomy/useExecutions';
 import { ChannelProposalCard } from '@/features/Channels/ChannelProposalCard';
 import { useChannelProposals } from '@/features/Channels/useChannelProposals';
 import { useChannelsEnabled } from '@/features/Channels/useChannelsEnabled';
@@ -240,6 +242,12 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
 
   const showPendingDecisions =
     isLogin === true && showRailSections && !hiddenWidgets.includes('pendingDecisions');
+  const executions = useExecutions(isLogin === true && showRailSections);
+  const items = executions.data?.items ?? [];
+  const decisions = items.filter(
+    (item) => item.state.status === 'decision' || item.state.lesson === 'pending',
+  );
+  const refreshExecutions = () => void executions.mutate();
   const pendingDecisionList = usePendingDecisionList(showPendingDecisions, cacheScope);
   const hasDecisions = Boolean(
     pendingDecisionList.data?.actionableCount || pendingDecisionList.data?.resultCount,
@@ -277,6 +285,8 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   const blockState = resolveInboxBlockState({
     hasError: Boolean(briefsSWR.error),
     hasProposalContent:
+      Boolean(executions.error) ||
+      items.length > 0 ||
       hasDecisions ||
       Boolean(pendingDecisionList.error) ||
       (channelsEnabled &&
@@ -419,17 +429,47 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
         ),
       });
     }
-    if (hasDecisions) {
+    if (hasDecisions || decisions.length) {
       sections.push({
-        count: pendingDecisionList.data?.actionableCount,
+        count: (pendingDecisionList.data?.actionableCount ?? 0) + decisions.length,
         key: 'pendingDecisions',
         label: t('inbox.pendingDecision.title'),
         node: (
-          <PendingDecisionRailCard key={cacheScope} list={pendingDecisionList} scope={cacheScope} />
+          <Flexbox gap={8}>
+            <ExecutionListView items={decisions} refresh={refreshExecutions} />
+            {hasDecisions && (
+              <PendingDecisionRailCard
+                key={cacheScope}
+                list={pendingDecisionList}
+                scope={cacheScope}
+              />
+            )}
+          </Flexbox>
         ),
       });
     }
   }
+
+  if (executions.error)
+    sections.push({
+      key: 'autonomy-error',
+      label: t('autonomy.title'),
+      node: <AsyncError error={executions.error} variant={'inline'} onRetry={refreshExecutions} />,
+    });
+  if (items.length)
+    sections.push({
+      key: 'autonomy',
+      label: t('autonomy.title'),
+      node: (
+        <Flexbox gap={6}>
+          <ExecutionListView
+            items={items.filter((item) => !showPendingDecisions || !decisions.includes(item))}
+            refresh={refreshExecutions}
+          />
+          <ExecutionMetrics items={items} />
+        </Flexbox>
+      ),
+    });
 
   // First: a goal is the longest-lived thing on the page, and the only one whose
   // absence from the rail leaves it with no home at all.

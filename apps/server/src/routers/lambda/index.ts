@@ -56,6 +56,7 @@ import { apiKeyRouter } from './apiKey';
 import { artboardRouter } from './artboard';
 import { asrRouter } from './asr';
 import { authRouter } from './auth';
+import { autonomyRouter } from './autonomy';
 import { botMessageRouter } from './botMessage';
 import { briefRouter } from './brief';
 import { canvasRouter } from './canvas';
@@ -143,6 +144,7 @@ import { workRouter } from './work';
 import { workspaceUserSettingsRouter } from './workspaceUserSettings';
 
 export const lambdaRouter = router({
+  autonomy: autonomyRouter,
   mcpElicitation: mcpElicitationRouter,
   acceptance: acceptanceRouter,
   pendingDecision: pendingDecisionRouter,

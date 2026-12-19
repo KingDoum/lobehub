@@ -14,6 +14,7 @@ import {
   getBusinessChatInputSendAreaPrefix,
   useBusinessChatInputAlerts,
 } from '@/business/client/hooks/useBusinessChatInputSendAreaPrefix';
+import { ConversationExecution } from '@/features/Autonomy';
 import type { ActionKeys, ChatInputFeature } from '@/features/ChatInput';
 import { ChatInputProvider, DesktopChatInput } from '@/features/ChatInput';
 import {
@@ -492,6 +493,7 @@ const ChatInput = memo<ChatInputProps>(
             {notices}
             <InputCompletionErrorAlert />
             {!disableQueue && hasQueuedMessages && <QueueTray />}
+            {topicId && <ConversationExecution key={topicId} topicId={topicId} />}
             <TodoProgress topAttached={!disableQueue && hasQueuedMessages} />
             <OpStatusTray topAttached={(!disableQueue && hasQueuedMessages) || hasTodos} />
             {/* Goals this conversation planned; sits last so it rides flush on the input. */}

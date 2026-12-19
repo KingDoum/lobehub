@@ -67,6 +67,7 @@ export interface DesktopPetCompletedItem extends Omit<
 }
 
 export interface DesktopPetSummary {
+  autonomy?: { agents: number; waiting: number; reworks: number };
   /** Distinct active agents, counted separately from personal topics. */
   channelRunning?: number;
   failed: number;

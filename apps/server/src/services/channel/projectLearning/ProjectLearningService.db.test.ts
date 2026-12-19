@@ -9,8 +9,10 @@ import {
   jobsOf,
   lease,
 } from '@/database/repositories/channel/__tests__/testUtils';
-import { channelMembers, channels } from '@/database/schemas';
+import { channels, channelThreads } from '@/database/schemas';
 
+import { learn } from '../../autonomy/learning';
+import { govern } from '../../autonomy/learning/governance';
 import { projectLearningScopeKey } from './policy';
 import { ProjectLearningService } from './ProjectLearningService';
 import type { ProjectLearningSearchAdapter } from './types';
@@ -47,7 +49,7 @@ describe('ProjectLearningService authorization', () => {
     expect(adapter.search).not.toHaveBeenCalled();
   });
 
-  it('redacts the query and drops results when the reader is revoked during the search', async () => {
+  it('redacts the query and drops results when the task scope changes during the search', async () => {
     const team = await fixture.createTeamChannel();
     const lead = await fixture.addAgent(team.channel.id, 'Lead');
     await fixture.addAgent(team.channel.id, 'Codex工程师');
@@ -68,10 +70,22 @@ describe('ProjectLearningService authorization', () => {
     const adapter: ProjectLearningSearchAdapter = {
       search: async (input) => {
         queryGoal = input.query.goal;
+        const [thread] = await db
+          .select()
+          .from(channelThreads)
+          .where(eq(channelThreads.id, input.scope.threadId));
         await db
-          .update(channelMembers)
-          .set({ status: 'removed' })
-          .where(eq(channelMembers.id, lead.id));
+          .update(channelThreads)
+          .set({
+            metadata: {
+              ...thread.metadata,
+              projectTask: {
+                ...thread.metadata?.projectTask,
+                initialRequestId: 'changed-request',
+              },
+            },
+          })
+          .where(eq(channelThreads.id, input.scope.threadId));
         return {
           hits: [
             {
@@ -109,5 +123,86 @@ describe('ProjectLearningService authorization', () => {
     expect(queryGoal).not.toContain('TOP_SECRET');
     expect(result.status).toBe('denied');
     expect(result.prompt).not.toContain('must not be exposed');
+  });
+
+  it('retrieves verified autonomy experience through its default adapter', async () => {
+    vi.stubEnv('AUTONOMY_ENABLED', '1');
+    vi.stubEnv('AUTONOMY_LEARNING', '1');
+    const team = await fixture.createTeamChannel();
+    const lead = await fixture.addAgent(team.channel.id, 'Lead');
+    await fixture.addAgent(team.channel.id, 'Codex工程师');
+    await fixture.addAgent(team.channel.id, 'Codex审计官');
+    await db
+      .update(channels)
+      .set({ metadata: { inviterAgentId: lead.agentId } })
+      .where(eq(channels.id, team.channel.id));
+    const request = await team.asOwner.send(team.channel.id, {
+      content: '@Lead 【项目：Learning】\nFix dependency lockfile mismatch',
+      mentions: [lead.id],
+      requestKey: crypto.randomUUID(),
+      routing: 'fallback',
+    });
+    const [job] = await jobsOf(db, request.id);
+    const claim = await execution.claim(team.channel.id, job.id, lease);
+    const threadId = claim?.job.threadId;
+    expect(threadId).toBeTruthy();
+    await db
+      .update(channelThreads)
+      .set({
+        metadata: {
+          projectTask: {
+            auditor: 'auditor-member',
+            engineer: 'engineer-member',
+            initialRequestId: request.id,
+            owner: lead.id,
+            stage: 'planning',
+          },
+        },
+      })
+      .where(eq(channelThreads.id, threadId!));
+
+    const executionId = crypto.randomUUID();
+    await learn(db, {
+      agentId: lead.agentId!,
+      evidence: [{ kind: 'engineering', verified: true, messageId: request.id }],
+      executionId,
+      goal: 'Fix dependency lockfile mismatch',
+      hits: ['Regenerate the lockfile after changing dependency metadata.'],
+      reason: 'Desktop builds fail when dependency metadata is stale.',
+      reworks: 1,
+      topicId: 'previous-thread',
+      userId: fixture.ownerId,
+      version: 1,
+      workspaceId: fixture.workspaceId,
+      scope: { channelId: team.channel.id, reviewed: true, type: 'channel' },
+    });
+    await govern(db, {
+      agentId: lead.agentId!,
+      action: 'approve',
+      executionId,
+      goal: 'Fix dependency lockfile mismatch',
+      reason: 'Evidence was reviewed.',
+      topicId: 'previous-thread',
+      userId: fixture.ownerId,
+      workspaceId: fixture.workspaceId,
+      scope: { channelId: team.channel.id, type: 'channel' },
+    });
+    const service = new ProjectLearningService(db, undefined, () => ({
+      extraction: false,
+      retrieval: true,
+    }));
+
+    const result = await service.retrieve({
+      channelId: team.channel.id,
+      executionUserId: fixture.ownerId,
+      memberId: lead.id,
+      projectStage: 'planning',
+      requestContent: request.content,
+      targetId: job.id,
+      threadId: threadId!,
+    });
+
+    expect(result.status).toBe('hit');
+    expect(result.prompt).toContain('Regenerate the lockfile after changing dependency metadata.');
   });
 });

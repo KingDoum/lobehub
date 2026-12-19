@@ -57,6 +57,7 @@ export const useDesktopPetMessage = (
   includeTopicTitle: boolean,
 ) => {
   const { t } = useTranslation('common');
+  const { t: home } = useTranslation('home');
   const summary = status.data?.summary;
   const count =
     summary?.waitingForHuman || summary?.failed || summary?.running || summary?.channelRunning || 0;
@@ -80,6 +81,8 @@ export const useDesktopPetMessage = (
   ) {
     titles.unshift(t('desktopPet.status.channelRunning', { count: summary.channelRunning }));
   }
+  if (summary?.autonomy && status.connection === 'ready' && !status.isStale)
+    titles.unshift(home('autonomy.pet', summary.autonomy));
   return { message, titles, label: [message, ...titles].join('\n') };
 };
 

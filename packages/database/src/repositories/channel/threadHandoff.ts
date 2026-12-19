@@ -104,7 +104,44 @@ export const detectMissedHandoff = async (
   if (reply.metadata?.discussionRoot) return false;
   // Exclude broadcasts. A single mention alone cannot distinguish a question from thanks.
   if (!request.mentions.includes(input.speakerMemberId)) return false;
-  if (!request.mentions.every((id) => id === input.speakerMemberId)) return false;
+  if (!request.mentions.every((id) => id === input.speakerMemberId)) {
+    // Only a configured coordinator's explicit assignment can join several replies.
+    // The channel transaction serializes publication. The highest sequence is the
+    // sole eligible trigger even if completion callbacks arrive out of order.
+    if (
+      process.env.AUTONOMY_ENABLED !== '1' ||
+      process.env.AUTONOMY_SUPERVISION !== '1' ||
+      policy.coordinatorAgentId !== request.agentId
+    )
+      return false;
+    const siblings = await tx
+      .select({
+        member: channelJobs.memberId,
+        status: channelJobs.status,
+        sequence: channelMessages.sequence,
+        kind: channelMessages.kind,
+        mentions: channelMessages.mentions,
+        requester: channelJobs.requesterMemberId,
+        revoked: channelJobs.publicationRevoked,
+      })
+      .from(channelJobs)
+      .leftJoin(channelMessages, eq(channelMessages.id, channelJobs.publishedMessageId))
+      .where(and(eq(channelJobs.channelId, channel.id), eq(channelJobs.messageId, request.id)));
+    if (
+      !request.mentions.every((id) => siblings.some((job) => job.member === id)) ||
+      siblings.some(
+        (job) =>
+          job.status !== 'completed' ||
+          job.revoked ||
+          job.requester !== input.requesterMemberId ||
+          job.kind === 'ask' ||
+          job.mentions?.length ||
+          job.sequence === null ||
+          job.sequence > reply.sequence,
+      )
+    )
+      return false;
+  }
   if (request.agentId === reply.agentId) return false;
   // An ask card belongs to its human requester, even when an Agent initiated this job.
   if (reply.kind === 'ask' || reply.metadata?.ask || request.metadata?.ask) return false;
