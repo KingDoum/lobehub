@@ -19,6 +19,8 @@ vi.mock('react-i18next', () => ({
       if (key === 'desktopPet.topic.anonymous') return `Topic #${values?.index}`;
       if (key === 'desktopPet.topic.open') return `Open ${values?.label}`;
       if (key === 'desktopPet.status.waiting') return `${values?.count} topics need you`;
+      if (key === 'desktopPet.status.channelRunning')
+        return `Channel agents working · ${values?.count}`;
       if (key === 'desktopPet.status.running') return `${values?.count} topics are running`;
       return key;
     },
@@ -94,6 +96,94 @@ afterEach(() => {
 });
 
 describe('desktop pet host', () => {
+  it.each([
+    [1, 0, 'personal'],
+    [0, 2, 'channel'],
+    [1, 2, 'mixed'],
+  ] as const)(
+    'keeps work visible while cheering and stretching (%i, %i)',
+    (running, channelRunning, mode) => {
+      vi.useFakeTimers();
+      const { container } = renderView(
+        result(status({ summary: { running, channelRunning, failed: 0, waitingForHuman: 0 } })),
+      );
+      const work = () => container.querySelector(`[data-pet-work="${mode}"]`);
+      const video = container.querySelector('video')!;
+      expect(work()).toBeTruthy();
+      fireEvent.click(screen.getByRole('button'));
+      expect(screen.queryByText('desktopPet.action.dance')).toBeNull();
+      fireEvent.click(screen.getByText('desktopPet.action.cheer'));
+      expect(container.querySelector('[data-pet-heart]')).toBeTruthy();
+      expect(container.querySelector('video')).toBe(video);
+      act(() => vi.advanceTimersByTime(1800));
+      expect(container.querySelector('[data-pet-heart]')).toBeNull();
+      act(() => vi.advanceTimersByTime(90_000));
+      expect(container.querySelector('[data-pet-animation="stretch"]')).toBeTruthy();
+      expect(work()).toBeTruthy();
+      fireEvent.ended(container.querySelector('video')!);
+      expect(container.querySelector('[data-pet-animation="working"]')).toBeTruthy();
+    },
+  );
+
+  it('wakes on a pat, plays requests once and cancels on approval', () => {
+    vi.useFakeTimers();
+    const idle = result(status({ summary: { running: 0, failed: 0, waitingForHuman: 0 } }));
+    const { container, rerender } = renderView(idle);
+    act(() => vi.advanceTimersByTime(DESKTOP_PET_SLEEP_AFTER_IDLE_MS));
+    const button = screen.getByRole('button');
+    fireEvent.contextMenu(button);
+    expect(container.querySelector('[data-desktop-pet="idle"]')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.click(button);
+    fireEvent.click(screen.getByText('desktopPet.action.dance'));
+    expect(container.querySelector('[data-pet-animation="dance"]')).toBeTruthy();
+    expect(container.querySelector('video')?.loop).toBe(false);
+    fireEvent.ended(container.querySelector('video')!);
+    expect(container.querySelector('[data-pet-animation="idle"]')).toBeTruthy();
+    fireEvent.click(screen.getByText('desktopPet.action.cube'));
+    expect(container.querySelector('[data-pet-animation="play-cube"]')).toBeTruthy();
+    rerender(
+      <MemoryRouter>
+        <DesktopPetView reducedMotion={false} status={result(status())} />
+      </MemoryRouter>,
+    );
+    expect(container.querySelector('[data-pet-animation="waiting"]')).toBeTruthy();
+    expect(screen.queryByText('desktopPet.action.dance')).toBeNull();
+    fireEvent.contextMenu(button);
+    expect(container.querySelector('[data-pet-heart]')).toBeNull();
+  });
+
+  it('keeps reactions and work indicators static with reduced motion', () => {
+    const { container } = renderView(
+      result(status({ summary: { running: 1, channelRunning: 2, failed: 0, waitingForHuman: 0 } })),
+      true,
+    );
+    fireEvent.contextMenu(screen.getByRole('button'));
+    expect(container.querySelector('[data-pet-heart]')).toBeTruthy();
+    expect(container.querySelector('video, animate, animateTransform')).toBeNull();
+  });
+
+  it.each([false, true])(
+    'shows live channel activity without a topic link, names enabled %s',
+    (includeAgentName) => {
+      const data = status({
+        summary: { channelRunning: 2, failed: 0, running: 0, waitingForHuman: 0 },
+      });
+      data.topics = [];
+      data.totalTopics = 0;
+      data.channelAgentNames = ['Curator', 'CEO'];
+      const { container } = renderView(result(data), false, {
+        includeAgentName,
+        includeTopicTitle: false,
+      });
+      expect(container.querySelector('[data-desktop-pet="running"]')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Channel agents working · 2' }));
+      expect(screen.queryByText('desktopPet.panel.empty')).toBeNull();
+      expect(screen.queryByRole('link')).toBeNull();
+      expect(!!screen.queryByText('Curator · CEO')).toBe(includeAgentName);
+    },
+  );
+
   it('shows both running titles before opening and removes them when privacy changes', () => {
     const data = status({ summary: { failed: 0, running: 2, waitingForHuman: 0 } });
     data.topics = ['Build CLI', 'Deploy web'].map((topicTitle) => ({

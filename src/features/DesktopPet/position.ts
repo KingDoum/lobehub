@@ -104,6 +104,7 @@ export interface DesktopPetMoodSource {
   connection: DesktopPetConnection;
   hasCelebration: boolean;
   summary?: {
+    channelRunning?: number;
     failed: number;
     running: number;
     waitingForHuman: number;
@@ -121,7 +122,7 @@ export const getDesktopPetMood = ({
     return 'disconnected';
   if ((summary?.waitingForHuman ?? 0) > 0) return 'waiting';
   if ((summary?.failed ?? 0) > 0) return 'failed';
-  if ((summary?.running ?? 0) > 0) return 'running';
+  if (summary?.channelRunning || (summary?.running ?? 0) > 0) return 'running';
   if (hasCelebration) return 'celebrating';
   return 'idle';
 };

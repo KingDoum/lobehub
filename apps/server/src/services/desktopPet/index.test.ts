@@ -62,6 +62,24 @@ const waiting = (values: Partial<DesktopPetOperationRow> = {}) =>
   });
 
 describe('desktop pet operation classification', () => {
+  it('keeps channel counts separate and personal approvals first', () => {
+    const channelAgents = [{ name: '  CEO  ' }];
+    const live = buildDesktopPetStatus({ channelAgents, operations: [] }, { generatedAt });
+    expect(live).toMatchObject({
+      activity: 'running',
+      summary: { channelRunning: 1, running: 0 },
+      topics: [],
+      totalTopics: 0,
+    });
+    expect(live).not.toHaveProperty('channelAgentNames');
+    expect(
+      buildDesktopPetStatus(
+        { channelAgents, operations: [waiting()] },
+        { generatedAt, includeAgentName: true },
+      ),
+    ).toMatchObject({ activity: 'waitingForHuman', channelAgentNames: ['CEO'] });
+  });
+
   it.each([
     ['no persisted approval rows', []],
     [

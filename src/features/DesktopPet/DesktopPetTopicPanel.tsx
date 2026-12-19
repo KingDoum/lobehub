@@ -6,10 +6,19 @@ import type {
   DesktopPetStatus,
   DesktopPetStatusItem,
 } from '@lobechat/types';
-import { ActionIcon, Button, Text } from '@lobehub/ui';
+import { ActionIcon, Button, Flexbox, Text } from '@lobehub/ui';
 import { cssVar } from '@lobehub/ui/stylex/cssVar.stylex';
 import * as stylex from '@stylexjs/stylex';
-import { ChevronRightIcon, RotateCcwIcon, RotateCwIcon, XIcon } from 'lucide-react';
+import {
+  BoxIcon,
+  ChevronRightIcon,
+  HeartIcon,
+  MusicIcon,
+  PersonStandingIcon,
+  RotateCcwIcon,
+  RotateCwIcon,
+  XIcon,
+} from 'lucide-react';
 import type { Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
@@ -18,6 +27,7 @@ import type { DesktopPetRequestFailure } from '@/services/desktopPet';
 
 import type { DesktopPetConnection } from './petState';
 import { type DesktopPetPrivacy, sanitizeDesktopPetItem } from './privacy';
+import type { PetAction } from './useDesktopPetDisplayMood';
 
 const styles = stylex.create({
   alert: {
@@ -168,6 +178,7 @@ const styles = stylex.create({
 });
 
 export interface DesktopPetTopicPanelProps {
+  canPlay?: boolean;
   celebration: DesktopPetCompletedItem | null;
   connection: DesktopPetConnection;
   data: DesktopPetStatus | null;
@@ -175,6 +186,7 @@ export interface DesktopPetTopicPanelProps {
   isStale: boolean;
   maxHeight?: number;
   onClose: () => void;
+  onInteract?: (action: PetAction) => void;
   onOpenTopic?: (agentId: string, topicId: string) => void;
   onResetPosition?: () => void;
   onRetry: () => void;
@@ -198,6 +210,8 @@ const activityKey = (item: DesktopPetStatusItem) => {
  * only when the server returned them after explicit preference authorization.
  */
 export const DesktopPetTopicPanel = ({
+  canPlay,
+  onInteract,
   celebration,
   connection,
   data,
@@ -218,6 +232,7 @@ export const DesktopPetTopicPanel = ({
 }: DesktopPetTopicPanelProps) => {
   const { t } = useTranslation('common');
   const hasFreshData = !!data && !isStale;
+  const channelRunning = hasFreshData ? data.summary.channelRunning : 0;
   const canRetry =
     connection === 'error' || connection === 'expired' || connection === 'unsupported';
   const connectionKey =
@@ -290,6 +305,14 @@ export const DesktopPetTopicPanel = ({
           </div>
         )}
 
+        {!!channelRunning && (
+          <div className={stylex.props(styles.alert).className} role="status">
+            {t('desktopPet.status.channelRunning', { count: channelRunning })}
+            {privacy.includeAgentName && !!data?.channelAgentNames?.length && (
+              <div dir="auto">{data.channelAgentNames.join(' · ')}</div>
+            )}
+          </div>
+        )}
         {data?.topics.length ? (
           <>
             {data.truncated && (
@@ -359,11 +382,53 @@ export const DesktopPetTopicPanel = ({
             </ul>
           </>
         ) : (
-          connectionKey === null && (
+          connectionKey === null &&
+          !channelRunning && (
             <div className={stylex.props(styles.alert).className} role={'status'}>
               {t('desktopPet.panel.empty')}
             </div>
           )
+        )}
+        {onInteract && (
+          <Flexbox horizontal gap={4} wrap={'wrap'}>
+            <Button
+              icon={HeartIcon}
+              size={'small'}
+              title={t('desktopPet.action.patHint')}
+              type={'text'}
+              onClick={() => onInteract('pat')}
+            >
+              {canPlay ? t('desktopPet.action.pat') : t('desktopPet.action.cheer')}
+            </Button>
+            {canPlay && (
+              <>
+                <Button
+                  icon={MusicIcon}
+                  size={'small'}
+                  type={'text'}
+                  onClick={() => onInteract('dance')}
+                >
+                  {t('desktopPet.action.dance')}
+                </Button>
+                <Button
+                  icon={BoxIcon}
+                  size={'small'}
+                  type={'text'}
+                  onClick={() => onInteract('play-cube')}
+                >
+                  {t('desktopPet.action.cube')}
+                </Button>
+                <Button
+                  icon={PersonStandingIcon}
+                  size={'small'}
+                  type={'text'}
+                  onClick={() => onInteract('stretch')}
+                >
+                  {t('desktopPet.action.stretch')}
+                </Button>
+              </>
+            )}
+          </Flexbox>
         )}
       </div>
 

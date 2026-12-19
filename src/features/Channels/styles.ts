@@ -1,4 +1,5 @@
 import { cssVar } from '@lobehub/ui/stylex/cssVar.stylex';
+import { media } from '@lobehub/ui/stylex/media.stylex';
 import * as stylex from '@stylexjs/stylex';
 
 import { densityTokens } from '@/styles/density.stylex';
@@ -75,7 +76,8 @@ export const styles = stylex.create({
     flex: '1',
     minHeight: 0,
     paddingBlockStart: 8,
-    paddingBlockEnd: 24,
+    // Match the composer fade. The mobile activity button already has a tall touch target.
+    paddingBlockEnd: { default: 24, [media.sm]: 4 },
   },
   /**
    * One message row; hovering highlights it and reveals its toolbar, like a chat app.
@@ -234,7 +236,7 @@ export const styles = stylex.create({
       position: 'absolute',
       insetBlockEnd: '100%',
       insetInline: 0,
-      height: 24,
+      height: { default: 24, [media.sm]: 4 },
       backgroundImage: `linear-gradient(to top, ${cssVar.colorBgContainer}, transparent)`,
     },
   },

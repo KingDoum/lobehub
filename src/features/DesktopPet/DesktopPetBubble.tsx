@@ -48,6 +48,7 @@ export const desktopPetStatusKey = (result: DesktopPetSubscriptionResult) => {
   if ((result.data?.summary.waitingForHuman ?? 0) > 0) return 'desktopPet.status.waiting';
   if ((result.data?.summary.failed ?? 0) > 0) return 'desktopPet.status.failed';
   if ((result.data?.summary.running ?? 0) > 0) return 'desktopPet.status.running';
+  if (result.data?.summary.channelRunning) return 'desktopPet.status.channelRunning';
   return 'desktopPet.status.idle';
 };
 
@@ -57,7 +58,8 @@ export const useDesktopPetMessage = (
 ) => {
   const { t } = useTranslation('common');
   const summary = status.data?.summary;
-  const count = summary?.waitingForHuman || summary?.failed || summary?.running || 0;
+  const count =
+    summary?.waitingForHuman || summary?.failed || summary?.running || summary?.channelRunning || 0;
   const key = desktopPetStatusKey(status);
   const primary = t(key, { count });
   const titles =
@@ -70,6 +72,14 @@ export const useDesktopPetMessage = (
     titles.length && key !== 'desktopPet.status.running'
       ? `${primary} · ${t('desktopPet.status.running', { count: summary?.running ?? 0 })}`
       : primary;
+  if (
+    summary?.channelRunning &&
+    status.connection === 'ready' &&
+    !status.isStale &&
+    key !== 'desktopPet.status.channelRunning'
+  ) {
+    titles.unshift(t('desktopPet.status.channelRunning', { count: summary.channelRunning }));
+  }
   return { message, titles, label: [message, ...titles].join('\n') };
 };
 

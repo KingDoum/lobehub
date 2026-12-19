@@ -292,7 +292,7 @@ const activityFromSummary = (
 ): DesktopPetActivity => {
   if (summary.waitingForHuman > 0) return 'waitingForHuman';
   if (summary.failed > 0) return 'failed';
-  if (summary.running > 0) return 'running';
+  if (summary.running > 0 || summary.channelRunning) return 'running';
   if (recentDone.length > 0) return 'completed';
   return 'idle';
 };
@@ -346,6 +346,15 @@ export const buildDesktopPetStatus = (
     { failed: 0, running: 0, waitingForHuman: 0 },
   );
 
+  const channelAgents = snapshot.channelAgents ?? [];
+  if (channelAgents.length) summary.channelRunning = channelAgents.length;
+  const channelAgentNames = includeAgentName
+    ? channelAgents.slice(0, TOPIC_LIMIT).flatMap(({ name }) => {
+        const label = sanitizeDesktopPetText(name, AGENT_NAME_LIMIT);
+        return label ? [label] : [];
+      })
+    : [];
+
   const recentDone = completedItems
     .filter((item) => !representativeByTopic.has(item.topicId))
     .sort(
@@ -356,6 +365,7 @@ export const buildDesktopPetStatus = (
     .slice(0, COMPLETION_LIMIT);
 
   return {
+    ...(channelAgentNames.length ? { channelAgentNames } : {}),
     activity: activityFromSummary(summary, recentDone),
     generatedAt,
     recentDone,

@@ -50,5 +50,10 @@ export const sanitizeDesktopPetStatus = (
     return { ...topic, item };
   });
 
+  if (!privacy.includeAgentName && status.channelAgentNames) {
+    const sanitized = { ...status, recentDone, topics };
+    delete sanitized.channelAgentNames;
+    return sanitized;
+  }
   return changed ? { ...status, recentDone, topics } : status;
 };

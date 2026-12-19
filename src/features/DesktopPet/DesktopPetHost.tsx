@@ -221,7 +221,8 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
       hasCelebration: !!status.celebration,
       summary: status.data?.summary,
     });
-    const mood = useDesktopPetDisplayMood(currentMood);
+    const pet = useDesktopPetDisplayMood(currentMood);
+    const { mood } = pet;
     const bubble = useDesktopPetMessage(status, includeTopicTitle);
     useEffect(() => {
       if (open) panelRef.current?.focus();
@@ -312,17 +313,26 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
           title={bubble.label}
           type={'button'}
           onClick={onClick}
+          onContextMenu={pet.onContextMenu}
           onPointerCancel={finishDrag}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={finishDrag}
         >
           {!open && <DesktopPetBubble {...bubble} below={position.y < 76} left={opensRight} />}
-          <DesktopPetSprite key={mood} mood={mood} reducedMotion={reducedMotion} />
+          <DesktopPetSprite
+            key={mood}
+            mood={mood}
+            reaction={pet.reaction}
+            reducedMotion={reducedMotion}
+            summary={status.data?.summary}
+            onReactionEnd={pet.stopReaction}
+          />
         </button>
 
         {open && (
           <DesktopPetTopicPanel
+            canPlay={pet.canPlay}
             celebration={status.celebration}
             connection={status.connection}
             data={status.data}
@@ -335,6 +345,7 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
             ref={panelRef}
             verticalPlacement={opensBelow ? 'below' : 'above'}
             onClose={close}
+            onInteract={pet.interact}
             onResetPosition={reset}
             onRetry={status.refresh}
           />

@@ -550,6 +550,21 @@ describe('useDesktopPetStatus service compatibility and completion', () => {
     unmount();
   });
 
+  it('keeps working during channel runs and drops unsolicited channel names', async () => {
+    const busy = success('busy', [completed('other-topic')]);
+    busy.data.summary.channelRunning = 1;
+    busy.data.channelAgentNames = ['Private'];
+    busy.data.activity = 'running';
+    mocks.request.mockResolvedValueOnce(success('initial')).mockResolvedValueOnce(busy);
+    const { result, unmount } = renderHook(() => useDesktopPetStatus({ enabled: true }));
+    await flush();
+    await flush(15_000);
+    expect(result.current.data?.summary.channelRunning).toBe(1);
+    expect(result.current.data).not.toHaveProperty('channelAgentNames');
+    expect(result.current.celebration).toBeNull();
+    unmount();
+  });
+
   it('does not celebrate when animation is disallowed', async () => {
     mocks.request
       .mockResolvedValueOnce(success('initial'))

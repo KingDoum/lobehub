@@ -13,7 +13,9 @@ import {
   getDesktopPetDailyAnimation,
   getPrimaryDesktopPetAnimation,
 } from './desktopPetAnimations';
+import { DesktopPetEffects } from './DesktopPetEffects';
 import type { DesktopPetMood } from './position';
+import type { PetAction } from './useDesktopPetDisplayMood';
 
 const styles = stylex.create({
   fallback: {
@@ -44,7 +46,10 @@ const styles = stylex.create({
 
 interface DesktopPetSpriteProps {
   mood: DesktopPetMood;
+  onReactionEnd?: () => void;
+  reaction?: { action: PetAction; sequence: number };
   reducedMotion?: boolean;
+  summary?: { running: number; channelRunning?: number };
 }
 
 /**
@@ -52,93 +57,120 @@ interface DesktopPetSpriteProps {
  * yields to a short daily animation; attention and failure states never do.
  * Reduced-motion users and failed decoders get the matching transparent poster.
  */
-export const DesktopPetSprite = memo<DesktopPetSpriteProps>(({ mood, reducedMotion = false }) => {
-  const primaryAnimation = getPrimaryDesktopPetAnimation(mood);
-  const [dailyAnimation, setDailyAnimation] = useState<DesktopPetDailyAnimationId | null>(null);
-  const [failedVideos, setFailedVideos] = useState<DesktopPetAnimationId[]>([]);
-  const [failedPoster, setFailedPoster] = useState<string | null>(null);
-  const isDaily = !reducedMotion && dailyAnimation !== null;
-  const animation = isDaily ? dailyAnimation : primaryAnimation;
-  const source = DESKTOP_PET_ANIMATIONS[animation];
-  const videoFailed = failedVideos.includes(animation);
-  const posterFailed = failedPoster === animation;
-  const showPoster = reducedMotion || videoFailed;
+export const DesktopPetSprite = memo<DesktopPetSpriteProps>(
+  ({ mood, reducedMotion = false, reaction, onReactionEnd, summary }) => {
+    const primaryAnimation = getPrimaryDesktopPetAnimation(mood);
+    const [dailyAnimation, setDailyAnimation] = useState<DesktopPetDailyAnimationId | null>(null);
+    const [failedVideos, setFailedVideos] = useState<DesktopPetAnimationId[]>([]);
+    const [failedPoster, setFailedPoster] = useState<string | null>(null);
+    const work =
+      mood !== 'running'
+        ? undefined
+        : summary?.channelRunning
+          ? summary.running
+            ? 'mixed'
+            : 'channel'
+          : 'personal';
+    const requested = reaction?.action === 'pat' ? undefined : reaction?.action;
+    const isDaily = !requested && !reducedMotion && dailyAnimation !== null;
+    const animation = requested ?? (isDaily ? dailyAnimation : primaryAnimation);
+    const source = DESKTOP_PET_ANIMATIONS[animation];
+    const videoFailed = failedVideos.includes(animation);
+    const posterFailed = failedPoster === animation;
+    const showPoster = reducedMotion || videoFailed;
 
-  useEffect(() => {
-    if (reducedMotion || mood !== 'idle' || dailyAnimation) return;
+    useEffect(() => {
+      if (reducedMotion || requested || (mood !== 'idle' && !work) || dailyAnimation) return;
+      if (work && failedVideos.includes('stretch')) return;
 
-    const timer = window.setTimeout(() => {
-      setDailyAnimation(getDesktopPetDailyAnimation(Math.random(), failedVideos));
-    }, DESKTOP_PET_DAILY_DELAY_MS);
+      const timer = window.setTimeout(
+        () => {
+          setDailyAnimation(
+            work ? 'stretch' : getDesktopPetDailyAnimation(Math.random(), failedVideos),
+          );
+        },
+        work ? 90_000 : DESKTOP_PET_DAILY_DELAY_MS,
+      );
 
-    return () => window.clearTimeout(timer);
-  }, [dailyAnimation, failedVideos, mood, reducedMotion]);
+      return () => window.clearTimeout(timer);
+    }, [dailyAnimation, failedVideos, mood, reducedMotion, requested, work]);
 
-  useEffect(() => {
-    if (!isDaily) return;
+    if (dailyAnimation && (requested || reducedMotion)) setDailyAnimation(null);
 
-    const timer = window.setTimeout(() => {
-      setDailyAnimation(null);
-    }, DESKTOP_PET_DAILY_MAX_DURATION_MS);
+    useEffect(() => {
+      if (!isDaily) return;
 
-    return () => window.clearTimeout(timer);
-  }, [dailyAnimation, isDaily]);
+      const timer = window.setTimeout(() => {
+        setDailyAnimation(null);
+      }, DESKTOP_PET_DAILY_MAX_DURATION_MS);
 
-  const onVideoEnd = () => {
-    if (isDaily) setDailyAnimation(null);
-  };
+      return () => window.clearTimeout(timer);
+    }, [dailyAnimation, isDaily]);
 
-  const onVideoError = (event: SyntheticEvent<HTMLVideoElement>) => {
-    event.stopPropagation();
-    setFailedVideos((failed) => (failed.includes(animation) ? failed : [...failed, animation]));
-    if (isDaily) setDailyAnimation(null);
-  };
+    const onVideoEnd = () => {
+      if (requested) onReactionEnd?.();
+      else if (isDaily) setDailyAnimation(null);
+    };
 
-  const onPosterError = (event: SyntheticEvent<HTMLImageElement>) => {
-    event.stopPropagation();
-    setFailedPoster(animation);
-  };
+    const onVideoError = (event: SyntheticEvent<HTMLVideoElement>) => {
+      event.stopPropagation();
+      setFailedVideos((failed) => (failed.includes(animation) ? failed : [...failed, animation]));
+      if (requested) onReactionEnd?.();
+      else if (isDaily) setDailyAnimation(null);
+    };
 
-  return (
-    <span
-      aria-hidden
-      className={stylex.props(styles.root).className}
-      data-pet-animation={animation}
-      data-pet-mood={mood}
-      data-pet-reduced-motion={reducedMotion ? 'true' : 'false'}
-    >
-      {showPoster ? (
-        !posterFailed && (
-          <img
-            alt={''}
+    const onPosterError = (event: SyntheticEvent<HTMLImageElement>) => {
+      event.stopPropagation();
+      setFailedPoster(animation);
+    };
+
+    return (
+      <span
+        aria-hidden
+        className={stylex.props(styles.root).className}
+        data-pet-animation={animation}
+        data-pet-mood={mood}
+        data-pet-reduced-motion={reducedMotion ? 'true' : 'false'}
+      >
+        {showPoster ? (
+          !posterFailed && (
+            <img
+              alt={''}
+              className={stylex.props(styles.media).className}
+              data-pet-media={'static'}
+              draggable={false}
+              src={source.poster}
+              onError={onPosterError}
+            />
+          )
+        ) : (
+          <video
+            autoPlay
+            disablePictureInPicture
+            muted
+            playsInline
             className={stylex.props(styles.media).className}
-            data-pet-media={'static'}
-            draggable={false}
-            src={source.poster}
-            onError={onPosterError}
+            data-pet-media={'video'}
+            key={requested ? `${animation}-${reaction?.sequence}` : animation}
+            loop={!isDaily && !requested}
+            preload={'auto'}
+            src={source.video}
+            onEnded={onVideoEnd}
+            onError={onVideoError}
           />
-        )
-      ) : (
-        <video
-          autoPlay
-          disablePictureInPicture
-          muted
-          playsInline
-          className={stylex.props(styles.media).className}
-          data-pet-media={'video'}
-          key={animation}
-          loop={!isDaily}
-          preload={'auto'}
-          src={source.video}
-          onEnded={onVideoEnd}
-          onError={onVideoError}
+        )}
+        {showPoster && posterFailed && (
+          <span className={stylex.props(styles.fallback).className} data-pet-fallback={'true'} />
+        )}
+        <DesktopPetEffects
+          heart={reaction?.action === 'pat' ? reaction.sequence : undefined}
+          key={reaction?.action === 'pat' ? reaction.sequence : 0}
+          reducedMotion={reducedMotion}
+          work={work}
         />
-      )}
-      {showPoster && posterFailed && (
-        <span className={stylex.props(styles.fallback).className} data-pet-fallback={'true'} />
-      )}
-    </span>
-  );
-});
+      </span>
+    );
+  },
+);
 
 DesktopPetSprite.displayName = 'DesktopPetSprite';

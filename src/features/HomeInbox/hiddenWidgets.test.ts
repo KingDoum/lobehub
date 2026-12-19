@@ -77,7 +77,15 @@ describe('hasVisibleRailWidget', () => {
     expect(
       hasVisibleRailWidget({
         ...railColumn,
-        hiddenWidgets: ['goals', 'needsYou', 'unread', 'running', 'news', 'suggestions'],
+        hiddenWidgets: [
+          'pendingDecisions',
+          'goals',
+          'needsYou',
+          'unread',
+          'running',
+          'news',
+          'suggestions',
+        ],
       }),
     ).toBe(false);
   });
@@ -92,7 +100,7 @@ describe('hasVisibleRailWidget', () => {
   it('counts the usage widget only while its slot is active', () => {
     const everythingElseHidden = {
       ...railColumn,
-      hiddenWidgets: ['goals', 'running', 'news', 'suggestions'],
+      hiddenWidgets: ['pendingDecisions', 'goals', 'running', 'news', 'suggestions'],
     };
 
     // Covers both kinds of section the rail never shows: the ones this column
@@ -106,7 +114,7 @@ describe('hasVisibleRailWidget', () => {
     expect(
       hasVisibleRailWidget({
         ...railColumn,
-        hiddenWidgets: ['goals', 'running', 'news', 'suggestions', 'usage'],
+        hiddenWidgets: ['pendingDecisions', 'goals', 'running', 'news', 'suggestions', 'usage'],
         usageActive: true,
       }),
     ).toBe(false);

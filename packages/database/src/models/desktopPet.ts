@@ -1,7 +1,17 @@
 import type { AgentOperationStatus } from '@lobechat/types';
-import { and, desc, eq, gte, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 
-import { agentInterventions, agentOperations, agents, tasks, topics } from '../schemas';
+import {
+  agentInterventions,
+  agentOperations,
+  agents,
+  channelJobs,
+  channelMembers,
+  channels,
+  tasks,
+  topics,
+} from '../schemas';
 import type { LobeChatDatabase, Transaction } from '../type';
 import { notTrashed } from '../utils/softDelete';
 import { notChannelTopic } from '../utils/topicVisibility';
@@ -37,6 +47,7 @@ export interface DesktopPetOperationRow {
 }
 
 export interface DesktopPetPersonalSnapshot {
+  channelAgents?: { name: string | null }[];
   operations: DesktopPetOperationRow[];
 }
 
@@ -83,7 +94,43 @@ export class DesktopPetModel {
         includeTopicTitle,
       });
 
-      if (candidates.length === 0) return { operations: [] };
+      // Read only live group jobs. Channel execution topics stay private, even when
+      // the viewer has enabled topic titles in the pet.
+      const viewer = alias(channelMembers, 'pet_viewer');
+      const channelAgents = await tx
+        .selectDistinctOn([agents.id], {
+          name: includeAgentName ? agents.name : sql<string | null>`NULL`,
+        })
+        .from(channelJobs)
+        .innerJoin(channels, eq(channels.id, channelJobs.channelId))
+        .innerJoin(viewer, eq(viewer.channelId, channels.id))
+        .innerJoin(channelMembers, eq(channelMembers.id, channelJobs.memberId))
+        .innerJoin(agents, eq(agents.id, channelMembers.agentId))
+        .where(
+          and(
+            eq(viewer.userId, this.userId),
+            eq(viewer.actorType, 'user'),
+            eq(viewer.status, 'active'),
+            isNull(channels.workspaceId),
+            isNull(channels.agentId),
+            isNull(channels.agentPairKey),
+            isNull(channels.peerUserId),
+            eq(channels.status, 'active'),
+            notTrashed(channels.isDeleted),
+            eq(channelMembers.actorType, 'agent'),
+            eq(channelMembers.status, 'active'),
+            eq(agents.userId, this.userId),
+            isNull(agents.workspaceId),
+            notTrashed(agents.isDeleted),
+            eq(channelJobs.status, 'running'),
+            eq(channelJobs.writerHeld, true),
+            gt(channelJobs.leaseExpiresAt, generatedAt),
+            isNull(channelJobs.isolatedAt),
+            eq(channelJobs.publicationRevoked, false),
+            isNull(channelJobs.publishedMessageId),
+          ),
+        )
+        .orderBy(agents.id);
 
       const latestRootByTopic = new Map<string, string>();
       for (const topicIds of chunks([...new Set(candidates.map((row) => row.topicId))])) {
@@ -129,6 +176,7 @@ export class DesktopPetModel {
       const byOperation = Map.groupBy(interventions, (row) => row.operationId);
 
       return {
+        channelAgents,
         operations: candidates.map((operation) => ({
           ...operation,
           interventions: (byOperation.get(operation.id) ?? []).map(

@@ -105,6 +105,7 @@ import { notebookRouter } from './notebook';
 import { notificationRouter } from './notification';
 import { oauthAppRouter } from './oauthApp';
 import { oauthDeviceFlowRouter } from './oauthDeviceFlow';
+import { pendingDecisionRouter } from './pendingDecision';
 import { pluginRouter } from './plugin';
 import { projectRouter } from './project';
 import { projectReviewRouter } from './projectReview';
@@ -144,6 +145,7 @@ import { workspaceUserSettingsRouter } from './workspaceUserSettings';
 export const lambdaRouter = router({
   mcpElicitation: mcpElicitationRouter,
   acceptance: acceptanceRouter,
+  pendingDecision: pendingDecisionRouter,
   acceptanceComment: acceptanceCommentRouter,
   agent: agentRouter,
   agentAccount: agentAccountRouter,

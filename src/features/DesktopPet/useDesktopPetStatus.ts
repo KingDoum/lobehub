@@ -255,6 +255,7 @@ export const useDesktopPetStatus = ({
         data.topics.length === 0 &&
         data.summary.failed === 0 &&
         data.summary.running === 0 &&
+        !data.summary.channelRunning &&
         data.summary.waitingForHuman === 0;
       const receivedAt = completedAt;
       const nextSnapshot: DesktopPetSnapshot = {

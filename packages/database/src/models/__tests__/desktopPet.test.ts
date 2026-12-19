@@ -7,6 +7,10 @@ import {
   agentInterventions,
   agentOperations,
   agents,
+  channelJobs,
+  channelMembers,
+  channelMessages,
+  channels,
   chatGroups,
   tasks,
   threads,
@@ -203,6 +207,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await serverDB.update(channelJobs).set({ writerHeld: false });
+  await serverDB.delete(channels);
   await serverDB.delete(agentInterventions);
   await serverDB.delete(agentOperations);
   await serverDB.delete(threads);
@@ -211,6 +217,56 @@ afterEach(async () => {
 });
 
 describe('DesktopPetModel.listPersonalSnapshot', () => {
+  it('counts live personal channel agents once, only for active members', async () => {
+    for (const channelId of ['first', 'second']) {
+      await serverDB.insert(channels).values({ id: channelId, title: 'Private', userId: viewer });
+      const [human, agent] = await serverDB
+        .insert(channelMembers)
+        .values([
+          { channelId, actorType: 'user', userId: viewer, role: 'owner' },
+          { channelId, actorType: 'agent', config: {}, name: 'Member', agentId: 'visual-agent' },
+        ])
+        .returning();
+      const [message] = await serverDB
+        .insert(channelMessages)
+        .values({
+          channelId,
+          sequence: 1,
+          content: 'Private',
+          requestKey: channelId,
+          routingStatus: 'assigned',
+          userId: viewer,
+        })
+        .returning();
+      await serverDB.insert(channelJobs).values({
+        channelId,
+        memberId: agent.id,
+        messageId: message.id,
+        requesterMemberId: human.id,
+        status: 'running',
+        writerHeld: true,
+        leaseExpiresAt: new Date(now.getTime() + 10000),
+      });
+    }
+    expect(await snapshot()).toMatchObject({ channelAgents: [{ name: null }], operations: [] });
+    expect((await snapshot({ includeAgentName: true })).channelAgents).toEqual([
+      { name: 'Private agent name' },
+    ]);
+    await serverDB
+      .update(channelMembers)
+      .set({ status: 'left' })
+      .where(eq(channelMembers.userId, viewer));
+    expect((await snapshot()).channelAgents).toEqual([]);
+    await serverDB.update(channelMembers).set({ status: 'active' });
+    await serverDB.update(channels).set({ workspaceId });
+    expect((await snapshot()).channelAgents).toEqual([]);
+    await serverDB.update(channels).set({ workspaceId: null });
+    await serverDB.update(channelJobs).set({ status: 'queued' });
+    expect((await snapshot()).channelAgents).toEqual([]);
+    await serverDB.update(channelJobs).set({ status: 'running', leaseExpiresAt: now });
+    expect((await snapshot()).channelAgents).toEqual([]);
+  });
+
   it('returns only root operations with matching personal agent and topic ownership', async () => {
     await insertOperation('visible');
     await insertOperation('valid-personal-task', { taskId: 'personal-task' });

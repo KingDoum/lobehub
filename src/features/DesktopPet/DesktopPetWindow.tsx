@@ -77,7 +77,8 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
     hasCelebration: !!status.celebration,
     summary: status.data?.summary,
   });
-  const mood = useDesktopPetDisplayMood(currentMood);
+  const pet = useDesktopPetDisplayMood(currentMood);
+  const { mood } = pet;
   const bubble = useDesktopPetMessage(status, config.includeTopicTitle);
   const { width: size, height } = desktopPetWindowDimensions(config);
   const collapse = async () => {
@@ -179,18 +180,27 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
         title={bubble.label}
         type={'button'}
         onClick={onClick}
+        onContextMenu={pet.onContextMenu}
         onPointerCancel={finishDrag}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={finishDrag}
       >
         {!open && height > size && <DesktopPetBubble {...bubble} windowed />}
-        <DesktopPetSprite key={mood} mood={mood} reducedMotion={reducedMotion} />
+        <DesktopPetSprite
+          key={mood}
+          mood={mood}
+          reaction={pet.reaction}
+          reducedMotion={reducedMotion}
+          summary={status.data?.summary}
+          onReactionEnd={pet.stopReaction}
+        />
       </button>
 
       {open && (
         <DesktopPetTopicPanel
           windowed
+          canPlay={pet.canPlay}
           celebration={status.celebration}
           connection={status.connection}
           data={status.data}
@@ -205,6 +215,7 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
             includeTopicTitle: config.includeTopicTitle,
           }}
           onClose={collapseSafely}
+          onInteract={pet.interact}
           onRetry={status.refresh}
           onOpenTopic={(agentId, topicId) =>
             void openTopic(agentId, topicId).catch((error: unknown) =>

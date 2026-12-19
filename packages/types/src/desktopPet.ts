@@ -67,6 +67,8 @@ export interface DesktopPetCompletedItem extends Omit<
 }
 
 export interface DesktopPetSummary {
+  /** Distinct active agents, counted separately from personal topics. */
+  channelRunning?: number;
   failed: number;
   running: number;
   waitingForHuman: number;
@@ -79,6 +81,7 @@ export interface DesktopPetSummary {
  */
 export interface DesktopPetStatus {
   activity: DesktopPetActivity;
+  channelAgentNames?: string[];
   generatedAt: Date;
   recentDone: DesktopPetCompletedItem[];
   summary: DesktopPetSummary;
