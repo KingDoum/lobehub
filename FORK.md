@@ -10,6 +10,7 @@
 | 事实 | 真源 |
 |-|-|
 | 有哪些补丁、为什么、怎么验证 | `docs-fork/01-patches.md` |
+| P-27 自治 2.0（开发分支，默认关闭，未部署） | [架构和运维](docs-fork/14-autonomy.md) · [验收记录](docs-fork/14-autonomy-acceptance.md) |
 | 服务端升级 / 部署 / 回滚 / 改 .env 怎么操作 | **`lobehub-ops` 脚本**（`/usr/local/bin/lobehub-ops`，源码 `Services/lobe-chat-db/lobehub-ops.sh`）；手册见知识库 `技术主管/lobehub-ops 运维工具手册` |
 | NAS 定制 CLI 怎么发布 | `scripts/lh-custom/`，见 `docs-fork/02-build-release.md` §7–8 和知识库《LobeHub Fork 当前维护与升级 SOP》§1.10 |
 | 构建怎么触发、产物怎么拿 | `docs-fork/02-build-release.md` |
