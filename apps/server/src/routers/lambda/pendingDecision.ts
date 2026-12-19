@@ -132,6 +132,8 @@ export const pendingDecisionRouter = router({
         return {
           items: [],
           actionableCount: 0,
+          duplicateCount: 0,
+          lastSyncedAt: null,
           resultCount: 0,
           unresolvedCount: 0,
           nextCursor: null,

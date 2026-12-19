@@ -104,6 +104,7 @@ export default {
   'dashboard.customize.widget.goals': 'Goals',
   'dashboard.customize.widget.needsYou': 'Needs you',
   'dashboard.customize.widget.news': 'News',
+  'dashboard.customize.widget.pendingDecisions': 'Needs your decision',
   'dashboard.customize.widget.recents': 'Recent threads',
   'dashboard.customize.widget.running': 'Running',
   'dashboard.customize.widget.suggestions': 'Suggestions',

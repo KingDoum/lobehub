@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { useGlobalStore } from '@/store/global';
 import { initialState } from '@/store/global/initialState';
 
+import home from '../../../../packages/locales/src/default/home';
 import {
   HOME_CUSTOMIZE_DEFAULTS,
   HOME_DEFAULTS_VERSION,
@@ -131,6 +132,12 @@ describe('isHomeMinimalLayout', () => {
 });
 
 describe('HOME_WIDGET_GROUPS', () => {
+  it('provides a label for every customization switch', () => {
+    for (const key of HOME_WIDGET_GROUPS.flatMap((group) => group.widgets)) {
+      expect(home).toHaveProperty([`dashboard.customize.widget.${key}`]);
+    }
+  });
+
   const grouped = HOME_WIDGET_GROUPS.flatMap((group) => group.widgets);
 
   it('gives every widget exactly one group, so none can fall out of the panel', () => {

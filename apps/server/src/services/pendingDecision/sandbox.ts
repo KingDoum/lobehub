@@ -102,7 +102,14 @@ export function sandboxOptions(context: RequestContext, directory: string, runne
       [runner, root, mode, key, domain, planId],
       {
         timeout: 15000,
-        env: { NODE_ENV: 'test', KB_ALLOWED_ROOTS: nodePath.join(root, 'knowledge') },
+        env: {
+          KB_ALLOWED_ROOTS: nodePath.join(root, 'knowledge'),
+          NEXT_PUBLIC_DEVELOPER_DEBUG: '0',
+          NEXT_PUBLIC_I18N_DEBUG: '0',
+          NEXT_PUBLIC_I18N_DEBUG_BROWSER: '0',
+          NEXT_PUBLIC_I18N_DEBUG_SERVER: '0',
+          NODE_ENV: 'test',
+        },
       },
     );
     return JSON.parse(stdout) as {

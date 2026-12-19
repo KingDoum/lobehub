@@ -11,15 +11,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: ${{ fromJSON(contains(github.event.head_commit.message, '[types only]') && '["types"]' || '["types","image"]') }}
+        task: [types, baseline, image]
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ matrix.task == 'baseline' && 'd1162c79a143ec72dbb4d8bde58bee976e77f808' || github.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-env
-        if: matrix.task == 'types'
+        if: matrix.task != 'image'
       - name: Type check
-        if: matrix.task == 'types'
+        if: matrix.task != 'image'
         run: |
           pnpm install
           bun run type-check
