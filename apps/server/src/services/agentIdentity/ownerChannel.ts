@@ -1,4 +1,4 @@
-import { AgentAccountIdentifier } from '@lobechat/builtin-tool-agent-account';
+import { AgentEmailIdentifier } from '@lobechat/builtin-tool-agent-email';
 import type { LobeChatDatabase } from '@lobechat/database';
 import { BOT_NO_REPLY_TOKEN } from '@lobechat/types';
 import debug from 'debug';
@@ -37,7 +37,7 @@ export const INBOX_RUN_INTERVENTION = { approvalMode: 'headless' } as const;
  * be theirs to use: a web fetch carries the owner's data out, a connector acts as the owner.
  * Exclusive also keeps out default tools and anything the activator could load mid-run.
  */
-export const INBOX_RUN_PLUGIN_IDS = [AgentAccountIdentifier];
+export const INBOX_RUN_PLUGIN_IDS = [AgentEmailIdentifier];
 
 export type OwnerChannelReportResult =
   | 'no-account'

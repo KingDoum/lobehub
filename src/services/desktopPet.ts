@@ -53,7 +53,7 @@ export const isMissingDesktopPetProcedure = (error: unknown): boolean => {
 
 export const classifyDesktopPetRequestError = (
   error: unknown,
-): Exclude<DesktopPetRequestResult, { kind: 'success' | 'unsupported' }> => {
+): Extract<DesktopPetRequestResult, { kind: 'cancelled' | 'error' | 'unsupported' }> => {
   if (isAbortError(error)) return { kind: 'cancelled' };
   if (isMissingDesktopPetProcedure(error)) return { kind: 'unsupported' };
 

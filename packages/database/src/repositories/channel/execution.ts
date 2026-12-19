@@ -1,6 +1,7 @@
 import type {
   ChannelAsk,
   ChannelContextMessage,
+  ChannelMessageMetadata,
   ChannelMessageSurface,
   ChannelReplyError,
 } from '@lobechat/types';
@@ -587,7 +588,8 @@ export class ChannelExecutionRepository {
       // Publication and routing take separate channel locks. A stop between them must
       // still be able to cancel routing after the completed job has released its writer.
       const pending = !job.threadId && !job.manifest?.roundtable && tracksDiscussion(channel);
-      const mentionDelivery = options.recoverReplyMentions ? 'pending' : undefined;
+      const mentionDelivery: ChannelMessageMetadata['mentionDelivery'] =
+        options.recoverReplyMentions ? 'pending' : undefined;
       const mentionDeliveryTargets = mentionDelivery
         ? await snapshotReplyMentionTargets(tx, channelId, job.draft, job.memberId)
         : undefined;

@@ -303,7 +303,7 @@ export const DesktopPetTopicPanel = ({
                         {item.topicTitle || fallback}
                       </span>
                       <span className={stylex.props(styles.meta).className}>
-                        <span>{t(activityKey(item))}</span>
+                        <span>{t(activityKey(item) as any)}</span>
                         {item.agentName && (
                           <>
                             <span aria-hidden>·</span>

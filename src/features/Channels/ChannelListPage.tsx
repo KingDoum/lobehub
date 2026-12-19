@@ -563,7 +563,7 @@ const ChannelRow = memo(
                       <span {...stylex.props(styles.previewLine)}>
                         {preview.placeholder && (
                           <span {...stylex.props(styles.previewPrimary)}>
-                            {t(previewPlaceholderKeys[preview.placeholder])}
+                            {t(previewPlaceholderKeys[preview.placeholder] as any)}
                           </span>
                         )}
                         {preview.value && (
@@ -865,7 +865,7 @@ function MobileChannelListContent({
             </Flexbox>
           )}
           {proposals.error && (
-            <Button size={'large'} variant={'outlined'} onClick={() => void proposals.mutate()}>
+            <Button size={'large'} variant={'outline'} onClick={() => void proposals.mutate()}>
               {t('proposal.retry')}
             </Button>
           )}
@@ -875,7 +875,7 @@ function MobileChannelListContent({
               icon={ClipboardCheck}
               key={proposal.id}
               size={'large'}
-              variant={'outlined'}
+              variant={'outline'}
               onClick={() =>
                 openChannelProposal(proposal, (id) => {
                   if (id) navigate(CHANNEL_URL(id));
@@ -894,7 +894,7 @@ function MobileChannelListContent({
             <Button
               loading={proposals.isLoadingMore}
               size={'large'}
-              variant={'outlined'}
+              variant={'outline'}
               onClick={() => void proposals.loadMore()}
             >
               {t('proposal.loadMore')}

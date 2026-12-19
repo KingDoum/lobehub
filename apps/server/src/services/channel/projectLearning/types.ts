@@ -4,7 +4,7 @@ export type ProjectLearningSearchStatus =
 export interface ProjectLearningScope {
   channelId: string;
   initialRequestId: string;
-  ownerUserId?: string;
+  ownerUserId?: string | null;
   threadId: string;
   workspaceId?: string;
 }

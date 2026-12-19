@@ -148,7 +148,6 @@ export const resolveChannelRoutedDevice = async (
   }
   const soleOnlineDeviceId =
     !agencyConfig?.boundDeviceId &&
-    !agencyConfig?.accountPoolId &&
     agencyConfig?.executionTarget === undefined &&
     !fixedSelection &&
     presence.soleOnlineDeviceId

@@ -105,7 +105,7 @@ export const enqueueProjectLearningClose = async (
     details: {
       acceptanceReplyId: input.replyId,
       closeKey,
-      initialRequestId: input.initialRequestId,
+      initialRequestId: input.initialRequestId ?? null,
       ownerUserId: reader.workspaceId ? null : reader.ownerUserId,
       readerAgentId: reader.agentId,
       readerMemberId: input.readerMemberId,
@@ -231,23 +231,23 @@ export const processProjectLearningClosures = async (
           : [];
         const roleAgentId = (memberId?: string) =>
           roles.find(({ id }) => id === memberId)?.agentId ?? undefined;
-        const isUuid = (id: string) =>
+        const isUuid = (id: string | null | undefined): id is string =>
+          typeof id === 'string' &&
           /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(id);
-        const validIds =
+        const messageIds: string[] =
           isUuid(initialRequestId) &&
           isUuid(row.targetId) &&
-          evidence.every(({ messageId }) => isUuid(messageId));
-        const messageIds = validIds
-          ? [
-              ...new Set([
-                initialRequestId,
-                row.targetId,
-                ...evidence.map(({ messageId }) => messageId),
-              ]),
-            ]
-          : [];
+          evidence.every(({ messageId }) => isUuid(messageId))
+            ? [
+                ...new Set([
+                  initialRequestId,
+                  row.targetId,
+                  ...evidence.map(({ messageId }) => messageId),
+                ]),
+              ]
+            : [];
         const messages =
-          validIds && messageIds.length
+          messageIds.length > 0
             ? await tx
                 .select({
                   agentId: channelMessages.agentId,
@@ -272,7 +272,7 @@ export const processProjectLearningClosures = async (
           message.sequence >= initialMessage.sequence &&
           message.sequence < acceptanceMessage.sequence;
         const matchesRole =
-          validIds &&
+          messageIds.length > 0 &&
           !!initialMessage &&
           !!acceptanceMessage &&
           (initialMessage.id === thread.rootMessageId || initialMessage.threadId === threadId) &&

@@ -4,7 +4,7 @@ import {
   LocalExecutionHeterogeneousAgentTypeSchema,
 } from './agent/heterogeneousAgent';
 import type { ChannelAgentAccessCard } from './agentAccess';
-import type { ChannelMessageKind } from './channelAsk';
+import type { ChannelAsk, ChannelMessageKind } from './channelAsk';
 import type { ChannelMessageCredential } from './channelCredential';
 import type { ChannelPublicMember } from './channelMember';
 import type {
@@ -15,9 +15,11 @@ import type {
 import type { ChannelPinnedMessage } from './channelPin';
 import type { ChannelReplyError, ChannelReplyFailureKind } from './channelReplyError';
 import type { ChannelMessageVoice } from './channelVoice';
-import type { ContactCardType } from './contact';
+import type { ContactCard, ContactCardType, ContactUserProfile } from './contact';
+import type { UIChatMessage } from './message/ui/chat';
 import type { BotWakeKind } from './signal';
 import { getWorkingDirEffectivePath } from './workingDir';
+import type { WorkSummaryItem } from './work';
 
 
 /**
@@ -1204,6 +1206,128 @@ export interface ChannelRelayOrigin {
   threadId: string | null;
 }
 
+export interface ChannelPublicMessage {
+  /** An Agent's card asking its owner (the reader) to let someone use it, with its status. */
+  agentAccess?: ChannelAgentAccessCard | null;
+  agentId: string | null;
+  /** An Agent's question with options, on an `ask` message; null otherwise. */
+  ask?: ChannelAsk | null;
+  author: {
+    avatar: string | null;
+    id: string | null;
+    name: string | null;
+    type: ChannelMemberActorType;
+  };
+  /** A person or an Agent shared as a contact card; the content holds its text fallback. */
+  card?: ContactCard | null;
+  /** An Agent asking the reader to connect a connector it needs; see {@link ChannelConnectorRequest}. */
+  connector?: ChannelConnectorRequest | null;
+  content: string;
+  createdAt: Date;
+  /**
+   * Set once the message was deleted. Its row stays as a tombstone, without text, mentions or
+   * attachments, so Threads, replies and jobs that point at it still resolve.
+   */
+  deletedAt?: Date | null;
+  /** An Agent's request card for the reader's private device, with the grant's current status. */
+  deviceGrant?: ChannelDeviceGrantCard | null;
+  /** Set once the author has edited the text; shown as "(edited)". */
+  editedAt?: Date | null;
+  fileIds: string[];
+  id: string;
+  /** What the message is; its payload, if any, is in the field named after it. */
+  kind?: ChannelMessageKind;
+  mentions: string[];
+  /** The visitor a shared Agent posted this for, in a Channel they are not in; null otherwise. */
+  postedFor?: ChannelMessagePostedFor | null;
+  /**
+   * Another Channel's reply this request brings back to the relaying Agent, or on an Agent's
+   * report, the conversation between Agents it reports from; null otherwise.
+   */
+  receipt?: ChannelPublicMessageReceipt | null;
+  recipientMemberIds: string[];
+  /** Set while this Agent message is the card of a failed reply; null otherwise. */
+  replyError?: ChannelReplyErrorRef | null;
+  /** Bounded public quote, including when its original is outside the loaded page. */
+  replyTo?: Pick<
+    ChannelPublicMessage,
+    'id' | 'author' | 'content' | 'deletedAt' | 'sequence' | 'threadId'
+  > | null;
+  replyToId: string | null;
+  /** The roundtable request or conclusion this message belongs to; null on ordinary messages. */
+  roundtable?: ChannelMessageMetadata['roundtable'] | null;
+  routingStatus: ChannelMessageRoutingStatus;
+  sequence: number;
+  /** The Agent topic behind a reply, only when the viewer ran it (owns that topic). */
+  sourceTopicId?: string | null;
+  sourceTopicTitle?: string | null;
+  /** Cards the Agent drew in this reply (A2UI), in the order it drew them. Empty on requests. */
+  surfaces?: ChannelMessageSurface[];
+  /** With `surfaces`: how much of `content` is the reply's own text; the rest is their text form. */
+  surfacesBodyLength?: number;
+  threadId: string | null;
+  userId: string | null;
+  /** The Agent that relayed this request (or answered it, on a receipt); null otherwise. */
+  via?: (ChannelMessageVia & { avatar: string | null }) | null;
+  /**
+   * A voice message's recording details (`metadata.voice`); the audio is its one file and
+   * `content` the transcript. Null for any other message and once the message is deleted.
+   */
+  voice?: ChannelMessageVoice | null;
+  /**
+   * Works a reply's run touched, as the conversation's work summaries. Every member gets the
+   * external ones, without the ids that link them to the requester's Work, topic and run. A shared
+   * Agent's visitor also gets the internal Works of their own runs (collections, files, ...), with
+   * the Agent owner's identity and spend removed. Empty on requests.
+   */
+  works?: WorkSummaryItem[];
+}
+
+export interface ChannelPublicJob {
+  blockedCode: ChannelJobBlockCode | null;
+  /** Server-computed for the requester or an admin: may continue, stop, or escalate recovery. */
+  canManageRecovery?: boolean;
+  /** Server-computed for the current member: its requester or an admin. */
+  canStop: boolean;
+  /**
+   * The device the reply runs on, waits for or failed to reach, when known: the claimed
+   * device, a failed dispatch's route, or the Agent's own bound device.
+   */
+  deviceId?: string | null;
+  /** Failure diagnostic only. */
+  errorMessage: string | null;
+  /** Category of a failure (a `ChatErrorType`), for a localized explanation. */
+  errorType?: string | null;
+  id: string;
+  memberId: string;
+  messageId: string;
+  /** The acknowledgement the reply posted before its run, so its outcome can show under it. */
+  openingMessageId?: string | null;
+  publicationRevoked: boolean;
+  /** Bounded automatic recovery state, absent for replies that never entered recovery. */
+  recovery?: ChannelJobRecovery | null;
+  /**
+   * The request a reply still at work answers, as a bounded quote: who asked and what. Only on
+   * queued and running replies; null when that message is gone, absent from older servers.
+   */
+  request?: Pick<
+    ChannelPublicMessage,
+    'id' | 'author' | 'content' | 'deletedAt' | 'sequence' | 'threadId'
+  > | null;
+  status: ChannelJobStatus;
+  threadId: string | null;
+  /**
+   * The Agent topic the reply runs in, present only for the viewer who owns it (as
+   * `sourceTopicId` on replies), so they can follow a reply still at work.
+   */
+  topicId?: string;
+  /** That topic's title, under the same rule as `topicId`; null while the topic is unnamed. */
+  topicTitle?: string | null;
+  /** Git branch of the worktree the run works in, instead of the member's own directory. */
+  worktreeBranch?: string | null;
+  writerHeld: boolean;
+}
+
 /** A pending reply in the fields its status is derived from. */
 export type ChannelReplyJob = Pick<
   ChannelPublicJob,
@@ -1230,10 +1354,16 @@ export interface ChannelPublicThread {
    * thread views and in views cached before summaries existed.
    */
   lastReply?: Pick<ChannelPublicMessage, 'author' | 'content' | 'createdAt' | 'id'> | null;
+  /** Project phase key when this Thread belongs to a project task board. */
+  projectKey?: string;
+  /** Project task this Thread tracks, if any. */
+  projectTask?: ChannelProjectTask;
   /** Replies in the thread, under the same conditions as `lastReply`. */
   replyCount?: number;
   rootMessageId: string;
   rootSequence: number;
+  /** Server-owned multi-Agent discussion state, when this Thread is a roundtable. */
+  roundtable?: ChannelRoundtableState | null;
   status: ChannelThreadStatus;
   /** Name an Agent gave the Thread when it moved its reply there; otherwise the root names it. */
   title?: string;

@@ -89,7 +89,9 @@ export class DesktopPetModel {
       for (const topicIds of chunks([...new Set(candidates.map((row) => row.topicId))])) {
         const latestRoots = await this.buildLatestRootQuery(tx, topicIds);
 
-        for (const root of latestRoots) latestRootByTopic.set(root.topicId, root.id);
+        for (const root of latestRoots) {
+          if (root.topicId) latestRootByTopic.set(root.topicId, root.id);
+        }
       }
 
       const waitingIds = candidates

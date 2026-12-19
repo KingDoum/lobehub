@@ -475,9 +475,9 @@ const projectRouteSnapshot = (value: unknown): ChannelProjectTaskRouteSnapshot |
       target === null
         ? null
         : {
-            agentId: target.agentId,
-            memberId: target.memberId,
-            role: target.role,
+            agentId: target.agentId as string,
+            memberId: target.memberId as string,
+            role: target.role as ChannelProjectTaskRole,
           },
   };
 };
@@ -592,13 +592,13 @@ export const deliverReplyMentions = async (
       await stopMentionDelivery(tx, channelId, replyMessageId, 'job_missing');
       return { ...none, recoveryState: 'stopped' };
     }
-    const requestReason = !row.reply.replyToId
-      ? 'original_request_missing'
-      : row.reply.replyToId !== publicationJob.messageId
-        ? 'original_request_changed'
-        : undefined;
-    if (requestReason) {
-      await stopMentionDelivery(tx, channelId, replyMessageId, requestReason);
+    const replyToId = row.reply.replyToId;
+    if (!replyToId) {
+      await stopMentionDelivery(tx, channelId, replyMessageId, 'original_request_missing');
+      return { ...none, recoveryState: 'stopped' };
+    }
+    if (replyToId !== publicationJob.messageId) {
+      await stopMentionDelivery(tx, channelId, replyMessageId, 'original_request_changed');
       return { ...none, recoveryState: 'stopped' };
     }
     [request] = await tx
@@ -611,7 +611,7 @@ export const deliverReplyMentions = async (
       })
       .from(channelMessages)
       .where(
-        and(eq(channelMessages.channelId, channelId), eq(channelMessages.id, row.reply.replyToId)),
+        and(eq(channelMessages.channelId, channelId), eq(channelMessages.id, replyToId)),
       )
       .limit(1);
     if (!request) {

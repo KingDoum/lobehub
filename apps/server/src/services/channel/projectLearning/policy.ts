@@ -138,7 +138,7 @@ export const searchProjectLearning = async (
   adapter: ProjectLearningSearchAdapter,
   input: Parameters<ProjectLearningSearchAdapter['search']>[0],
   timeoutMs = PROJECT_LEARNING_SEARCH_TIMEOUT_MS,
-) => {
+): Promise<ProjectLearningSearchResult> => {
   const controller = new AbortController();
   const abort = () => controller.abort();
   let timer: ReturnType<typeof setTimeout> | undefined;

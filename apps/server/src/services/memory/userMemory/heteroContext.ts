@@ -65,7 +65,6 @@ const memoryEntries = (result: SearchMemoryResult) => [
   ...(result.identities ?? []).map((item) => ({ item, type: 'identity' })),
   ...result.contexts.map((item) => ({ item, type: 'context' })),
   ...result.activities.map((item) => ({ item, type: 'activity' })),
-  ...result.experiences.map((item) => ({ item, type: 'experience' })),
 ];
 
 const countChars = (value: string) => Array.from(value).length;
@@ -162,7 +161,7 @@ export const loadHeteroMemoryContext = async (input: {
             LayersEnum.Preference,
           ],
           queries,
-          topK: { activities: 2, contexts: 3, experiences: 0, identities: 3, preferences: 3 },
+          topK: { activities: 2, contexts: 3, identities: 3, preferences: 3 },
         },
         embeddings,
       );
@@ -201,7 +200,7 @@ export const buildHeteroMemoryToolGuidance = (access: HeteroMemoryAccess): strin
     access.allowedApis.has(MemoryApiName.queryTaxonomyOptions)
       ? MemoryApiName.queryTaxonomyOptions
       : undefined,
-  ].filter((api): api is string => Boolean(api));
+  ].filter((api): api is NonNullable<typeof api> => Boolean(api));
   if (!access.read || readTools.length === 0) return undefined;
 
   return [

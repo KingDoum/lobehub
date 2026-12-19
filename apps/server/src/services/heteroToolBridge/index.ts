@@ -268,14 +268,14 @@ export class HeteroToolBridge {
           })
         : operation.agentId,
       groupId: operation.groupId ?? undefined,
-      messageId: operation.appContext?.sourceMessageId,
+      messageId: operation.appContext?.sourceMessageId ?? undefined,
       operationId: params.operationId,
       personalMemoryReadApis,
       shareVisitor: Boolean(operation.metadata?.agentShareVisitor),
       taskId: operation.taskId ?? undefined,
       threadId: operation.threadId ?? undefined,
       topicId: operation.topicId ?? undefined,
-      trigger: operation.trigger,
+      trigger: operation.trigger ?? undefined,
       userId: params.userId,
       workspaceId: operation.workspaceId ?? undefined,
     };

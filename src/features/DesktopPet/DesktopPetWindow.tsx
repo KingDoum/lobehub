@@ -80,7 +80,7 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
     summary: status.data?.summary,
   });
   const mood = useDesktopPetDisplayMood(currentMood);
-  const message = t(desktopPetStatusKey(status), {
+  const message = t(desktopPetStatusKey(status) as any, {
     count:
       (status.data?.summary.waitingForHuman ?? 0) +
       (status.data?.summary.failed ?? 0) +

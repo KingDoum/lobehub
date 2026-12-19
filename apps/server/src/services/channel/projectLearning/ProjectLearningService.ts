@@ -113,6 +113,8 @@ export class ProjectLearningService {
     deadline: number,
     started: number,
   ): Promise<{ prompt?: string; status: ProjectLearningSearchResult['status'] }> {
+    const threadId = input.threadId;
+    if (!threadId) return { status: 'no-hit' };
     const [row] = await this.db
       .select({
         channel: channels,
@@ -129,14 +131,14 @@ export class ProjectLearningService {
           eq(channelMembers.status, 'active'),
         ),
       )
-      .where(
-        and(eq(channelThreads.channelId, input.channelId), eq(channelThreads.id, input.threadId)),
-      )
+      .where(and(eq(channelThreads.channelId, input.channelId), eq(channelThreads.id, threadId)))
       .limit(1);
     if (signal.aborted) return { status: 'timeout' };
     const task = row?.thread.metadata?.projectTask;
     if (
       !row ||
+      !row.member.agentId ||
+      !task?.initialRequestId ||
       !canReadProjectLearning({
         member: row.member,
         projectStage: input.projectStage,
@@ -151,7 +153,7 @@ export class ProjectLearningService {
       ...(row.channel.workspaceId
         ? { workspaceId: row.channel.workspaceId }
         : { ownerUserId: row.channel.userId }),
-      threadId: input.threadId,
+      threadId,
     };
     const reader: ProjectLearningReader = {
       agentId: row.member.agentId,
@@ -198,9 +200,7 @@ export class ProjectLearningService {
           eq(channelMembers.status, 'active'),
         ),
       )
-      .where(
-        and(eq(channelThreads.channelId, input.channelId), eq(channelThreads.id, input.threadId)),
-      )
+      .where(and(eq(channelThreads.channelId, input.channelId), eq(channelThreads.id, threadId)))
       .limit(1);
     if (signal.aborted) return { status: 'timeout' };
     if (
