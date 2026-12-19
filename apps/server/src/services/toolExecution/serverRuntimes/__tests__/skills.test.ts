@@ -127,6 +127,7 @@ vi.mock('@/server/services/skill/resource', () => ({
 vi.mock('@/server/services/toolExecution/preprocessLhCommand', () => ({
   buildDeviceLhEnv: mocks.buildDeviceLhEnv,
   isLhCommand: mocks.isLhCommand,
+  mintDeviceRunJwt: vi.fn(),
   preprocessLhCommand: mocks.preprocessLhCommand,
 }));
 

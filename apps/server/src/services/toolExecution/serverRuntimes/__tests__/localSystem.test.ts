@@ -13,6 +13,17 @@ vi.mock('@/server/services/deviceGateway/authorizedToolCall', () => ({
     mockExecuteToolCall(...args),
 }));
 
+// Fork device `lh` scoping mints a run JWT for personal devices; keep the real
+// env builder but stub signing so tests do not need a JWKS key.
+vi.mock('@/server/services/toolExecution/preprocessLhCommand', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@/server/services/toolExecution/preprocessLhCommand')
+    >();
+
+  return { ...actual, mintDeviceRunJwt: vi.fn() };
+});
+
 // Import after mock setup
 const { localSystemRuntime } = await import('../localSystem');
 
