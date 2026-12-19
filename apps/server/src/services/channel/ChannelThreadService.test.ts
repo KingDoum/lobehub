@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { CHANNEL_LIMITS } from '@lobechat/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
@@ -200,6 +201,16 @@ describe('ChannelThreadService.createThread', () => {
         rootMessageId: 'msg-agent-thread-root:op-main:call-9',
       }),
     ]);
+  });
+
+  it('rejects an oversized addressed request before posting a silent root', async () => {
+    const content = 'x'.repeat(CHANNEL_LIMITS.contentLength);
+    await expect(
+      service().createThread({ content, title: 'Work' }, 'call-1'),
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+    expect(mocks.send).not.toHaveBeenCalled();
   });
 
   it('does not fan out from a request an Agent posted', async () => {

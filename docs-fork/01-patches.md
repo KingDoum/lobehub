@@ -607,3 +607,24 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 **rebase 风险**：中。`ExecutionPlan`、工具调用载荷与运行时批次执行属于共享契约；冲突时须保留“设备选择只在步骤边界生效、审批调用固定原目标”两条约束。
 
 **回退**：删除 `deviceSwitching` 的生成即恢复全部运行锁定到单台设备；已有显式设备、访客和 Bot 路径不依赖新行为。
+
+## P-25 频道运行主动创建普通线程
+
+`lh channel create-thread` 在 `adb0bf41f8` 已有客户端与业务实现，但缺少对应的操作令牌路由，自动开场成功也无法证明此入口可用。
+
+- `apps/server/src/routers/lambda/channelHistory.ts` 注册 `channel.startThread`，要求活动运行的 `channel:message` 权限。频道和发起人来自运行上下文，调用 `ChannelThreadService.createThread`，按运行与请求键去重。先校验补入成员名后的消息长度，再发静默根消息。两次发送仍可能因中途失败而部分完成，重试保留原参数及请求键。
+- `apps/cli/src/api/channel.ts` 区分缺失特定路由和整个频道接口不可用。设备侧先用运行附带的 CLI 查看 `man channel create-thread`。缺命令时可在可信仓库根目录使用 `bun apps/cli/src/index.ts man channel create-thread` 核对源码版。不要替换运行中设备的全局程序。
+- 验证覆盖 `channelHistory.test.ts`、`ChannelThreadService.test.ts`、CLI 的 `api/channel.test.ts` 与 `commands/channel.test.ts`；客户端缺路由模拟断言只执行一次 `channel.startThread` 和一次能力探针，不自动重发写操作。在独立验收环境以用户请求启动频道运行，核对首次创建只唤醒目标成员、同运行同键重试返回同一线程、转派请求不能继续开线程。另按 [项目线程说明](10-channel-project-threads.md) 验证三角色交接。普通线程不会自动获得项目阶段。
+- 升级时检查 `packages/business-server/src/lambda-routers/channel.ts` 仍导出真实路由，并核对上游是否已提供同名过程。保留用户手动建空线程的 `channel.createThread`。无迁移。
+
+## P-26 定制 CLI 自动分流、独立打包与用户级安装
+
+NAS 上 Agent 继续调用 `lh`，只在具备会话标识的 zsh 中把明确列出的频道写命令和帮助切到用户目录的 `lh-custom`；其他命令继续走官方全局 `lh`。该补丁不修改全局程序、登录态、PATH 或服务启动配置。
+
+- `scripts/lh-custom/agent.zsh` 在加载和每次调用时检查 `LOBEHUB_AGENT_ID`、`LOBEHUB_OPERATION_ID`，用隔离的数组匹配固定命令清单。清单缺失、损坏或校验器无输出时阻止频道操作；命中入口缺失、不可执行或为目录时返回非零。写命令只启动一次并原样透传参数、标准流和退出码。
+- `channel-commands` 是唯一命令清单，`validate-command-list.sh` 校验摘要。`pack.sh` 只从干净提交打包已构建产物，固定 Node 下限和 pnpm 完整性版本，检查归档白名单、运行时版本、依赖和手册，生成 tgz 与 `SHA256SUMS`。手动工作流在源码外生成并冻结本次构建锁，记录锁摘要、完整提交号、包版本和七组帮助/手册检查。
+- `install.sh` 用 GitHub API 完整分页并核对 `total_count`，校验手动成功运行、可信工作流、目标提交、唯一 artifact 名及 GitHub 计算的 zip 摘要；验证包内容、Node 版本和安装后的运行时、七组帮助/手册后才原子替换 `~/.local/bin/lh-custom`。`rollback.sh` 可在当前版本损坏时恢复保存的链接或文件，受管归属按原始链接与安装记录独立判断，即使整个旧 release 目录缺失也不降级为可变来源；受管目标先验路径和有效 SHA 再执行，记录或 SHA 不可核实时不接受同路径新文件。普通源码启动器的版本漂移会明确警告；首次安装无旧入口时要求先关闭分流再显式移除。
+- 文件：`scripts/lh-custom/{agent.zsh,agent.test.zsh,channel-commands,validate-command-list.sh,pack.sh,pack.test.sh,verify-artifact.mjs,install.sh,install.test.sh,rollback.sh}`、`.github/workflows/build-custom-cli.yml`、`apps/cli/src/api/channel.test.ts`、[开发与兼容说明](12-custom-cli-agent-routing.md)。
+- 本地验证：M1 分流、M2 打包和 M3 安装回退测试均使用临时 HOME、临时 Git 仓库和合成 artifact；真实仓库配置下打包脚本会先通过工具链校验，并因开发工作树有改动而拒绝。真实 Actions 构建、NAS 入口切换、独立环境产品验收和上游新版本适配仍未执行。
+- 回退：先在 zsh 撤销 `lh` 函数并停止加载 `agent.zsh`，再运行 `rollback.sh`；无旧入口的首次安装必须传 `--routing-disabled`。历史 release 目录保留用于再次回退，官方 `lh` 不需恢复。无数据库迁移和服务端部署。
+- Rebases 风险：中。同步上游时重点核对频道子命令、二进制入口、构建产物资源、Node 要求、手册生成、`.github/workflows/build-custom-cli.yml` 的 artifact 布局及 P-25 路由；更新清单摘要、产物白名单和安装器元数据校验时须同步模拟测试。

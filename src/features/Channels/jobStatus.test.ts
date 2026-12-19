@@ -6,12 +6,15 @@ import {
   channelJobTone,
   directAvatarState,
   hasReplyActivity,
+  isChannelJobRunning,
   mainTimelineFailures,
   memberCurrentJob,
   memberJobStatus,
+  primaryChannelTaskState,
   replyActivityJobs,
   replyAvatarState,
   replyFailurePlacement,
+  shouldAnimateReplyActivity,
   unresolvedFailures,
 } from './jobStatus';
 
@@ -49,6 +52,29 @@ describe('Channel task status', () => {
   });
   it('explains why a queued task is waiting', () => {
     expect(channelJobStatus(job({}))).toBe('blocked.directory_locked');
+  });
+
+  it('keeps queued, running, blocked and stopping work distinct in a list row', () => {
+    expect(primaryChannelTaskState([job({ blockedCode: null })])).toBe('queued');
+    expect(primaryChannelTaskState([job({ status: 'running' })])).toBe('running');
+    expect(primaryChannelTaskState([job({ blockedCode: 'member_busy' })])).toBe('blocked');
+    expect(
+      primaryChannelTaskState([
+        job({ publicationRevoked: true, status: 'cancelled', writerHeld: true }),
+      ]),
+    ).toBe('stopping');
+    expect(isChannelJobRunning(job({ status: 'running' }))).toBe(true);
+    expect(isChannelJobRunning(job({ blockedCode: null }))).toBe(false);
+  });
+
+  it('animates only claimed running work, never routing or queued/blocked work', () => {
+    expect(shouldAnimateReplyActivity([])).toBe(false);
+    expect(shouldAnimateReplyActivity([job({ blockedCode: null })])).toBe(false);
+    expect(shouldAnimateReplyActivity([job({ blockedCode: 'member_busy' })])).toBe(false);
+    expect(shouldAnimateReplyActivity([job({ status: 'running' })])).toBe(true);
+    expect(shouldAnimateReplyActivity([job({ publicationRevoked: true, status: 'running' })])).toBe(
+      false,
+    );
   });
 });
 

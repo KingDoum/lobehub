@@ -235,6 +235,10 @@ describe('mobileRouter project channel links', () => {
   // standalone list stays out of a project, whose own sidebar has no Channel section to mirror.
   it.each([
     ['/project/prj_1/channels/chn_1', ':channelId'],
+    ['/channels/chn_1/threads', ':channelId/threads'],
+    ['/acme/channels/chn_1/threads', ':channelId/threads'],
+    ['/project/prj_1/channels/chn_1/threads', ':channelId/threads'],
+    ['/acme/project/prj_1/channels/chn_1/threads', ':channelId/threads'],
     ['/project/prj_1/channels/chn_1/settings', ':channelId/settings'],
     ['/acme/project/prj_1/channels/chn_1/threads/cht_1', 'threads/:threadId'],
   ])('opens %s on the Channel page', (pathname, pattern) => {
@@ -246,6 +250,25 @@ describe('mobileRouter project channel links', () => {
     if (pattern !== 'threads/:threadId') {
       expect((leaf?.element as ReactElement<{ to?: string }>).props.to).toBeUndefined();
     }
+  });
+
+  it('keeps the thread list as its own page beside the existing thread detail route', () => {
+    const list = matchRoutes(mobileRoutes, '/acme/project/prj_1/channels/chn_1/threads')!;
+    const detail = matchRoutes(mobileRoutes, '/acme/project/prj_1/channels/chn_1/threads/cht_1')!;
+
+    expect(list.at(-1)?.route.path).toBe(':channelId/threads');
+    expect(list.at(-1)?.params).toMatchObject({
+      channelId: 'chn_1',
+      projectId: 'prj_1',
+      workspaceSlug: 'acme',
+    });
+    expect(detail.at(-1)?.route.path).toBe('threads/:threadId');
+    expect(detail.at(-1)?.params).toMatchObject({
+      channelId: 'chn_1',
+      projectId: 'prj_1',
+      threadId: 'cht_1',
+      workspaceSlug: 'acme',
+    });
   });
 
   it('sends a bare project /channels back to the project home', () => {

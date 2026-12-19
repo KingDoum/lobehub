@@ -47,11 +47,13 @@ describe('wrapChannelApi', () => {
     ).rejects.toThrow('此服务器未启用 Channels');
   });
 
-  it('says the server is older when Channels answer but the procedure does not exist', async () => {
+  it('reports a missing route without guessing the server version', async () => {
+    const probe = vi.fn().mockResolvedValue({ guide: 'g' });
+    const startThread = vi.fn().mockRejectedValue(missing('channel.startThread'));
     const api = wrapChannelApi({
-      cardGuide: { mutate: vi.fn(), query: vi.fn().mockResolvedValue({ guide: 'g' }) },
+      cardGuide: { mutate: vi.fn(), query: probe },
       startThread: {
-        mutate: vi.fn().mockRejectedValue(missing('channel.startThread')),
+        mutate: startThread,
         query: vi.fn(),
       },
     });
@@ -59,6 +61,32 @@ describe('wrapChannelApi', () => {
     await expect(
       api.startThread.mutate({ content: 'c', requestKey: 'k', title: 't' }),
     ).rejects.toThrow(procedureNotSupportedMessage('startThread'));
+    expect(startThread).toHaveBeenCalledTimes(1);
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(procedureNotSupportedMessage('startThread')).not.toContain('版本较旧');
+  });
+
+  it('explains a delegated denial without probing or retrying', async () => {
+    const denied = TRPCClientError.from({
+      error: {
+        code: -32003,
+        data: { code: 'FORBIDDEN', httpStatus: 403 },
+        message: 'No delegated access to this channel',
+      },
+    });
+    const mutate = vi.fn().mockRejectedValue(denied);
+    const probe = vi.fn();
+    const api = wrapChannelApi({
+      cardGuide: { mutate: vi.fn(), query: probe },
+      delegated: { mutate, query: vi.fn() },
+    });
+
+    await expect(api.delegated.mutate({ channelId: 'chn_aaaaaaaaaaaa' })).rejects.toMatchObject({
+      cause: denied,
+      message: expect.stringContaining('CHANNEL_DELEGATED_GRANTS'),
+    });
+    expect(mutate).toHaveBeenCalledTimes(1);
+    expect(probe).not.toHaveBeenCalled();
   });
 
   it('keeps other errors as they are', async () => {

@@ -4,6 +4,7 @@ import * as stylex from '@stylexjs/stylex';
 import { MessageSquare } from 'lucide-react';
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useLocation } from 'react-router';
 
 import AsyncBoundary from '@/components/AsyncBoundary';
 import AsyncError from '@/components/AsyncError';
@@ -17,7 +18,7 @@ import { useUserStore } from '@/store/user';
 import { userProfileSelectors } from '@/store/user/selectors';
 
 import { ArchivedNotice } from './ArchivedNotice';
-import { visibleChannelDetail } from './channelAccess';
+import { canReplyInConversation, visibleChannelDetail } from './channelAccess';
 import { ChannelMessage, ThreadRootMessage } from './ChannelMessage';
 import { Composer } from './Composer';
 import { useFeedFollow } from './feedFollow';
@@ -36,6 +37,7 @@ import type { ReplyTopic } from './ReplyTopicPanel';
 import { withoutShareRefusals } from './shareRefusal';
 import { styles } from './styles';
 import type { ChannelThreadDraft } from './threadDraft';
+import { useChannelConversationViewState } from './useChannelConversationViewState';
 import { channelDraftKey } from './useComposerDraft';
 import { useFollowSent } from './useFollowSent';
 import { type ChannelReplyTarget, useReplyTarget } from './useReplyTarget';
@@ -54,6 +56,8 @@ interface ChannelConversationProps {
    * a standalone chat page (an Agent share) caps it like a regular Agent conversation.
    */
   maxWidth?: number;
+  /** Mobile surfaces keep 44px touch controls without changing desktop composition. */
+  mobile?: boolean;
   onOpenThread?: (threadId: string, toggle?: boolean) => void;
   onOpenTopic?: (topic: ReplyTopic) => void;
   onStartThread?: (draft: ChannelThreadDraft) => void;
@@ -67,6 +71,7 @@ const Timeline = ({
   inert,
   intro,
   maxWidth,
+  mobile = false,
   starter,
   threadId = null,
   onOpenThread,
@@ -74,8 +79,25 @@ const Timeline = ({
   onStartThread,
 }: ChannelConversationProps) => {
   const { t, i18n } = useTranslation('channel');
+  const location = useLocation();
+  const scope = cacheScope.use();
+  const viewState = useChannelConversationViewState({
+    channelId,
+    historyKey: location.key,
+    scope,
+    threadId,
+  });
+  const {
+    before,
+    hasPendingScrollRestore,
+    rememberScroll,
+    restoreScroll,
+    setBefore,
+    setFollowLatest,
+    shouldFollowLatest,
+    viewStateKey,
+  } = viewState;
   const timeFormats = useMemo(() => channelTimeFormatters(i18n.language), [i18n.language]);
-  const [before, setBefore] = useState<number>();
   const reply = useReplyTarget(channelDraftKey(channelId, threadId));
   const [jumpTarget, setJumpTarget] = useState<ChannelReplyTarget | null>(null);
   const [highlighted, setHighlighted] = useState<string | null>(null);
@@ -89,7 +111,6 @@ const Timeline = ({
   const sync = channelActions.useFetchDetail(params);
   const cached = useChannelStore(channelSelectors.detail(params));
   const detail = visibleChannelDetail(cached, sync.error);
-  const scope = cacheScope.use();
   useEffect(() => channelActions.restoreOutbox(scope), [scope]);
   const userId = useUserStore(userProfileSelectors.userId);
   const queued = useChannelStore(channelSelectors.outgoing(channelId, threadId));
@@ -103,14 +124,13 @@ const Timeline = ({
   }, [before, detail, queued, scope, userId]);
   const outgoingById = new Map(outgoing.map((item) => [item.message.id, item.entry]));
   const feedRef = useRef<HTMLDivElement>(null);
-  const followLatest = useRef(true);
   // Rows keep growing after they were appended (a card's chart settles its height after the first
   // paint), so the feed follows its content's size, not just a new tail.
-  const feedFollowRef = useFeedFollow(feedRef, () => followLatest.current && before === undefined);
+  const feedFollowRef = useFeedFollow(feedRef, () => shouldFollowLatest() && before === undefined);
   const feedTail = timelineTail(detail?.messages, outgoing);
   const sequence = detail?.channel.sequence;
   const jumpToMessage = (target: ChannelReplyTarget) => {
-    followLatest.current = false;
+    setFollowLatest(false);
     setJumpTarget(target);
     if (!feedRef.current?.querySelector(`[data-message-id="${target.id}"]`))
       setBefore(target.sequence + 1);
@@ -124,10 +144,23 @@ const Timeline = ({
     setJumpTarget(null);
   }, [detail, jumpTarget]);
 
+  // Returning from a thread card keeps the main conversation where it was read. The history
+  // entry's key owns this position, so another Channel opened in a new entry starts at its tail.
   useEffect(() => {
     const feed = feedRef.current;
-    if (feed && followLatest.current && before === undefined) feed.scrollTop = feed.scrollHeight;
-  }, [feedTail, before]);
+    if (!detail || !feed || !hasPendingScrollRestore()) return;
+
+    const frame = window.requestAnimationFrame(() => {
+      restoreScroll(feed);
+    });
+
+    return () => window.cancelAnimationFrame(frame);
+  }, [detail, feedTail, hasPendingScrollRestore, restoreScroll, viewStateKey]);
+
+  useEffect(() => {
+    const feed = feedRef.current;
+    if (feed && shouldFollowLatest() && before === undefined) feed.scrollTop = feed.scrollHeight;
+  }, [feedTail, before, shouldFollowLatest]);
 
   // Someone reading an open project Channel without joining has no read position to move.
   const joined = detail?.joined !== false;
@@ -148,6 +181,13 @@ const Timeline = ({
   // put a reader's words into their context and answer nothing: show it, do not let anyone type.
   const readOnly = !!detail?.readOnly || !!detail?.channel.agentPairKey;
   const direct = !!detail?.channel.agentId;
+  const canReply = detail ? canReplyInConversation(detail, threadId) : false;
+  const openThread = onOpenThread
+    ? (nextThreadId: string, toggle?: boolean) => {
+        rememberScroll(feedRef.current?.scrollTop ?? 0);
+        onOpenThread(nextThreadId, toggle);
+      }
+    : undefined;
   // Join lines belong to the main conversation; a thread starts from its root message. A direct
   // conversation reads like a chat with its Agent, so it has no "invited" lines at all.
   const timeline = detail
@@ -205,7 +245,8 @@ const Timeline = ({
               ref={feedFollowRef}
               onScroll={(event) => {
                 const feed = event.currentTarget;
-                followLatest.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 64;
+                rememberScroll(feed.scrollTop);
+                setFollowLatest(feed.scrollHeight - feed.scrollTop - feed.clientHeight < 64);
               }}
               {...stylex.props(styles.feed)}
             >
@@ -224,7 +265,7 @@ const Timeline = ({
                         size="small"
                         variant="ghost"
                         onClick={() => {
-                          followLatest.current = true;
+                          setFollowLatest(true);
                           setBefore(undefined);
                         }}
                       >
@@ -240,11 +281,7 @@ const Timeline = ({
                       failures={failures.underMessage.get(detail.rootMessage.id)}
                       highlighted={highlighted === detail.rootMessage.id}
                       root={detail.rootMessage}
-                      onReply={
-                        channelArchived || readOnly || thread?.status === 'archived'
-                          ? undefined
-                          : selectReply
-                      }
+                      onReply={canReply ? selectReply : undefined}
                     />
                     {failureRows(detail.rootMessage.id)}
                   </>
@@ -277,6 +314,7 @@ const Timeline = ({
                         <ChannelMessage
                           continuation={continuation}
                           message={item.message}
+                          mobile={mobile}
                           pending={outgoingById.get(item.message.id)!.status === 'sending'}
                           threadId={threadId}
                           delivery={
@@ -298,16 +336,13 @@ const Timeline = ({
                           failures={failures.underMessage.get(item.message.id)}
                           highlighted={highlighted === item.message.id}
                           message={item.message}
+                          mobile={mobile}
                           threadId={threadId}
                           onJumpToMessage={jumpToMessage}
-                          onOpenThread={onOpenThread}
+                          onOpenThread={openThread}
                           onOpenTopic={onOpenTopic}
+                          onReply={canReply ? selectReply : undefined}
                           onStartThread={channelArchived || readOnly ? undefined : onStartThread}
-                          onReply={
-                            channelArchived || readOnly || thread?.status === 'archived'
-                              ? undefined
-                              : selectReply
-                          }
                         />
                       )}
                       {item.kind === 'message' && failureRows(item.message.id)}
@@ -328,11 +363,12 @@ const Timeline = ({
                 key={channelDraftKey(channelId, threadId)}
                 maxWidth={maxWidth}
                 members={activeMembers}
+                mobile={mobile}
                 replyTarget={reply.target}
                 starter={threadId ? undefined : starter}
                 activity={
                   hasReplyActivity(detail, threadId) ? (
-                    <ReplyActivity detail={detail} threadId={threadId} />
+                    <ReplyActivity detail={detail} mobile={mobile} threadId={threadId} />
                   ) : null
                 }
                 placeholder={
@@ -347,7 +383,7 @@ const Timeline = ({
                 onQueue={(message) => {
                   // A reply picked while outsiders were being invited stays for the next message.
                   if (reply.snapshot().target?.id === message.replyToId) reply.clear();
-                  followLatest.current = true;
+                  setFollowLatest(true);
                   setBefore(undefined);
                   followSent(channelActions.queueSend({ ...message, channelId, threadId }));
                 }}

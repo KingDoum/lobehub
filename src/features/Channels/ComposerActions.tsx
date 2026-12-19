@@ -3,8 +3,11 @@ import { AtSign, CirclePlus, Paperclip, UsersRound } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import { composerActionButtonSize } from './channelMobileTargets';
+
 interface ComposerActionsProps {
   disabled?: boolean;
+  mobile?: boolean;
   /** Omitted when nobody can be mentioned here. */
   onMention?: () => void;
   /** Omitted when the Channel has fewer than two active Agents. */
@@ -20,12 +23,14 @@ interface ComposerActionsProps {
 /** The composer's "+" menu: everything you can add to a message besides typing. */
 export function ComposerActions({
   disabled,
+  mobile = false,
   onMention,
   onRoundtable,
   upload,
 }: ComposerActionsProps) {
   const { t } = useTranslation('channel');
   const [fileInput, setFileInput] = useState<HTMLInputElement | null>(null);
+  const actionSize = composerActionButtonSize(mobile);
 
   const items: DropdownItem[] = [];
   if (upload)
@@ -59,7 +64,7 @@ export function ComposerActions({
           aria-label={t('composer.actions')}
           disabled={disabled}
           icon={CirclePlus}
-          size={{ blockSize: 28, size: 20 }}
+          size={actionSize}
           title={t('composer.actions')}
         />
       </DropdownMenu>

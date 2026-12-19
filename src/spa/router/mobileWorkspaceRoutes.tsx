@@ -63,6 +63,17 @@ const channelRoute: RouteObject = {
       path: ':channelId',
     },
     {
+      // A sibling page, not a child of the conversation: opening a thread card replaces the
+      // visible list with the conversation, and Back returns to the list at the same reading
+      // position.
+      element: dynamicElement(
+        () => import('@/routes/(mobile)/channels/[channelId]/threads'),
+        'Mobile > Channel Threads',
+      ),
+      handle: { meta: channelRouteMeta },
+      path: ':channelId/threads',
+    },
+    {
       // Reuses the desktop settings form; it has no second column to lose.
       element: dynamicElement(
         () => import('@/routes/(main)/channels/[channelId]/settings'),

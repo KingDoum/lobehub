@@ -1,4 +1,5 @@
 import { SHARE_VISITOR_MAX_FILE_SIZE, SHARE_VISITOR_MAX_FILES_PER_TURN } from '@lobechat/const';
+import { ICON_SIZE } from '@lobechat/const/iconSize';
 import type { ChannelListItem, ChannelPublicMember } from '@lobechat/types';
 import type { ISlashOption } from '@lobehub/editor';
 import {
@@ -34,10 +35,10 @@ import { featureFlagsSelectors, useServerConfigStore } from '@/store/serverConfi
 import { useUserStore } from '@/store/user';
 import { userProfileSelectors } from '@/store/user/selectors';
 
+import { composerSendButtonSize } from './channelMobileTargets';
 import { ComposerActions } from './ComposerActions';
 import { ComposerAttachments } from './ComposerAttachments';
 import { MemberAvatar } from './MemberAvatar';
-import { createStartRoundtableModal } from './Roundtable';
 import { isCurrentUserMember, memberName } from './memberName';
 import { getMentionGroups, mentionDescription } from './mentionGroups';
 import type { ChannelMentionInvite } from './mentions';
@@ -46,6 +47,7 @@ import {
   channelMentionIds,
   channelMentionInvites,
 } from './mentions';
+import { createStartRoundtableModal } from './Roundtable';
 import { createChannelSendRequest } from './sendRequest';
 import { styles } from './styles';
 import { type AttachmentLimits, useAttachments } from './useAttachments';
@@ -101,6 +103,7 @@ export function Composer({
   draftKey,
   maxWidth,
   members,
+  mobile = false,
   onQueue,
   onRoundtableStarted,
   onSend,
@@ -120,6 +123,7 @@ export function Composer({
   /** Caps the composer column width, centered; spans the full width when omitted. */
   maxWidth?: number;
   members: ChannelPublicMember[];
+  mobile?: boolean;
   placeholder: string;
   replyTarget?: ChannelReplyTarget | null;
   /** Markdown filling an empty composer when no draft is saved; see {@link useComposerDraft}. */
@@ -305,7 +309,7 @@ export function Composer({
               <Flexbox gap={4}>
                 {replyTarget && (
                   <Flexbox horizontal align="center" gap={8} padding={8}>
-                    <Reply color={cssVar.colorTextTertiary} size={14} />
+                    <Reply color={cssVar.colorTextTertiary} size={ICON_SIZE.sm} />
                     <Flexbox flex={1} style={{ minWidth: 0 }}>
                       <Text ellipsis fontSize={12} type="secondary">
                         {t('reply.to', { name: replyTarget.author.name || t('deletedMember') })}
@@ -330,6 +334,7 @@ export function Composer({
           <div {...stylex.props(styles.composerRow)}>
             <ComposerActions
               disabled={busy}
+              mobile={mobile}
               upload={
                 enableUpload
                   ? { blocked: !allowed, onFiles: (files) => void upload(files) }
@@ -466,7 +471,7 @@ export function Composer({
                 disabled={busy || attachments.blocked}
                 loading={busy}
                 shape="round"
-                size={28}
+                size={composerSendButtonSize(mobile)}
                 type="primary"
                 onSend={() => void send()}
               />

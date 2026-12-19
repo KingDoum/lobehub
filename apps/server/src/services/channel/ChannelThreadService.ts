@@ -182,6 +182,8 @@ export class ChannelThreadService {
     const name =
       member.id === run.manifest.self.memberId ? run.manifest.self.name : (member.name ?? 'Agent');
 
+    // The mention counts toward the message limit. Validate before publishing the root.
+    const request = bounded(addressed(content, name), 'content');
     const service = new ChannelService(this.db, this.userId, this.workspaceId);
     const via = this.via(run.manifest.self);
     const root = await service.send(run.channelId, {
@@ -191,7 +193,7 @@ export class ChannelThreadService {
       silent: true,
     });
     const message = await service.send(run.channelId, {
-      content: addressed(content, name),
+      content: request,
       mentions: [member.id],
       metadata: { via },
       requestKey: `agent-thread:${this.operationId}:${requestId}`,

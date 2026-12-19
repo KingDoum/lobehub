@@ -16,6 +16,41 @@ export const memberJobStatus = (job: ChannelReplyJob) => {
   return status === 'status.running' ? ('status.working' as const) : status;
 };
 
+export type ChannelTaskState = 'blocked' | 'queued' | 'running' | 'stopping';
+
+/** Only a claimed, non-revoked run is actually replying. */
+export const isChannelJobRunning = (job: ChannelReplyJob) =>
+  job.status === 'running' && !job.publicationRevoked;
+
+/** Motion is reserved for claimed work. Routing and queued/blocked rows stay still. */
+export const shouldAnimateReplyActivity = (jobs: ChannelReplyJob[]) =>
+  jobs.some(isChannelJobRunning);
+
+/**
+ * The one state a compact Channel row can show for pending main-conversation work. Running wins
+ * because it is the only state that may say "Replying"; otherwise a blocked task is the most
+ * actionable, followed by a stop still waiting for its writer to exit.
+ */
+export const primaryChannelTaskJob = (
+  jobs: ChannelReplyJob[] | undefined,
+): { job: ChannelReplyJob; state: ChannelTaskState } | undefined => {
+  if (!jobs?.length) return;
+  const running = jobs.find(isChannelJobRunning);
+  if (running) return { job: running, state: 'running' };
+  const blocked = jobs.find(
+    (job) => !job.publicationRevoked && job.status === 'queued' && !!job.blockedCode,
+  );
+  if (blocked) return { job: blocked, state: 'blocked' };
+  const stopping = jobs.find((job) => job.publicationRevoked && job.writerHeld);
+  if (stopping) return { job: stopping, state: 'stopping' };
+  const queued = jobs.find((job) => !job.publicationRevoked && job.status === 'queued');
+  return queued ? { job: queued, state: 'queued' } : undefined;
+};
+
+export const primaryChannelTaskState = (
+  jobs: ChannelReplyJob[] | undefined,
+): ChannelTaskState | null => primaryChannelTaskJob(jobs)?.state ?? null;
+
 /**
  * A follow-up deferred behind the message's primary responder. It starts only once that reply
  * settles and may well stay silent, so until then it is not a reply in progress.

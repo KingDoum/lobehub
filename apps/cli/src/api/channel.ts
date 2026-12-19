@@ -12,9 +12,9 @@ export const isMissingChannelProcedure = (error: unknown) =>
   error.data?.code === 'NOT_FOUND' &&
   /No procedure found|-procedure on path/.test(error.message);
 
-/** A Channels server older than this CLI lacks only the procedures added since. */
+/** A missing route alone does not identify the server version. */
 export const procedureNotSupportedMessage = (name: string) =>
-  `此服务器的 Channels 版本较旧，不支持 channel.${name}，请升级服务器 (This server's Channels do not support channel.${name} yet; update the server)`;
+  `当前服务器未提供 channel.${name}，请核对服务端路由与 CLI 版本 (Missing channel.${name} on this server. Check the deployed routes and CLI version.)`;
 
 /** The procedure every Channels server has had, so a call to it tells version skew apart. */
 const PROBE = 'cardGuide';
@@ -27,6 +27,17 @@ const guard = async <T>(
   try {
     return await run();
   } catch (error) {
+    if (
+      name === 'delegated' &&
+      error instanceof TRPCClientError &&
+      error.data?.code === 'FORBIDDEN' &&
+      error.message === 'No delegated access to this channel'
+    ) {
+      throw new Error(
+        `频道委托访问被拒绝。请管理员核对服务端 CHANNEL_DELEGATED_GRANTS 中的用户、工作区、助手、频道和权限，并检查成员资格及线程状态。(${error.message})`,
+        { cause: error },
+      );
+    }
     if (!isMissingChannelProcedure(error)) throw error;
     // Only the missing procedure's server answers the probe with something other than NOT_FOUND.
     const hasChannels =
@@ -52,7 +63,7 @@ export type AnyProcedure = {
 /**
  * The typed `channel.*` client the `channel`, `card` and `connector` commands use. A call to a
  * server without channels fails with {@link CHANNELS_NOT_ENABLED_MESSAGE}; one to a Channels
- * server that predates the procedure, with {@link procedureNotSupportedMessage}.
+ * server missing the procedure, with {@link procedureNotSupportedMessage}.
  */
 export const wrapChannelApi = <Api = ChannelCliApi>(channel: Record<string, AnyProcedure>): Api =>
   new Proxy({} as object, {

@@ -63,3 +63,55 @@ it('checks live membership and thread and keeps a public post attributed with a 
   await expect(run('t')).rejects.toThrow();
   expect(send).toHaveBeenCalledTimes(1);
 });
+
+it('limits joined grants to reads by the configured principal in one workspace', () => {
+  const entry = {
+    userId: 'user',
+    agentId: 'agent',
+    workspaceId: null,
+    channelScope: 'joined',
+    access: 'read',
+  };
+  const personal = { ...scope, workspaceId: undefined };
+  const raw = JSON.stringify([entry]);
+  expect(allowsDelegation(raw, personal, false)).toBe(true);
+  expect(allowsDelegation(raw, personal, true)).toBe(false);
+  for (const key of ['userId', 'agentId', 'workspaceId'])
+    expect(allowsDelegation(raw, { ...personal, [key]: 'other' }, false)).toBe(false);
+  for (const change of [{ access: 'post' }, { channelId: 'channel' }, { channelScope: 'all' }])
+    expect(allowsDelegation(JSON.stringify([{ ...entry, ...change }]), personal, false)).toBe(
+      false,
+    );
+});
+
+it('rechecks membership on each joined read, including new channels and threads', async () => {
+  vi.stubEnv(
+    'CHANNEL_DELEGATED_GRANTS',
+    JSON.stringify([
+      {
+        userId: scope.userId,
+        agentId: scope.agentId,
+        workspaceId: scope.workspaceId,
+        channelScope: 'joined',
+        access: 'read',
+      },
+    ]),
+  );
+  const db = { select: () => ({ from: () => ({ where: async () => [scope] }) }) };
+  const member = { actorType: 'user', userId: scope.userId, status: 'active' };
+  const detail = vi
+    .fn()
+    .mockResolvedValue({ joined: true, members: [member], threads: [{ id: 't' }], messages: [] });
+  const run = (channelId: string, threadId?: string) =>
+    delegatedChannel(db as never, { ...scope, operationId: 'op' }, { detail } as never, {
+      channelId,
+      threadId,
+    });
+  await expect(run('old')).resolves.toMatchObject({ channelId: 'old' });
+  await expect(run('new', 't')).resolves.toMatchObject({ channelId: 'new', threadId: 't' });
+  await expect(run('new', 'missing')).rejects.toThrow();
+  member.status = 'left';
+  await expect(run('new')).rejects.toThrow();
+  detail.mockRejectedValueOnce(new Error('deleted'));
+  await expect(run('old')).rejects.toThrow('deleted');
+});

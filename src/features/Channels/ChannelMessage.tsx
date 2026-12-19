@@ -1,3 +1,4 @@
+import { ICON_SIZE } from '@lobechat/const/iconSize';
 import type { ChannelDetail, ChannelPublicJob, ChannelPublicMessage } from '@lobechat/types';
 import {
   ActionIcon,
@@ -98,6 +99,7 @@ export const ChannelMessage = ({
   message,
   isRoot,
   highlighted,
+  mobile = false,
   threadId,
   onOpenThread,
   onStartThread,
@@ -115,6 +117,7 @@ export const ChannelMessage = ({
   isRoot?: boolean;
   highlighted?: boolean;
   message: ChannelPublicMessage;
+  mobile?: boolean;
   onOpenThread?: (threadId: string) => void;
   onStartThread?: (draft: ChannelThreadDraft) => void;
   onReply?: (message: ChannelPublicMessage) => void;
@@ -421,6 +424,7 @@ export const ChannelMessage = ({
             ))}
             {thread && (
               <ThreadPreviewCard
+                mobile={mobile}
                 root={message}
                 thread={thread}
                 onOpen={() => onOpenThread?.(thread.id)}
@@ -502,7 +506,7 @@ export function ThreadRootMessage({
       />
       <Divider>
         <Flexbox horizontal align="center" gap={6} {...stylex.props(styles.muted)}>
-          <Icon icon={GitBranch} size={12} />
+          <Icon icon={GitBranch} size={ICON_SIZE.xs} />
           {t('threadDivider')}
         </Flexbox>
       </Divider>

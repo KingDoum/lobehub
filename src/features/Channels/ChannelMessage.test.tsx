@@ -270,21 +270,22 @@ describe('ChannelMessage works', () => {
 
 describe('ChannelMessage thread card', () => {
   const root = { ...message({ avatar: null, id: 'user-other', name: 'Ann', type: 'user' }) };
+  const longAuthor = 'A member with a deliberately long display name for mobile truncation';
   const withThread = (thread: Record<string, unknown>) =>
     ({
       ...detail,
       threads: [{ followerMemberIds: [], id: 'cht_1', rootMessageId: root.id, ...thread }],
     }) as unknown as ChannelDetail;
 
-  it('shows the thread title, reply count and latest reply, and opens the thread', () => {
+  it('keeps the desktop card as one button with the original layout and raw latest line', () => {
     const onOpenThread = vi.fn();
     render(
       <ChannelMessage
         message={{ ...root, content: 'Topic header is unclickable\nmore detail' }}
         detail={withThread({
           lastReply: {
-            author: { avatar: null, id: 'agt_1', name: 'Nasa', type: 'agent' },
-            content: 'PR is up\nsecond line',
+            author: { avatar: null, id: 'agt_1', name: longAuthor, type: 'agent' },
+            content: '**PR** is up\n<#cht_2> second line',
             createdAt: new Date(),
             id: 'msg_2',
           },
@@ -302,15 +303,51 @@ describe('ChannelMessage thread card', () => {
     expect(titleRow.firstElementChild?.querySelector('.lucide-corner-down-right')).not.toBeNull();
     expect(replyRow.querySelector('.lucide-corner-down-right')).toBeNull();
     expect(card.querySelector('.lucide-git-branch')).toBeNull();
-    expect(screen.getByText('Nasa')).toBeTruthy();
-    expect(screen.getByText('PR is up')).toBeTruthy();
+    expect(screen.getByText(longAuthor).className).toMatch(/ThreadPreviewCard__.*Styles\.author/);
+    expect(screen.getByText('**PR** is up')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /threadCard.expand/ })).toBeNull();
     // An Agent without an avatar of its own shows the character generated from its id, as the
     // thread does, not the generic fallback.
     expect(
       replyRow.querySelector('[data-testid="agent-avatar"]')?.getAttribute('data-agent-id'),
     ).toBe('agt_1');
 
-    fireEvent.click(screen.getByRole('button', { name: /Topic header is unclickable/ }));
+    fireEvent.click(card);
+    expect(onOpenThread).toHaveBeenCalledWith('cht_1');
+  });
+
+  it('adds a separate mobile expand button without changing the main click target', () => {
+    const onOpenThread = vi.fn();
+    render(
+      <ChannelMessage
+        mobile
+        message={{ ...root, content: 'Topic header is unclickable' }}
+        detail={withThread({
+          lastReply: {
+            author: { avatar: null, id: 'agt_1', name: longAuthor, type: 'agent' },
+            content: '**PR** is up\n<#cht_2> second line',
+            createdAt: new Date(),
+            id: 'msg_2',
+          },
+          replyCount: 5,
+        })}
+        onOpenThread={onOpenThread}
+      />,
+    );
+
+    const buttons = screen.getAllByRole('button', { name: /Topic header is unclickable/ });
+    expect(buttons).toHaveLength(2);
+    const card = buttons.find((button) => !button.hasAttribute('aria-expanded'))!;
+    const expand = buttons.find((button) => button.hasAttribute('aria-expanded'))!;
+    expect(card.style.minHeight).toBe('44px');
+    expect(screen.getByText(longAuthor).className).toMatch(/ThreadPreviewCard__.*Styles\.author/);
+    expect(screen.getByText('PR is up second line')).toBeTruthy();
+
+    fireEvent.click(expand);
+    expect(expand.getAttribute('aria-expanded')).toBe('true');
+    expect(onOpenThread).not.toHaveBeenCalled();
+
+    fireEvent.click(card);
     expect(onOpenThread).toHaveBeenCalledWith('cht_1');
   });
 

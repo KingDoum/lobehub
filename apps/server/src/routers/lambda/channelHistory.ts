@@ -11,6 +11,7 @@ import { ChannelCardService } from '@/server/services/channel/ChannelCardService
 import { ChannelHistoryService } from '@/server/services/channel/ChannelHistoryService';
 import { ChannelMessagingService } from '@/server/services/channel/ChannelMessagingService';
 import { ChannelService } from '@/server/services/channel/ChannelService';
+import { ChannelThreadService } from '@/server/services/channel/ChannelThreadService';
 import { delegatedChannel } from '@/server/services/channel/delegated';
 import { isChannelEnabled } from '@/server/services/channel/featureGate';
 import {
@@ -48,6 +49,7 @@ const operationProcedure = (capability: HeteroOperationCapability) =>
           channelCards: new ChannelCardService(...args),
           channelHistory: new ChannelHistoryService(...args),
           channelMessaging: new ChannelMessagingService(...args),
+          channelThreads: new ChannelThreadService(...args),
         },
       });
       if (!result.ok && result.error.cause instanceof ChannelError)
@@ -164,6 +166,21 @@ export const channelHistoryProcedures = {
         .strict(),
     )
     .query(({ ctx, input }) => ctx.channelHistory.listThreads(input)),
+  /** The operation determines the Channel. The first request wakes the selected member. */
+  startThread: messagingProcedure
+    .input(
+      z
+        .object({
+          agentId: z.string().trim().min(1).optional(),
+          content: z.string().trim().min(1).max(CHANNEL_LIMITS.contentLength),
+          requestKey: z.string().min(1).max(100).regex(/\S/),
+          title: z.string().trim().min(1).max(200),
+        })
+        .strict(),
+    )
+    .mutation(({ ctx, input: { requestKey, ...params } }) =>
+      ctx.channelThreads.createThread(params, `cli:${requestKey}`),
+    ),
   listChannels: messagingProcedure
     .input(
       z

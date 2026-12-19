@@ -8,16 +8,24 @@ import type { ActiveHeteroOperationPrincipal } from '@/server/services/heterogen
 
 import type { ChannelService } from './ChannelService';
 
+const principalFields = {
+  userId: z.string().min(1),
+  workspaceId: z.string().min(1).nullable(),
+  agentId: z.string().min(1),
+};
 const grants = z.array(
-  z
-    .object({
-      userId: z.string().min(1),
-      workspaceId: z.string().min(1).nullable(),
-      agentId: z.string().min(1),
+  z.union([
+    z.strictObject({
+      ...principalFields,
       channelId: z.string().min(1),
       access: z.enum(['read', 'post']),
-    })
-    .strict(),
+    }),
+    z.strictObject({
+      ...principalFields,
+      channelScope: z.literal('joined'),
+      access: z.literal('read'),
+    }),
+  ]),
 );
 const deny = (): never => {
   throw new ChannelError('FORBIDDEN', 'No delegated access to this channel');
@@ -35,8 +43,9 @@ export function allowsDelegation(
           g.userId === scope.userId &&
           g.workspaceId === (scope.workspaceId ?? null) &&
           g.agentId === scope.agentId &&
-          g.channelId === scope.channelId &&
-          (!post || g.access === 'post'),
+          ('channelId' in g
+            ? g.channelId === scope.channelId && (!post || g.access === 'post')
+            : !post),
       );
   } catch {
     return false;
@@ -76,6 +85,7 @@ export async function delegatedChannel(
     )
   )
     return deny();
+  // A joined grant only permits the lookup. Always verify live membership before returning data.
   const detail = await service.detail(channelId, {
     threadId,
     limit: input.limit ?? 10,
