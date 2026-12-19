@@ -122,7 +122,8 @@ export class PendingDecisionService {
   ) {
     if (!this.options.authority) return;
     const now = this.clock();
-    const { item } = detailPending(state, context, id, now);
+    const { item, status } = detailPending(state, context, id, now);
+    if (status === 'expired') throw new DecisionError('EXPIRED', '待决已过期');
     const source = await this.options.authority(now).catch(() => null);
     if (!source || !(await source.verify(item).catch(() => false)))
       throw new DecisionError('SOURCE_CHANGED', '来源、文档或复核已变化，请重新复核');

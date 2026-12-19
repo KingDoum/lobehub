@@ -511,6 +511,29 @@ describe('P2 鉴权、分页、账号切换与错误态（AC04/AC05/AC06）', ()
 });
 
 describe('P2 预览、并发、拒绝/退回/过期与沙箱执行（AC07–AC10）', () => {
+  it('reports expiry before source verification rejects an expired proposal', async () => {
+    const { service, repo, ctx, now, setNow } = await setup();
+    const batch = await service.importBatch(makeBatch([makeItem()]), { trusted: true });
+    const input = {
+      id: batch.itemResults[0].proposalId!,
+      expectedRowVersion: 1,
+      optionId: 'opt-pay',
+    };
+    const { confirmationToken } = await service.preview(ctx, input);
+    const guarded = new PendingDecisionService(repo, {
+      authority: async () => ({ reviews: {}, verify: async () => false }),
+      clock: now,
+      secret: SECRET,
+    });
+    await expect(guarded.preview(ctx, input)).rejects.toMatchObject({ code: 'SOURCE_CHANGED' });
+    setNow(new Date(FUTURE));
+    await expect(guarded.preview(ctx, input)).rejects.toMatchObject({ code: 'EXPIRED' });
+    await expect(
+      guarded.decide(ctx, { ...input, action: 'approve', confirmationToken, requestId: 'late' }),
+    ).rejects.toMatchObject({ code: 'EXPIRED', message: expect.stringContaining('已过期') });
+    expect((await service.detail(ctx, input.id)).decisions).toHaveLength(0);
+  });
+
   it('预览后换选项/改文档/过期/复核撤回使原确认失效；0 执行', async () => {
     const { service, ctx, advance } = await setup();
     const item = makeItem();
