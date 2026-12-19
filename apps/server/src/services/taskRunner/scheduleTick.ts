@@ -17,10 +17,17 @@ const log = debug('task-runner:schedule-tick');
 const TERMINAL_STATUSES = new Set(['canceled', 'completed', 'failed']);
 const isTerminal = (status: string) => TERMINAL_STATUSES.has(status);
 
+/** `AiAgentService` rejects a run whose agent cannot be resolved with this error. */
+const isAgentMissingError = (error: unknown): error is TRPCError =>
+  error instanceof TRPCError &&
+  error.code === 'NOT_FOUND' &&
+  error.message.startsWith('Agent not found');
+
 export type ScheduleTickOutcome =
   { ran: true; taskIdentifier: string } | { ran: false; reason: ScheduleTickSkipReason };
 
 export type ScheduleTickSkipReason =
+  | 'agent-missing'
   | 'archived'
   | 'human-waiting'
   | 'in-flight'
@@ -115,8 +122,9 @@ export async function runScheduleTick(
       const startedAt = new Date(startedAtIso);
       const topicModel = new TaskTopicModel(db, userId, wsId);
       // Only automation ticks count against the quota — ad-hoc manual runs must
-      // not consume scheduled executions.
+      // not consume scheduled executions, nor do ticks that found nothing to do.
       const runCount = await topicModel.countByTask(taskId, {
+        excludeSkipped: true,
         since: startedAt,
         triggers: ['schedule'],
       });
@@ -159,6 +167,15 @@ export async function runScheduleTick(
       // Don't reset status — another run (manual or previous tick) is already
       // in progress and owns the running state.
       return { ran: false, reason: 'in-flight' };
+    }
+    // The assigned agent was trashed or is no longer visible to the owner. Every
+    // later tick (and every QStash redelivery) would fail the same way, and
+    // `runTask` has just restored `scheduled`, so park the task as `paused` with
+    // the error: dispatch stops picking it up until the owner reassigns it.
+    if (isAgentMissingError(e)) {
+      console.warn('[task/schedule-tick] Paused task=%s: %s', taskId, e.message);
+      await new TaskModel(db, userId, wsId).updateStatus(taskId, 'paused', { error: e.message });
+      return { ran: false, reason: 'agent-missing' };
     }
     // Non-CONFLICT error: the atomic lock was acquired but runTask failed.
     // Reset to 'scheduled' so the next tick can retry. Without this, the task

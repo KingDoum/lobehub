@@ -12,7 +12,6 @@ const { mockTrpcClient } = vi.hoisted(() => ({
       deletePreference: { mutate: vi.fn() },
       getActivities: { query: vi.fn() },
       getContexts: { query: vi.fn() },
-      getExperiences: { query: vi.fn() },
       getIdentities: { query: vi.fn() },
       getMemoryExtractionTask: { query: vi.fn() },
       getPersona: { query: vi.fn() },
@@ -63,7 +62,6 @@ describe('memory command', () => {
       ]);
       mockTrpcClient.userMemory.getActivities.query.mockResolvedValue([]);
       mockTrpcClient.userMemory.getContexts.query.mockResolvedValue([]);
-      mockTrpcClient.userMemory.getExperiences.query.mockResolvedValue([]);
       mockTrpcClient.userMemory.getPreferences.query.mockResolvedValue([]);
 
       const program = createProgram();
@@ -133,7 +131,6 @@ describe('memory command', () => {
         ]);
         mockTrpcClient.userMemory.getActivities.query.mockRejectedValue(error);
         mockTrpcClient.userMemory.getContexts.query.mockResolvedValue([]);
-        mockTrpcClient.userMemory.getExperiences.query.mockResolvedValue([]);
         mockTrpcClient.userMemory.getPreferences.query.mockResolvedValue([]);
         await expect(
           createProgram().parseAsync([

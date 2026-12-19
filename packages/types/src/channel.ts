@@ -6,14 +6,19 @@ import {
 import type { ChannelAgentAccessCard } from './agentAccess';
 import type { ChannelMessageKind } from './channelAsk';
 import type { ChannelMessageCredential } from './channelCredential';
+import type { ChannelPublicMember } from './channelMember';
+import type {
+  ChannelConnectorRequest,
+  ChannelDeviceGrantCard,
+  ChannelMessageSurface,
+} from './channelMessageCard';
+import type { ChannelPinnedMessage } from './channelPin';
 import type { ChannelReplyError, ChannelReplyFailureKind } from './channelReplyError';
-import type { ChannelReplyJob } from './channelView';
 import type { ChannelMessageVoice } from './channelVoice';
 import type { ContactCardType } from './contact';
 import type { BotWakeKind } from './signal';
 import { getWorkingDirEffectivePath } from './workingDir';
 
-export type * from './channelView';
 
 /**
  * Channel: a shared conversation where people and Agents talk together.
@@ -128,6 +133,13 @@ export type ChannelMemberMetadata = Record<string, unknown> & {
    * that is the Agent member's `config.muted`.
    */
   notificationsMuted?: boolean;
+  /**
+   * The member is timed out here until this ISO time, or for good when `'permanent'`: it cannot
+   * post or react, and an Agent is not woken, not even by an @mention. An admin sets and clears
+   * it; a past time has simply lapsed and needs no cleanup. Kept here, not in `config`, because a
+   * person's member row carries no config.
+   */
+  timeoutUntil?: string;
   /**
    * Worktrees per conversation branch that were dropped because their folder disappeared from
    * the device. The next worktree for that branch gets a new git branch name, since the old
@@ -372,6 +384,13 @@ export interface ChannelPublicMessageReceipt extends ChannelMessageReceipt {
  */
 export interface ChannelMessagePostedFor {
   name: string;
+  /**
+   * The conversation they asked in, whatever its visibility, so the Agent woken by a reply to the
+   * post passes it on there instead of to their direct conversation. Read only by the Agent; never
+   * sent to people's clients. Absent when they asked in their direct conversation with the Agent,
+   * which `userId` already reaches.
+   */
+  origin?: { channelId: string; threadId: string | null };
   /** Where they asked; set only when that Channel is public, so its readers can open it. */
   source?: { channelId: string; title: string; url: string };
   userId: string;
@@ -560,6 +579,24 @@ export type ChannelAgentGrantRevokeReason =
 
 export type ChannelAgentGrantMetadata = Record<string, unknown>;
 
+/**
+ * A Channel member authorizing an Agent's credential request with a private key from their own
+ * vault. The value stays in the grantor's vault and is resolved at run time.
+ * - `once`: only the run(s) answering that card's continue message; never expires.
+ * - `thread`: this Agent in this Thread, woken by any member.
+ * - `channel`: this Agent in this Channel (main timeline and its Threads), woken by any member.
+ * - `agent`: this Agent in any Channel the grantor is an active member of, woken by any member.
+ */
+export const CHANNEL_CREDENTIAL_GRANT_SCOPES = ['once', 'thread', 'channel', 'agent'] as const;
+export type ChannelCredentialGrantScope = (typeof CHANNEL_CREDENTIAL_GRANT_SCOPES)[number];
+
+/** Expiry choices for `thread` / `channel` / `agent` grants; `once` has none. */
+export const CHANNEL_CREDENTIAL_GRANT_EXPIRIES = ['7d', '30d', 'never'] as const;
+export type ChannelCredentialGrantExpiry = (typeof CHANNEL_CREDENTIAL_GRANT_EXPIRIES)[number];
+
+export type ChannelCredentialGrantRevokeReason =
+  'agent_deleted' | 'agent_removed' | 'credential_deleted' | 'credential_rotated' | 'grantor';
+
 export interface ChannelContextMessage {
   /** `id` is the actual user/Agent id, or NULL after author deletion. */
   author: { id: string | null; name: string; type: ChannelMemberActorType };
@@ -569,7 +606,7 @@ export interface ChannelContextMessage {
   fileIds?: string[];
   id: string;
   /** Set on an Agent's post made at someone's request (`metadata.postedFor`). */
-  postedFor?: Pick<ChannelMessagePostedFor, 'name' | 'userId'>;
+  postedFor?: Pick<ChannelMessagePostedFor, 'name' | 'origin' | 'userId'>;
   /** Set on a request that brings another Channel's reply back to the relaying Agent. */
   receipt?: ChannelMessageReceipt;
   replyToId?: string | null;
@@ -723,6 +760,8 @@ export interface ChannelThreadSummary {
   run: ChannelThreadRun | null;
   status: ChannelThreadStatus;
   threadId: string;
+  /** Explicit short title set on the Thread, if any. */
+  title?: string | null;
 }
 
 /** Opens a new Thread in the current Channel and gives an Agent its first request there. */
@@ -738,6 +777,19 @@ export interface ChannelCreateThreadParams {
 export interface ChannelCreatedThread {
   agent: { agentId: string; name: string };
   messageId: string;
+  threadId: string;
+  title: string;
+}
+
+/** Renames an existing Thread in the current Channel. */
+export interface ChannelRenameThreadParams {
+  /** Thread to rename (from `listThreads`); omit to rename the Thread you are answering in. */
+  threadId?: string;
+  /** New short title for the Thread. */
+  title: string;
+}
+
+export interface ChannelRenamedThread {
   threadId: string;
   title: string;
 }
@@ -964,6 +1016,12 @@ export interface ChannelListItem {
    */
   displayTitle: string;
   /**
+   * Server-computed: the caller sits in this workspace group as an external member, a person
+   * from outside the workspace a member brought in. They archive only the Threads they opened.
+   * Absent on older payloads.
+   */
+  external?: boolean;
+  /**
    * The caller hid the conversation from their list; new activity brings it back. Set by the
    * Channel list. Personal: other members never see it.
    */
@@ -1143,6 +1201,172 @@ export interface ChannelDeviceGrantItem {
 
 export interface ChannelRelayOrigin {
   channelId: string;
+  threadId: string | null;
+}
+
+/** A pending reply in the fields its status is derived from. */
+export type ChannelReplyJob = Pick<
+  ChannelPublicJob,
+  'blockedCode' | 'id' | 'memberId' | 'publicationRevoked' | 'status' | 'threadId' | 'writerHeld'
+>;
+
+export interface ChannelPublicThread {
+  /**
+   * The person who opened the Thread; an external member of the Channel may archive only the
+   * Threads they opened. Null for Threads opened before this was recorded; absent in views cached
+   * before that.
+   */
+  createdByUserId?: string | null;
+  followerMemberIds: string[];
+  id: string;
+  /**
+   * When the newest reply worth reporting as unread was posted: an Agent's acknowledgement before
+   * its run is not, so it does not mark the thread unread while its preview still shows. Null when
+   * the thread holds only acknowledgements; present under the same conditions as `lastReply`.
+   */
+  lastNewsAt?: Date | null;
+  /**
+   * The newest reply, for threads whose root is on the loaded main-timeline page. Absent in
+   * thread views and in views cached before summaries existed.
+   */
+  lastReply?: Pick<ChannelPublicMessage, 'author' | 'content' | 'createdAt' | 'id'> | null;
+  /** Replies in the thread, under the same conditions as `lastReply`. */
+  replyCount?: number;
+  rootMessageId: string;
+  rootSequence: number;
+  status: ChannelThreadStatus;
+  /** Name an Agent gave the Thread when it moved its reply there; otherwise the root names it. */
+  title?: string;
+}
+
+export interface ChannelDetail {
+  attachments: Array<{ fileType: string; id: string; name: string; size: number; url: string }>;
+  channel: ChannelListItem;
+  hasMore: boolean;
+  /**
+   * The view's jobs. A main-timeline view also carries its threads' jobs still at work (queued,
+   * running, or holding the writer); filter by `threadId` for one conversation's own.
+   */
+  jobs: ChannelPublicJob[];
+  /** False while the caller reads an open project Channel without being a member; sending joins. */
+  joined?: boolean;
+  members: ChannelPublicMember[];
+  messages: ChannelPublicMessage[];
+  /**
+   * Pinned messages on the Channel's main timeline, ordered by original message sequence ascending.
+   * Present on main-timeline views; omitted in Thread views and older servers.
+   */
+  pinnedMessages?: ChannelPinnedMessage[];
+  /**
+   * True while a shared Agent's owner reads a visitor's conversation with it: the same view, with
+   * no composer and no message actions.
+   */
+  readOnly?: boolean;
+  rootMessage: ChannelPublicMessage | null;
+  /**
+   * The person who owns the shared Agent of a `sharedAgent` conversation: the contact card a
+   * refused reply offers the visitor. Null or absent otherwise.
+   */
+  sharedAgentOwner?: ContactUserProfile | null;
+  threads: ChannelPublicThread[];
+}
+
+/**
+ * A visitor's direct conversation with a shared Agent, as its owner lists them when the share
+ * lets the owner read visitor conversations.
+ */
+export interface ShareVisitorConversation {
+  createdAt: Date;
+  /** The visitor's Channel. */
+  id: string;
+  lastMessage: ChannelLastMessage | null;
+  /** USD cost of every run in the conversation, from its run topics. */
+  totalCost: number;
+  totalTokens: number;
+  updatedAt: Date;
+  visitor: ShareVisitorIdentity;
+}
+
+/** A share visitor as the shared Agent's owner sees them. */
+export interface ShareVisitorIdentity {
+  avatar: string | null;
+  id: string;
+  name: string | null;
+}
+
+/**
+ * One run topic of a visitor's conversation with a shared Agent. A visitor's conversation spans
+ * several: a new one starts after a long pause or when the Agent's configuration changes.
+ */
+export interface ShareVisitorTopic {
+  createdAt: Date;
+  id: string;
+  /**
+   * The start of the visitor's first message. Run topics get no generated title, so this is what
+   * names one when `title` is empty.
+   */
+  preview: string | null;
+  title: string | null;
+  /** USD cost of the topic's runs. */
+  totalCost: number;
+  totalTokens: number;
+  updatedAt: Date;
+}
+
+/** A visitor's run topic with its transcript, read-only for the shared Agent's owner. */
+export interface ShareVisitorTopicDetail {
+  /** Visitor turns carry the visitor as their sender. */
+  messages: UIChatMessage[];
+  topic: ShareVisitorTopic & { agentId: string; visitor: ShareVisitorIdentity };
+}
+
+/** A visitor's run topics with a shared Agent, newest first, for its owner's sidebar. */
+export interface ShareVisitorTopicGroup {
+  topics: ShareVisitorTopic[];
+  visitor: ShareVisitorIdentity;
+}
+
+/** One attachment of a favorited message as it was when saved. The file itself may be gone since. */
+export interface ChannelMessageFavoriteAttachment {
+  fileType: string;
+  /** Picture height in pixels as uploaded; null when unknown. */
+  height: number | null;
+  id: string;
+  name: string;
+  size: number;
+  thumbhash: string | null;
+  width: number | null;
+}
+
+/**
+ * What a favorited Channel message looked like when it was saved
+ * (`channel_message_favorites.snapshot`): enough to render it without reading the Channel, which
+ * the person may have left and which, like the message, may be deleted since.
+ */
+export interface ChannelMessageFavoriteSnapshot {
+  attachments: ChannelMessageFavoriteAttachment[];
+  /** The author as the Channel named them then (its nickname chain), with their avatar. */
+  author: {
+    avatar: string | null;
+    id: string | null;
+    name: string | null;
+    type: 'agent' | 'user';
+  };
+  /**
+   * The Channel then. A direct conversation's `title` is whatever its opener stored, so name one
+   * by `agentId` (with an Agent) or `peerUserId` (the other person, relative to whoever saved it).
+   */
+  channel: { agentId: string | null; id: string; peerUserId: string | null; title: string };
+  content: string;
+  /** When the message was sent, ISO 8601. */
+  createdAt: string;
+  kind: ChannelMessageKind;
+  /**
+   * The message's metadata (cards, surfaces, voice, ...) as `channel.detail` returned it to
+   * readers then; read it the way that message's `metadata` is read.
+   */
+  metadata: Record<string, unknown>;
+  sequence: number;
   threadId: string | null;
 }
 

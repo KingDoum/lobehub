@@ -196,7 +196,8 @@ export const REVIEW_TOOL_APIS: ToolApiSpec[] = [
     parameters: obj({ proposalId: str, proposalKey: str }),
   },
   {
-    description: 'Create one user-visible self-review proposal for later approval.',
+    description:
+      'Create one user-visible self-review proposal for later approval (including skill changes and agent prompt changes).',
     maxCallsPerOperation: 3,
     name: 'createSelfReviewProposal',
     parameters: obj(

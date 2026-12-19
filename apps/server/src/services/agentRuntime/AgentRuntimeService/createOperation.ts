@@ -48,6 +48,7 @@ export type CreateOperationDeps = Pick<
   AgentRuntimeServiceContext,
   | 'acceptsArtboardWorks'
   | 'acceptsFileWorks'
+  | 'acceptsImageToolErrorCard'
   | 'agentOperationModel'
   | 'baseURL'
   | 'completionLifecycle'
@@ -69,6 +70,7 @@ export async function createOperation(
   const {
     acceptsArtboardWorks,
     acceptsFileWorks,
+    acceptsImageToolErrorCard,
     acceptsMemberRuntimeEnd,
     operationId,
     initialContext,
@@ -256,7 +258,7 @@ export async function createOperation(
       initialMessages.length,
       operationToolSet.manifestMap ? Object.keys(operationToolSet.manifestMap).length : 0,
       memories
-        ? `{contexts:${memories.contexts?.length ?? 0},experiences:${memories.experiences?.length ?? 0},preferences:${memories.preferences?.length ?? 0},identities:${memories.identities?.length ?? 0},activities:${memories.activities?.length ?? 0},persona:${memories.persona ? 'yes' : 'no'}}`
+        ? `{contexts:${memories.contexts?.length ?? 0},preferences:${memories.preferences?.length ?? 0},identities:${memories.identities?.length ?? 0},activities:${memories.activities?.length ?? 0},persona:${memories.persona ? 'yes' : 'no'}}`
         : 'none',
     );
 
@@ -273,6 +275,12 @@ export async function createOperation(
       acceptsArtboardWorks ??
       (parentOperationId && appContext?.orchestrationRole === 'member'
         ? await deps.acceptsArtboardWorks(parentOperationId)
+        : undefined);
+
+    const imageToolErrorCardAccepted =
+      acceptsImageToolErrorCard ??
+      (parentOperationId && appContext?.orchestrationRole === 'member'
+        ? await deps.acceptsImageToolErrorCard(parentOperationId)
         : undefined);
 
     // A child inherits its parent's root so the whole run tree is attributed
@@ -315,6 +323,7 @@ export async function createOperation(
     const preInitState = buildPreInitState(params, {
       artboardWorksAccepted,
       fileWorksAccepted,
+      imageToolErrorCardAccepted,
       llmExecutor,
       rootAgentId,
     });
@@ -336,6 +345,7 @@ export async function createOperation(
       deps.coordinator.createAgentOperation(
         operationId,
         {
+          acceptsImageToolErrorCard: imageToolErrorCardAccepted,
           acceptsMemberRuntimeEnd,
           mirrorToOperationId,
           modelRuntimeConfig: withoutFrozenModelFacts(modelRuntimeConfig),

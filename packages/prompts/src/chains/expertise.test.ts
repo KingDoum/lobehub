@@ -50,6 +50,7 @@ describe('chainExpertiseTopicIngestion', () => {
     expect(Object.keys(observation.properties)).not.toContain('existingCode');
     expect(observation.required).toContain('existingLessonCode');
     expect(observation.required).toContain('quote');
+    expect(observation.required).toContain('attachBasis');
   });
 
   it('keeps filtering policy, input serialization, schema, and version together', () => {
@@ -63,10 +64,18 @@ describe('chainExpertiseTopicIngestion', () => {
     expect(result.messages[0].content).toContain('domainFilter and outOfScope');
     expect(result.messages[0].content).toContain('matches=false');
     expect(result.messages[0].content).toContain('one-off fact');
+    // v4: attaching needs a named basis, a correction is never a pass, and a platform failure
+    // is not the user's fault. Fork hardening: corrections, thresholds and corrective actions.
     expect(result.messages[0].content).toContain('explicit user corrections');
     expect(result.messages[0].content).toContain('temporary counts');
     expect(result.messages[0].content).toContain('corrective action');
-    expect(result.messages[0].content).toContain('Attaching to an existing lesson is the default');
+    expect(result.messages[0].content).not.toContain(
+      'Attaching to an existing lesson is the default',
+    );
+    expect(result.messages[0].content).toContain('attachBasis');
+    expect(result.messages[0].content).toContain('A correction is never a pass');
+    expect(result.messages[0].content).toContain('failed at the platform');
+    expect(result.messages[0].content).toContain('One correction yields at most one new lesson');
     expect(result.messages[0].content).toContain(
       'existingLessonCode holds a lesson code and nothing else',
     );

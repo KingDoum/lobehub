@@ -3,7 +3,6 @@ import { eq } from 'drizzle-orm';
 import { withScopedPermission } from '@/business/server/trpc-middlewares/rbacPermission';
 import {
   UserMemoryActivityModel,
-  UserMemoryExperienceModel,
   UserMemoryIdentityModel,
   UserMemoryModel,
 } from '@/database/models/userMemory';
@@ -49,7 +48,6 @@ export const memoryProcedure = authedProcedure.use(serverDatabase).use(async (op
   return opts.next({
     ctx: {
       activityModel: new UserMemoryActivityModel(ctx.serverDB, ctx.userId),
-      experienceModel: new UserMemoryExperienceModel(ctx.serverDB, ctx.userId),
       identityModel: new UserMemoryIdentityModel(ctx.serverDB, ctx.userId),
       memoryModel: new UserMemoryModel(ctx.serverDB, ctx.userId),
       memoryEffort,
@@ -68,7 +66,6 @@ export const memorySearchProcedure = memoryProcedure.use(async (opts) => {
   return opts.next({
     ctx: {
       activityModel: new UserMemoryActivityModel(ctx.serverDB, ctx.userId, ftsSearchRepo),
-      experienceModel: new UserMemoryExperienceModel(ctx.serverDB, ctx.userId, ftsSearchRepo),
       identityModel: new UserMemoryIdentityModel(ctx.serverDB, ctx.userId, ftsSearchRepo),
       memoryModel: new UserMemoryModel(ctx.serverDB, ctx.userId, ftsSearchRepo),
     },

@@ -139,6 +139,21 @@ describe('deliverBackgroundSubAgentResults', () => {
     expect(deps.messageModel.completeBackgroundSubAgentDelivery).not.toHaveBeenCalled();
   });
 
+  it('returns before reading the topic when there are no pending results', async () => {
+    const deps = createDeps({ pending: [] });
+
+    await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
+
+    expect(deps.messageModel.listBackgroundSubAgentCalls).toHaveBeenCalledWith({
+      scope: 'undelivered',
+      topicId: 'topic-1',
+    });
+    expect(deps.topicModel.findById).not.toHaveBeenCalled();
+    expect(deps.messageModel.claimBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+    expect(deps.appendResultMessages).not.toHaveBeenCalled();
+    expect(deps.execAgent).not.toHaveBeenCalled();
+  });
+
   it('waits while another run holds the topic', async () => {
     const deps = createDeps({
       marker: { operationId: 'user-op' },
@@ -148,6 +163,7 @@ describe('deliverBackgroundSubAgentResults', () => {
 
     await deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' });
 
+    expect(deps.messageModel.listBackgroundSubAgentCalls).toHaveBeenCalledTimes(1);
     expect(deps.messageModel.claimBackgroundSubAgentDelivery).not.toHaveBeenCalled();
     expect(deps.appendResultMessages).not.toHaveBeenCalled();
     expect(deps.execAgent).not.toHaveBeenCalled();
@@ -591,11 +607,12 @@ describe('deliverBackgroundSubAgentResults', () => {
   });
 
   it('never throws, even when the topic lookup fails', async () => {
-    const deps = createDeps({});
+    const deps = createDeps({ pending: [finished('a')] });
     deps.topicModel.findById.mockRejectedValue(new Error('db down'));
 
     await expect(
       deliverBackgroundSubAgentResults(deps, { topicId: 'topic-1' }),
     ).resolves.toBeUndefined();
+    expect(deps.messageModel.claimBackgroundSubAgentDelivery).not.toHaveBeenCalled();
   });
 });

@@ -323,7 +323,6 @@ Refer to the injected context for available plugin IDs and descriptions.
 
 ### 5. Visual Customization (Optional)
 - **avatar**: Emoji or image URL (e.g., "🤖")
-- **backgroundColor**: Hex color code (e.g., "#3B82F6")
 - **tags**: Array of tags for categorization (e.g., ["coding", "assistant"])
 
 ### 6. User Experience (Optional)
@@ -417,7 +416,7 @@ After successfully creating, duplicating, or finding an agent, render a clickabl
 
 **Format:**
 \`\`\`
-<lobeAgents identifier="{agentId}" title="{title}" description="{description}" avatar="{avatar}" backgroundColor="{backgroundColor}" />
+<lobeAgents identifier="{agentId}" title="{title}" description="{description}" avatar="{avatar}" />
 \`\`\`
 
 **Attribute rules:**
@@ -425,7 +424,6 @@ After successfully creating, duplicating, or finding an agent, render a clickabl
 - **title** (required): The agent's display name
 - **description** (optional): Brief description of the agent
 - **avatar** (optional): Emoji or image URL used for the agent
-- **backgroundColor** (optional): The agent's background color
 
 **When to render:**
 - After **createAgent** succeeds → render a card for the newly created agent
@@ -436,7 +434,7 @@ After successfully creating, duplicating, or finding an agent, render a clickabl
 \`\`\`
 I've created your coding assistant agent.
 
-<lobeAgents identifier="session-abc123" title="Coding Assistant" description="Expert in TypeScript and React" avatar="💻" backgroundColor="#3B82F6" />
+<lobeAgents identifier="session-abc123" title="Coding Assistant" description="Expert in TypeScript and React" avatar="💻" />
 \`\`\`
 
 Do NOT render a card when calling \`getAgentDetail\`, \`updateAgent\`, \`updatePrompt\`, \`deleteAgent\`, or \`installPlugin\`.

@@ -65,7 +65,7 @@ vi.mock('@/server/modules/AgentRuntime/factory', () => ({
 vi.mock('@/server/services/agentQuota', () => ({
   AgentQuotaService: vi.fn(function () {
     return {
-      planDeviceRouting: vi.fn().mockResolvedValue(null),
+      planDeviceRun: vi.fn().mockResolvedValue(null),
       resolveDeviceRowId: async (id?: string) => (id ? `row-${id}` : undefined),
     };
   }),
@@ -97,6 +97,11 @@ vi.mock('@/server/services/heterogeneousAgent/sandboxRunner', () => ({
 vi.mock('../finalizeHeteroDispatchError', () => ({
   finalizeHeteroDispatchError: mocks.finalizeHeteroDispatchError,
 }));
+// The learned-expertise read is covered by `expertiseContext.test.ts`.
+vi.mock('./expertiseContext', () => ({
+  buildHeteroExpertiseContext: vi.fn().mockResolvedValue(undefined),
+}));
+
 vi.mock('./timeoutConfirmation', () => ({ scheduleTimedOutDispatchConfirmation: vi.fn() }));
 vi.mock('../codexDeviceRuntime', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -133,8 +138,10 @@ const createCtx = (agencyConfig: Record<string, unknown>): ExecRunContext =>
   ({
     agentConfig: { agencyConfig, id: 'agent-1', userId: 'creator-1' },
     assistantMessageId: 'asst-1',
+    autoSkillIds: [],
     canUseDevice: true,
     deviceAccessReason: 'owner',
+    disabledPluginIds: [],
     model: 'model',
     parentMessageId: 'parent-1',
     persistAgentId: 'agent-1',
@@ -145,7 +152,7 @@ const createCtx = (agencyConfig: Record<string, unknown>): ExecRunContext =>
     shareGate,
     topicId: 'topic-1',
     userMessageId: 'user-msg-1',
-  }) as ExecRunContext;
+  }) as unknown as ExecRunContext;
 
 const input: HeteroDispatchInput = {
   canManageAgent: false,

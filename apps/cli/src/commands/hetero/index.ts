@@ -1,7 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { createWriteStream } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { HETERO_PERSONAL_MEMORY_TOOLS_TAG } from '@lobechat/const';
@@ -21,10 +19,7 @@ import {
   type PiRpcStartupControl,
   preparePiRpcInput,
 } from '@lobechat/heterogeneous-agents/rpc';
-import type {
-  AgentStreamEvent,
-  UploadHeterogeneousImage,
-} from '@lobechat/heterogeneous-agents/spawn';
+import type { UploadHeterogeneousImage } from '@lobechat/heterogeneous-agents/spawn';
 import {
   classifyHeteroProcessFailure,
   CODEX_LOBEHUB_MCP_URL_ENV,
@@ -49,12 +44,22 @@ import { createLocalTraceStore } from '../../utils/traceStore';
 import { createServerIngester, errorTail, TrpcIngestSink } from '../../utils/TrpcIngestSink';
 import type { HeteroCliArgumentOptions } from './buildExtraArgs';
 import { buildExtraArgs } from './buildExtraArgs';
+import type { CallerToolBridge } from '@lobechat/heterogeneous-agents/builtinMcp';
 import type { AskUserMcpLifecycle } from './builtinMcp';
+import {
+  callerToolSpawnArgs,
+  callerToolSpawnEnv,
+  type CallerToolResponseData,
+  resolveCallerToolResponse,
+  supportsCallerTools,
+} from './callerTools';
 import { dispatchedModeSpawnOptions } from './dispatchedModes';
 import { exitIfStartupCancelled, withHeteroMcpLifecycle } from './execLifecycle';
 import { buildAgentProcessEnv } from './processEnv';
 import { type ResolvedPrompt, resolvePrompt } from './prompt';
+import { RawStreamDump } from './rawStreamDump';
 import { isMissingGrokResumeSession, looksLikeNeedsRetryWithoutResume } from './resumeRetry';
+import { reportRoutedAccount } from './routedAccount';
 import { isSelfInterruptedEnd, resolveRunOutcome } from './runOutcome';
 
 const DSH_AGENT_TYPE = 'deepseek-harness';
@@ -90,7 +95,7 @@ const spawnRuntimeRegistry: Partial<
     createPiRpcAgentHandle({
       ...(await preparePiRpcInput(spawnOpts.prompt, {
         args: spawnOpts.extraArgs ?? [],
-        lobeHubContext: !!spawnOpts.env?.LOBEHUB_TOPIC_ID,
+        lobeHubContext: !!spawnOpts.env?.LOBEHUB_TOPIC_ID && spawnOpts.lobeHubCli !== false,
       })),
       commandPath: spawnOpts.command!,
       cwd: spawnOpts.cwd ?? process.cwd(),
@@ -129,6 +134,7 @@ const spawnAgentOrRuntime = (
       operationId: spawnOpts.operationId,
       prompt: spawnOpts.prompt,
       resumeSessionId: spawnOpts.resumeSessionId,
+      uploadImage: spawnOpts.uploadImage,
     });
   const runtimeFactory = spawnRuntimeRegistry[spawnOpts.agentType as LocalHeterogeneousAgentType];
   if (runtimeFactory) return runtimeFactory(spawnOpts, { onRawStdout, onStartupControl });
@@ -170,77 +176,6 @@ interface ExecOptions extends HeteroCliArgumentOptions {
 
 const collectImage = (value: string, previous: string[] = []): string[] => [...previous, value];
 const collectAgentArg = (value: string, previous: string[] = []): string[] => [...previous, value];
-
-interface RawStreamDumpAttempt {
-  /** Flush + close both file streams. Resolves once the bytes are on disk. */
-  close: () => Promise<void>;
-  writeStderr: (chunk: Buffer) => void;
-  writeStdout: (chunk: Buffer) => void;
-}
-
-/**
- * Persists the agent process's RAW stdout/stderr — the untouched stream-json,
- * BEFORE the adapter — to disk for post-hoc debugging. The adapted/ingested
- * view can't tell a CC-side empty `tool_result` apart from an adapter
- * extraction bug; the raw dump can.
- *
- * Enabled via `lh hetero exec --raw-dump <dir>`. Each exec gets its own
- * `<dir>/<timestamp>-<operationId>/` session folder; each spawn attempt (the
- * resume retry is a second attempt) writes `<label>.stdout.jsonl` /
- * `<label>.stderr.log`. Fully best-effort: any dump failure is logged and
- * swallowed so it never affects the run or its exit code.
- *
- * Future: the server-side sandbox runner (`spawnHeteroSandbox`) and the
- * desktop device path (`spawnLhHeteroExec`) can pass `--raw-dump` pointing at
- * a collectable location to capture remote runs the same way.
- */
-class RawStreamDump {
-  private constructor(private readonly dir: string) {}
-
-  static async create(
-    root: string,
-    operationId: string,
-    meta: Record<string, unknown>,
-  ): Promise<RawStreamDump | undefined> {
-    try {
-      const safeTs = new Date().toISOString().replaceAll(/[.:]/g, '-');
-      const dir = path.join(path.resolve(root), `${safeTs}-${operationId}`);
-      await mkdir(dir, { recursive: true });
-      await writeFile(
-        path.join(dir, 'meta.json'),
-        `${JSON.stringify({ ...meta, operationId, startedAt: new Date().toISOString() }, null, 2)}\n`,
-      );
-      log.info(`Raw stream dump enabled → ${dir}`);
-      return new RawStreamDump(dir);
-    } catch (err) {
-      log.warn(
-        `Failed to initialize raw stream dump: ${err instanceof Error ? err.message : String(err)}`,
-      );
-      return undefined;
-    }
-  }
-
-  openAttempt(label: string): RawStreamDumpAttempt {
-    const stdout = createWriteStream(path.join(this.dir, `${label}.stdout.jsonl`));
-    const stderr = createWriteStream(path.join(this.dir, `${label}.stderr.log`));
-    // A failed dump write must never crash the run — drop write errors.
-    stdout.on('error', () => {});
-    stderr.on('error', () => {});
-    return {
-      close: () =>
-        Promise.all([
-          new Promise<void>((resolve) => stdout.end(() => resolve())),
-          new Promise<void>((resolve) => stderr.end(() => resolve())),
-        ]).then(() => undefined),
-      writeStderr: (chunk: Buffer) => {
-        stderr.write(chunk);
-      },
-      writeStdout: (chunk: Buffer) => {
-        stdout.write(chunk);
-      },
-    };
-  }
-}
 
 const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle): Promise<void> => {
   if (!SUPPORTED_AGENT_TYPES.has(options.type)) {
@@ -335,6 +270,7 @@ const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle):
   let uploadImage: UploadHeterogeneousImage | undefined;
   if (serverIngest) {
     const client = await getTrpcClient();
+    reportRoutedAccount(client, operationId);
     sink = new TrpcIngestSink(
       client,
       agentType,
@@ -367,7 +303,7 @@ const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle):
     serverIngester && operationId
       ? createOperationHeartbeat({
           operationId,
-          push: (event) => serverIngester.push(event),
+          send: (event) => serverIngester.heartbeat(event),
         })
       : undefined;
 
@@ -410,7 +346,7 @@ const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle):
     abortForIngestLoss = (error) => {
       if (ingestLoss) return;
       ingestLoss = error;
-      log.error('Server is discarding this run output, stopping the agent:', error.message);
+      log.error('This run output can no longer be uploaded, stopping the agent:', error.message);
       void session?.dispose().catch(() => {});
     };
 
@@ -502,6 +438,12 @@ const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle):
     throw new TypeError(`Unsupported CLI-backed heterogeneous agent type: ${agentType}`);
   }
 
+  if (!supportsCallerTools(agentType, resolved)) {
+    throw new Error(
+      `Caller tools and builtinTools 'none' are not supported on ${agentType} agents yet`,
+    );
+  }
+
   // ─── AskUserQuestion MCP — remote Human-in-the-loop ────────────────────────
   //
   // MCP-delegated asks use the desktop's AskUserBridge. Requests flow through
@@ -511,6 +453,7 @@ const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle):
   const sleep = (ms: number) => askMcpLifecycle.waitForPolling(ms);
   let askBridge: AskUserBridge | undefined;
   let askMcpConfigPath: string | undefined;
+  let callerToolBridge: CallerToolBridge | undefined;
   let codexMcpUrl: string | undefined;
   let startupCancellation: NodeJS.Signals | undefined;
   const mcpAskUserProvider =
@@ -535,10 +478,15 @@ const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle):
       askMcpLifecycle.listenForSignals((signal) => {
         startupCancellation = signal;
       });
-      const started = await askMcpLifecycle.start(operationId, mcpAskUserProvider);
+      const started = await askMcpLifecycle.start(operationId, mcpAskUserProvider, {
+        builtinTools: resolved.builtinTools,
+        callerTools: resolved.callerTools,
+        emit: (event) => serverIngester!.push(event),
+      });
       await exitIfStartupCancelled(askMcpLifecycle, startupCancellation);
       askBridge = started.bridge;
       askMcpConfigPath = started.configPath;
+      callerToolBridge = started.callerToolBridge;
       if (mcpAskUserProvider === 'codex') codexMcpUrl = started.mcpUrl;
     }
 
@@ -565,17 +513,32 @@ const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle):
         // bridge timeout. Unknown/stale tool ids are harmless (`resolve` no-ops).
         let lastEventId = '0-0';
         while (!askMcpLifecycle.pollingSignal.aborted) {
-          if (askBridge!.pendingCount === 0) {
+          if (askBridge!.pendingCount + (callerToolBridge?.pendingCount ?? 0) === 0) {
             await sleep(200);
             continue;
           }
           try {
             const res = await client.aiAgent.waitInterventionResponse.query(
-              { lastEventId, operationId },
+              {
+                lastEventId,
+                operationId,
+                ...(callerToolBridge && {
+                  types: ['agent_intervention_response', 'caller_tool_response'],
+                }),
+              },
               { signal: askMcpLifecycle.pollingSignal },
             );
             lastEventId = res.lastEventId;
             for (const event of res.events) {
+              if (event.type === 'caller_tool_response') {
+                if (callerToolBridge) {
+                  await resolveCallerToolResponse(
+                    callerToolBridge,
+                    event.data as CallerToolResponseData,
+                  );
+                }
+                continue;
+              }
               const data = event.data as {
                 cancelReason?: 'session_ended' | 'timeout' | 'user_cancelled';
                 cancelled?: boolean;
@@ -591,7 +554,8 @@ const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle):
                 resolutionRequestId: data.resolutionRequestId,
               });
             }
-          } catch {
+          } catch (err) {
+            if (askMcpLifecycle.pollingSignal.aborted) break;
             // Transient (server hiccup / token refresh) — back off and retry.
             // The bridge's 10-min timeout still bounds the overall wait.
             await sleep(1000);
@@ -761,7 +725,7 @@ const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle):
     abortForIngestLoss = (error) => {
       if (ingestLoss) return;
       ingestLoss = error;
-      log.error('Server is discarding this run output, stopping the agent:', error.message);
+      log.error('This run output can no longer be uploaded, stopping the agent:', error.message);
       applyCancellation('SIGTERM');
     };
     abortForCredentialStop = () => applyCancellation('SIGTERM');
@@ -994,6 +958,7 @@ const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle):
     ...(buildExtraArgs(options) ?? []),
     // Point the supported CLI at the lobe_cc AskUserQuestion MCP server we just mounted.
     ...(askMcpConfigPath ? ['--mcp-config', askMcpConfigPath] : []),
+    ...callerToolSpawnArgs(options.type, resolved),
   ];
   // Resolve the CLI binary once, up front, and reuse it for both the initial
   // run and the resume-retry. For each provider's default bare command
@@ -1001,13 +966,16 @@ const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle):
   // a broken `codex` shim shadows PATH — so sandbox/terminal runs no longer
   // ENOENT on a stale global install. Custom commands are used verbatim.
   const resolvedCommand = await resolveHeteroSpawnCommand(agentType, options.command);
+  const processEnv = buildAgentProcessEnv({
+    operationId: serverIngest ? operationId : undefined,
+    pathEnv: resolvedCommand.pathEnv,
+    topicId: options.topic,
+  });
+  const toolEnv = callerToolSpawnEnv(options.type, resolved);
   const commandEnv = {
-    ...buildAgentProcessEnv({
-      operationId: serverIngest ? operationId : undefined,
-      pathEnv: resolvedCommand.pathEnv,
-      topicId: options.topic,
-    }),
+    ...processEnv,
     ...(codexMcpUrl ? { [CODEX_LOBEHUB_MCP_URL_ENV]: codexMcpUrl } : {}),
+    ...toolEnv,
   };
   const commandEnvOrUndefined = Object.keys(commandEnv).length > 0 ? commandEnv : undefined;
   const spawnOptions = {

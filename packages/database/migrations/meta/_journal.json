@@ -1698,8 +1698,64 @@
     {
       "idx": 242,
       "version": "7",
-      "when": 1797415530576,
-      "tag": "0242_channel_job_recovery",
+      "when": 1797415530577,
+      "tag": "0242_topics_add_visibility",
+      "breakpoints": true
+    },
+    {
+      "idx": 243,
+      "version": "7",
+      "when": 1797415530578,
+      "tag": "0243_channel_threads_created_by",
+      "breakpoints": true
+    },
+    {
+      "idx": 244,
+      "version": "7",
+      "when": 1797415530579,
+      "tag": "0244_channel_credential_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 245,
+      "version": "7",
+      "when": 1797415530580,
+      "tag": "0245_device_exec_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 246,
+      "version": "7",
+      "when": 1797415530581,
+      "tag": "0246_query_lookup_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 247,
+      "version": "7",
+      "when": 1797415530582,
+      "tag": "0247_flowery_falcon",
+      "breakpoints": true
+    },
+    {
+      "idx": 248,
+      "version": "7",
+      "when": 1797415530583,
+      "tag": "0248_legal_lila_cheney",
+      "breakpoints": true
+    },
+    {
+      "idx": 249,
+      "version": "7",
+      "when": 1797415530584,
+      "tag": "0249_topic_analyses_add_review",
+      "breakpoints": true
+    },
+    {
+      "idx": 9000,
+      "version": "7",
+      "when": 1797415530585,
+      "tag": "9000_channel_job_recovery",
       "breakpoints": true
     }
   ],

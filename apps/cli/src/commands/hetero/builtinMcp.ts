@@ -6,8 +6,11 @@ import path from 'node:path';
 import { AskUserBridge } from '@lobechat/heterogeneous-agents/askUser';
 import {
   buildLobeHubMcpTools,
+  CallerToolBridge,
   LobeBuiltinMcpServer,
 } from '@lobechat/heterogeneous-agents/builtinMcp';
+import type { AgentStreamEvent } from '@lobechat/heterogeneous-agents/spawn';
+import type { HeteroBuiltinTools, HeteroCallerTool } from '@lobechat/types';
 
 import { getTrpcClient } from '../../api/client';
 
@@ -17,9 +20,16 @@ import { getTrpcClient } from '../../api/client';
  * operation token. File-configured harnesses receive a `--mcp-config` path; Codex receives
  * the same URL through its request-scoped `-c mcp_servers.lobe_cc.url` override.
  */
+type CallerToolOptions = {
+  builtinTools?: HeteroBuiltinTools;
+  callerTools?: HeteroCallerTool[];
+  emit: (event: AgentStreamEvent) => void;
+};
+
 export const startLobeCcMcpServer = async (
   operationId: string,
   provider: 'claude-code' | 'codex' | 'qoder',
+  callerToolOptions?: CallerToolOptions,
 ) => {
   const server = new LobeBuiltinMcpServer({
     extraTools: buildLobeHubMcpTools({
@@ -30,6 +40,9 @@ export const startLobeCcMcpServer = async (
     }),
   });
   await server.start();
+  const callerToolBridge = callerToolOptions?.callerTools?.length
+    ? new CallerToolBridge(operationId, { emit: callerToolOptions.emit })
+    : undefined;
   const bridge = new AskUserBridge(operationId, { identifier: provider, provider });
   const configPath =
     provider === 'codex' ? undefined : path.join(os.tmpdir(), `lobe-cc-mcp-${operationId}.json`);
@@ -65,7 +78,11 @@ export const startLobeCcMcpServer = async (
   };
 
   try {
-    server.registerOperation(operationId, bridge);
+    server.registerOperation(operationId, bridge, {
+      builtinTools: callerToolOptions?.builtinTools,
+      callerToolBridge,
+      callerTools: callerToolOptions?.callerTools,
+    });
     registered = true;
     process.once('exit', onProcessExit);
     const mcpUrl = server.urlForOperation(operationId);
@@ -80,7 +97,7 @@ export const startLobeCcMcpServer = async (
         'utf8',
       );
     }
-    return { bridge, cleanup, configPath, mcpUrl, server };
+    return { bridge, callerToolBridge, cleanup, configPath, mcpUrl, server };
   } catch (error) {
     await cleanup();
     throw error;
@@ -151,11 +168,15 @@ export class AskUserMcpLifecycle {
     void this.dispose().catch(() => {});
   };
 
-  start = async (operationId: string, provider: 'claude-code' | 'codex' | 'qoder') => {
+  start = async (
+    operationId: string,
+    provider: 'claude-code' | 'codex' | 'qoder',
+    callerToolOptions?: CallerToolOptions,
+  ) => {
     if (this.cleanup || this.starting) {
       throw new Error('AskUserQuestion MCP lifecycle is already active');
     }
-    const starting = this.startServer(operationId, provider);
+    const starting = this.startServer(operationId, provider, callerToolOptions);
     this.starting = starting;
     try {
       const started = await starting;

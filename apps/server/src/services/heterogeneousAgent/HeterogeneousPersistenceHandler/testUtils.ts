@@ -58,6 +58,8 @@ export const createHarness = (params: {
   topicAgentId?: string | null;
   topicId: string;
   threadId?: string;
+  userId?: string;
+  workspaceId?: string;
 }) => {
   let nextMsgIdSeq = 0;
   const messages = new Map<string, FakeMessage>();
@@ -230,6 +232,8 @@ export const createHarness = (params: {
     shouldPersistHeteroSession: params.shouldPersistHeteroSession,
     threadModel: threadModel as any,
     topicModel: topicModel as any,
+    userId: params.userId,
+    workspaceId: params.workspaceId,
   });
 
   return { handler, messageModel, messages, threadModel, threads, topicModel };

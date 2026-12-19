@@ -20,7 +20,6 @@ import {
   UserMemoryActivityModel,
   UserMemoryContextModel,
   UserMemoryContextStoryModel,
-  UserMemoryExperienceModel,
   UserMemoryIdentityModel,
   UserMemoryModel,
   UserMemoryPreferenceModel,
@@ -59,7 +58,6 @@ const userMemoryProcedure = wsCompatProcedure.use(serverDatabase).use(async (opt
       asyncTaskModel: new AsyncTaskModel(ctx.serverDB, ctx.userId, wsId),
       contextModel: new UserMemoryContextModel(ctx.serverDB, ctx.userId),
       contextStoryModel: new UserMemoryContextStoryModel(ctx.serverDB, ctx.userId),
-      experienceModel: new UserMemoryExperienceModel(ctx.serverDB, ctx.userId),
       identityModel: new UserMemoryIdentityModel(ctx.serverDB, ctx.userId),
       personaModel: new UserPersonaModel(ctx.serverDB, ctx.userId),
       preferenceModel: new UserMemoryPreferenceModel(ctx.serverDB, ctx.userId),
@@ -160,13 +158,6 @@ export const userMemoryRouter = router({
       return ctx.contextModel.delete(input.id);
     }),
 
-  // ============ Experience CRUD ============
-  deleteExperience: userMemoryWriteProcedure
-    .input(z.object({ id: z.string() }))
-    .mutation(async ({ ctx, input }) => {
-      return ctx.experienceModel.delete(input.id);
-    }),
-
   deleteIdentity: userMemoryWriteProcedure
     .input(z.object({ id: z.string() }))
     .mutation(async ({ ctx, input }) => {
@@ -199,10 +190,6 @@ export const userMemoryRouter = router({
     .query(async ({ ctx, input }) => {
       return ctx.contextStoryModel.getStory(input.id);
     }),
-
-  getExperiences: userMemoryProcedure.query(async ({ ctx }) => {
-    return ctx.userMemoryModel.searchExperiences({});
-  }),
 
   getIdentities: userMemoryProcedure.query(async ({ ctx }) => {
     return ctx.userMemoryModel.getAllIdentities();
@@ -514,21 +501,6 @@ export const userMemoryRouter = router({
     )
     .mutation(async ({ ctx, input }) => {
       return ctx.contextModel.update(input.id, input.data);
-    }),
-
-  updateExperience: userMemoryWriteProcedure
-    .input(
-      z.object({
-        data: z.object({
-          action: z.string().optional(),
-          keyLearning: z.string().optional(),
-          situation: z.string().optional(),
-        }),
-        id: z.string(),
-      }),
-    )
-    .mutation(async ({ ctx, input }) => {
-      return ctx.experienceModel.update(input.id, input.data);
     }),
 
   updateIdentity: userMemoryWriteProcedure
