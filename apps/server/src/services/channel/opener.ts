@@ -1,7 +1,7 @@
 import { DEFAULT_MINI_MODEL, DEFAULT_MINI_PROVIDER } from '@lobechat/business-const';
 import { TRACING_SCENARIOS } from '@lobechat/const';
 import type { TracingOptions } from '@lobechat/llm-generation-tracing';
-import type { GenerateObjectPayload, ModelRuntime } from '@lobechat/model-runtime';
+import type { GenerateObjectPayload, ModelRuntime, OnFinishData } from '@lobechat/model-runtime';
 import {
   chainChannelReplyOpener,
   CHANNEL_REPLY_OPENER_JSON_SCHEMA,
@@ -65,6 +65,15 @@ const NESTED_ACK = /"ack"\s*:\s*"((?:[^"\\]|\\.)*)"/;
 
 /** An acknowledgement says something only with a letter or digit in it, in any script. */
 const HAS_WORDS = /[\p{L}\p{N}]/u;
+
+const isStructuredOutputError = (error: unknown) =>
+  error instanceof Error && error.name === 'StructuredOutputError';
+
+const parseOpeningAnswer = (text: string) => {
+  const trimmed = text.trim();
+  const fenced = /^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i.exec(trimmed);
+  return OpenerSchema.parse(JSON.parse(fenced?.[1] ?? trimmed));
+};
 
 /**
  * The sentence to post, from the model's `ack`. A model sometimes writes its whole answer, JSON and
@@ -160,24 +169,65 @@ export const createChannelReplyOpener = ({
     const runtime = await getRuntime();
     const { messages } = chainChannelReplyOpener(input);
 
-    const result = await runtime.generateObject(
-      {
-        messages: messages as GenerateObjectPayload['messages'],
-        model,
-        schema: CHANNEL_REPLY_OPENER_JSON_SCHEMA,
-      },
-      {
-        metadata: { ...(channelId && { channelId }), trigger: 'channel' },
-        signal: abortSignal,
-        tracing: {
-          agentId,
-          promptVersion: CHANNEL_REPLY_OPENER_PROMPT_VERSION,
-          scenario: TRACING_SCENARIOS.ChannelReplyOpener,
-          schemaName: CHANNEL_REPLY_OPENER_JSON_SCHEMA.name,
-        } satisfies TracingOptions,
-      },
-    );
+    const metadata = { ...(channelId && { channelId }), trigger: 'channel' } as const;
+    const tracing = {
+      agentId,
+      promptVersion: CHANNEL_REPLY_OPENER_PROMPT_VERSION,
+      scenario: TRACING_SCENARIOS.ChannelReplyOpener,
+      schemaName: CHANNEL_REPLY_OPENER_JSON_SCHEMA.name,
+    } satisfies TracingOptions;
 
-    return normalizeChannelReplyOpening(OpenerSchema.parse(result), input);
+    try {
+      const result = await runtime.generateObject(
+        {
+          messages: messages as GenerateObjectPayload['messages'],
+          model,
+          schema: CHANNEL_REPLY_OPENER_JSON_SCHEMA,
+        },
+        { metadata, signal: abortSignal, tracing },
+      );
+
+      return normalizeChannelReplyOpening(OpenerSchema.parse(result), input);
+    } catch (error) {
+      if (!isStructuredOutputError(error)) throw error;
+
+      // Some models exposed through tool-based structured output answer the prompt but cannot
+      // produce the synthetic tool call. Ask the same model for the same JSON as ordinary text.
+      // A second failure still reaches the caller and degrades to an inline reply.
+      const [system, ...conversation] = messages;
+      let final: OnFinishData | undefined;
+      let streamError: unknown;
+      const response = await runtime.chat(
+        {
+          messages: [
+            {
+              ...system,
+              content: `${system.content}\n\nJSON schema:\n${JSON.stringify(CHANNEL_REPLY_OPENER_JSON_SCHEMA.schema)}`,
+            },
+            ...conversation,
+          ] as GenerateObjectPayload['messages'],
+          model,
+          stream: true,
+        },
+        {
+          callback: {
+            onError: (cause) => {
+              streamError = cause;
+            },
+            onFinal: (data) => {
+              final = data;
+            },
+          },
+          metadata,
+          signal: abortSignal,
+        },
+      );
+      await response.body?.pipeTo(new WritableStream());
+      if (streamError ?? final?.error) throw streamError ?? final!.error;
+      if (!final)
+        throw new Error('The model stream ended without a final result', { cause: error });
+
+      return normalizeChannelReplyOpening(parseOpeningAnswer(final.text), input);
+    }
   };
 };

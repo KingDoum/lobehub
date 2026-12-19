@@ -89,6 +89,8 @@ scripts/lh-custom/install.sh \
 - 最后才用同目录临时链接原子替换 `~/.local/bin/lh-custom`，不调用或替换官方全局 `lh`，也不修改 PATH、登录态或服务启动配置。
 - 包的运行依赖仍需从 npm 获取；该安装流程不承诺离线安装。
 
+正式安装使用独立构建的版本包。`scripts/lh-custom/source.sh` 只用于开发排查，直接从工作区运行的源码入口不得配置为长期使用的生产入口。CLI 的 JavaScript 运行依赖会打入单文件供桌面嵌入式入口使用；`Build custom CLI` 工作流会在无 `node_modules` 的临时目录检查版本与 `channel inspect --help`。
+
 归档保留期过后，已安装目录仍可用于回退，但不要把旧 artifact 当成新的可信下载来源。
 
 ## 8. 定制 CLI：回退与服务端兼容

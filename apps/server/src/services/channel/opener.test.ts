@@ -2,6 +2,7 @@
 import { createChannelReplyOpener, normalizeChannelReplyOpening } from './opener';
 
 const mockGenerateObject = vi.hoisted(() => vi.fn());
+const mockChat = vi.hoisted(() => vi.fn());
 const mockInit = vi.hoisted(() => vi.fn());
 vi.mock('@/server/modules/ModelRuntime', () => ({ initModelRuntimeFromDB: mockInit }));
 
@@ -17,7 +18,7 @@ const threads = [{ label: 'T1', title: '表情包实现方案' }, { label: 'T2' 
 describe('createChannelReplyOpener', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockInit.mockResolvedValue({ generateObject: mockGenerateObject });
+    mockInit.mockResolvedValue({ chat: mockChat, generateObject: mockGenerateObject });
   });
 
   it('goes through generateObject under the channel_reply_opener tracing scenario', async () => {
@@ -63,6 +64,78 @@ describe('createChannelReplyOpener', () => {
         new AbortController().signal,
       ),
     ).rejects.toThrow();
+  });
+
+  it('falls back to ordinary text when a model cannot produce structured output', async () => {
+    const structuredError = new Error('no tool calls returned');
+    structuredError.name = 'StructuredOutputError';
+    mockGenerateObject.mockRejectedValue(structuredError);
+    mockChat.mockImplementation(async (_payload, options) => {
+      return {
+        body: new ReadableStream(
+          {
+            pull(controller) {
+              options.callback.onFinal({
+                text: '```json\n{"acknowledge":true,"ack":"收到，我来查。","placement":"channel","title":"","thread":""}\n```',
+              });
+              controller.close();
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+      };
+    });
+    const abort = new AbortController();
+
+    const opening = await createChannelReplyOpener({ db: {} as never, userId: 'u1' })(
+      { canOpenThread: true, message: '查一下这个问题' },
+      abort.signal,
+    );
+
+    expect(opening).toEqual({ ack: '收到，我来查。', placement: 'channel' });
+    const [payload, options] = mockChat.mock.calls[0];
+    expect(payload.model).toBe(mockGenerateObject.mock.calls[0][0].model);
+    expect(payload.messages[0].content).toContain('"placement"');
+    expect(options.metadata).toEqual({ trigger: 'channel' });
+    expect(options.signal).toBe(abort.signal);
+  });
+
+  it('rejects when the ordinary-text stream reports an error', async () => {
+    const structuredError = new Error('no tool calls returned');
+    structuredError.name = 'StructuredOutputError';
+    const streamError = new Error('stream interrupted');
+    mockGenerateObject.mockRejectedValue(structuredError);
+    mockChat.mockImplementation(async (_payload, options) => ({
+      body: new ReadableStream(
+        {
+          pull(controller) {
+            options.callback.onError(streamError);
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+    }));
+
+    await expect(
+      createChannelReplyOpener({ db: {} as never, userId: 'u1' })(
+        { canOpenThread: true, message: '查一下这个问题' },
+        new AbortController().signal,
+      ),
+    ).rejects.toBe(streamError);
+  });
+
+  it('does not retry an ordinary model failure as plain text', async () => {
+    const failure = new Error('provider unavailable');
+    mockGenerateObject.mockRejectedValue(failure);
+
+    await expect(
+      createChannelReplyOpener({ db: {} as never, userId: 'u1' })(
+        { canOpenThread: true, message: '查一下这个问题' },
+        new AbortController().signal,
+      ),
+    ).rejects.toBe(failure);
+    expect(mockChat).not.toHaveBeenCalled();
   });
 });
 

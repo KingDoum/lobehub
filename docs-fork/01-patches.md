@@ -68,7 +68,7 @@
 | 常量 | 上游默认（v2.3.7 / v2.3.9） | 本 fork | 不改会怎样 |
 |-|-|-|-|
 | `DEFAULT_CHANNEL_ROUTING_MODEL` / `_PROVIDER` | `jev-1.14.0` / `typesafe`（v2.3.9 仍未变） | `deepseek-flash` / `newapi` | 云版专用决策模型，自部署无此 provider → 频道消息 `400 matched user group has no available model instance`，`routing_status=unassigned` |
-| `DEFAULT_MINI_MODEL` / `_PROVIDER` | `gpt-5.6-luna` / `openai`（v2.3.9 改为 `lobebase`） | `deepseek-flash` / `newapi` | 本部署 `ai_providers` 里 `openai` 是 `enabled=false`，频道开场白/错误摘要走 `generateObject` 会失败 |
+| `DEFAULT_MINI_MODEL` / `_PROVIDER` | `gpt-5.6-luna` / `openai`（v2.3.9 改为 `lobebase`） | `deepseek-flash` / `newapi` | 本部署 `ai_providers` 里 `openai` 是 `enabled=false`；`newapi` 的频道开场白工具调用会返回 `StructuredOutputError`，开场器随后用同一模型读取普通文本 JSON |
 
 ⚠️ `DEFAULT_MODEL` / `DEFAULT_PROVIDER`（`deepseek-v4-flash` / `deepseek`）**不是本 fork 的补丁**，是 v2.3.7 上游原值；
 v2.3.9 上游把它改成了 `deepseek-flash` / `lobebase`（LobeBase 是官方网关，需要 lobebase.com 的 key）。
@@ -623,7 +623,7 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 NAS 上 Agent 继续调用 `lh`，只在具备会话标识的 zsh 中把明确列出的频道写命令和帮助切到用户目录的 `lh-custom`；其他命令继续走官方全局 `lh`。该补丁不修改全局程序、登录态、PATH 或服务启动配置。
 
 - `scripts/lh-custom/agent.zsh` 在加载和每次调用时检查 `LOBEHUB_AGENT_ID`、`LOBEHUB_OPERATION_ID`，用隔离的数组匹配固定命令清单。清单缺失、损坏或校验器无输出时阻止频道操作；命中入口缺失、不可执行或为目录时返回非零。写命令只启动一次并原样透传参数、标准流和退出码。
-- `channel-commands` 是唯一命令清单，`validate-command-list.sh` 校验摘要。`pack.sh` 只从干净提交打包已构建产物，固定 Node 下限和 pnpm 完整性版本，检查归档白名单、运行时版本、依赖和手册，生成 tgz 与 `SHA256SUMS`。手动工作流在源码外生成并冻结本次构建锁，记录锁摘要、完整提交号、包版本和七组帮助/手册检查。
+- `channel-commands` 是唯一命令清单，`validate-command-list.sh` 校验摘要。`pack.sh` 只从干净提交打包已构建产物，固定 Node 下限和 pnpm 完整性版本，检查归档白名单、运行时版本、依赖和手册，生成 tgz 与 `SHA256SUMS`。无原生二进制的 JavaScript 依赖（`shell-quote`、`ws`）强制打入 CLI 单文件；手动工作流在无 `node_modules` 的临时目录验证嵌入式入口，再于源码外生成并冻结本次构建锁，记录锁摘要、完整提交号、包版本和七组帮助/手册检查。
 - `install.sh` 用 GitHub API 完整分页并核对 `total_count`，校验手动成功运行、可信工作流、目标提交、唯一 artifact 名及 GitHub 计算的 zip 摘要；验证包内容、Node 版本和安装后的运行时、七组帮助/手册后才原子替换 `~/.local/bin/lh-custom`。`rollback.sh` 可在当前版本损坏时恢复保存的链接或文件，受管归属按原始链接与安装记录独立判断，即使整个旧 release 目录缺失也不降级为可变来源；受管目标先验路径和有效 SHA 再执行，记录或 SHA 不可核实时不接受同路径新文件。普通源码启动器的版本漂移会明确警告；首次安装无旧入口时要求先关闭分流再显式移除。
 - 文件：`scripts/lh-custom/{agent.zsh,agent.test.zsh,channel-commands,validate-command-list.sh,pack.sh,pack.test.sh,verify-artifact.mjs,install.sh,install.test.sh,rollback.sh}`、`.github/workflows/build-custom-cli.yml`、`apps/cli/src/api/channel.test.ts`、[开发与兼容说明](12-custom-cli-agent-routing.md)。
 - 本地验证：M1 分流、M2 打包和 M3 安装回退测试均使用临时 HOME、临时 Git 仓库和合成 artifact；真实仓库配置下打包脚本会先通过工具链校验，并因开发工作树有改动而拒绝。真实 Actions 构建、NAS 入口切换、独立环境产品验收和上游新版本适配仍未执行。

@@ -58,6 +58,27 @@ jobs:
       - name: Build publishable CLI bundle
         run: npm run prepublishOnly
         working-directory: apps/cli
+      - name: Verify the single-file CLI runs without node_modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          standalone=$(mktemp -d "$RUNNER_TEMP/cli-standalone.XXXXXXXX")
+          mkdir -p "$standalone/dist" "$standalone/home"
+          cp apps/cli/dist/index.js "$standalone/dist/index.js"
+          cp apps/cli/package.json "$standalone/package.json"
+
+          cli="$standalone/dist/index.js"
+          expected_version=$(node -p "require('./apps/cli/package.json').version")
+          run_standalone() {
+            env -i \
+              PATH="$PATH" \
+              HOME="$standalone/home" \
+              LOBEHUB_CLI_HOME="$standalone/home/.lobehub" \
+              node "$cli" "$@"
+          }
+
+          test "$(run_standalone --version)" = "$expected_version"
+          run_standalone channel inspect --help | grep -F "lh channel inspect"
       - name: Package and verify the archive
         shell: bash
         run: |
