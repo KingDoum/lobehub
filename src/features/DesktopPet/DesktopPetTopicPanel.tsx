@@ -144,13 +144,13 @@ const styles = stylex.create({
   },
   panelWindowAbove: {
     insetBlockStart: 8,
-    insetBlockEnd: 104,
+    insetBlockEnd: 0,
     insetInline: 8,
     width: 'auto',
     maxHeight: 'none',
   },
   panelWindowBelow: {
-    insetBlockStart: 104,
+    insetBlockStart: 0,
     insetBlockEnd: 8,
     insetInline: 8,
     width: 'auto',
@@ -173,6 +173,7 @@ export interface DesktopPetTopicPanelProps {
   data: DesktopPetStatus | null;
   error: DesktopPetRequestFailure | null;
   isStale: boolean;
+  maxHeight?: number;
   onClose: () => void;
   onOpenTopic?: (agentId: string, topicId: string) => void;
   onResetPosition?: () => void;
@@ -181,6 +182,7 @@ export interface DesktopPetTopicPanelProps {
   placement: 'left' | 'right';
   privacy?: DesktopPetPrivacy;
   ref?: Ref<HTMLDivElement>;
+  size?: number;
   verticalPlacement?: 'above' | 'below';
   windowed?: boolean;
 }
@@ -206,6 +208,8 @@ export const DesktopPetTopicPanel = ({
   onResetPosition,
   onRetry,
   panelId,
+  size = 128,
+  maxHeight,
   placement,
   privacy = { includeAgentName: false, includeTopicTitle: false },
   ref,
@@ -251,6 +255,13 @@ export const DesktopPetTopicPanel = ({
               : styles.panelRight,
           !windowed && verticalPlacement === 'below' && styles.panelBelow,
         ).className
+      }
+      style={
+        windowed
+          ? verticalPlacement === 'above'
+            ? { insetBlockEnd: size + 8 }
+            : { insetBlockStart: size + 8 }
+          : { maxHeight: Math.min(520, Math.max(120, maxHeight ?? 520)) }
       }
     >
       <div className={stylex.props(styles.header).className}>

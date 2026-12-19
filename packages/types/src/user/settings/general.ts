@@ -31,6 +31,7 @@ export interface UserGeneralConfig {
   desktopPetShowAgentNames?: boolean;
   /** Allow the pet response to include topic titles. @default false */
   desktopPetShowTopicTitles?: boolean;
+  desktopPetSize?: number;
   /**
    * Whether to auto-scroll during AI streaming output
    * @default true

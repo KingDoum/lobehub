@@ -2,12 +2,15 @@ import type {
   DesktopPetWindowConfig,
   DesktopPetWindowPlacement,
 } from '@lobechat/electron-client-ipc';
+import {
+  desktopPetWindowDimensions,
+  resolveDesktopPetSize,
+} from '@lobechat/electron-client-ipc/types';
 import { BrowserWindow, screen } from 'electron';
 
 import { preloadDir } from '@/const/dir';
 import {
   clampDesktopPetWindowPoint,
-  DESKTOP_PET_WINDOW_SIZE,
   desktopPetTopicPath,
   getExpandedDesktopPetBounds,
 } from '@/utils/desktopPetWindow';
@@ -28,6 +31,10 @@ export default class DesktopPetWindowCtr extends ControllerModule {
   private config: DesktopPetWindowConfig | null = null;
   private expanded = false;
   private window: BrowserWindow | null = null;
+
+  private get dimensions() {
+    return desktopPetWindowDimensions(this.config);
+  }
 
   private getWorkArea(point: Point) {
     return screen.getDisplayNearestPoint(point).workArea;
@@ -50,14 +57,19 @@ export default class DesktopPetWindowCtr extends ControllerModule {
       this.config.allowCelebration === config.allowCelebration &&
       this.config.includeAgentName === config.includeAgentName &&
       this.config.includeTopicTitle === config.includeTopicTitle &&
+      this.dimensions.width === resolveDesktopPetSize(config.size) &&
       this.getAliveWindow()
     ) {
       return { visible: true };
     }
 
+    const previous = this.anchor && {
+      ...this.anchor,
+      y: this.anchor.y + this.dimensions.height - desktopPetWindowDimensions(config).height,
+    };
     this.closeWindow();
     this.config = { ...config };
-    void this.createWindow(config).catch((error: unknown) => {
+    void this.createWindow(config, previous).catch((error: unknown) => {
       logger.error('Failed to create desktop pet window:', error);
     });
     return { visible: true };
@@ -71,12 +83,16 @@ export default class DesktopPetWindowCtr extends ControllerModule {
     if (!expanded) {
       const anchor =
         this.anchor ??
-        clampDesktopPetWindowPoint(window.getBounds(), this.getWorkArea(window.getBounds()));
+        clampDesktopPetWindowPoint(
+          window.getBounds(),
+          this.getWorkArea(window.getBounds()),
+          this.dimensions,
+        );
       this.anchor = anchor;
       this.expanded = false;
       window.setBounds({
-        height: DESKTOP_PET_WINDOW_SIZE,
-        width: DESKTOP_PET_WINDOW_SIZE,
+        height: this.dimensions.height,
+        width: this.dimensions.width,
         ...anchor,
       });
       return { horizontal: 'left', vertical: 'above' };
@@ -84,8 +100,10 @@ export default class DesktopPetWindowCtr extends ControllerModule {
 
     const current = window.getBounds();
     const anchor = this.anchor ?? { x: current.x, y: current.y };
-    const next = getExpandedDesktopPetBounds(anchor, this.getWorkArea(anchor));
-    this.anchor = next.pet;
+    const { width, height } = this.dimensions;
+    const sprite = { x: anchor.x, y: anchor.y + height - width };
+    const next = getExpandedDesktopPetBounds(sprite, this.getWorkArea(anchor), width);
+    this.anchor = anchor;
     this.expanded = true;
     window.setBounds(next.bounds);
     return next.placement;
@@ -100,12 +118,12 @@ export default class DesktopPetWindowCtr extends ControllerModule {
       x: Math.round(cursor.screenX - cursor.offsetX),
       y: Math.round(cursor.screenY - cursor.offsetY),
     };
-    const next = clampDesktopPetWindowPoint(proposed, this.getWorkArea(proposed));
+    const next = clampDesktopPetWindowPoint(proposed, this.getWorkArea(proposed), this.dimensions);
     this.anchor = next;
     window.setBounds({
       ...next,
-      height: DESKTOP_PET_WINDOW_SIZE,
-      width: DESKTOP_PET_WINDOW_SIZE,
+      height: this.dimensions.height,
+      width: this.dimensions.width,
     });
   }
 
@@ -139,26 +157,28 @@ export default class DesktopPetWindowCtr extends ControllerModule {
     window.destroy();
   }
 
-  private async createWindow(config: DesktopPetWindowConfig) {
+  private async createWindow(config: DesktopPetWindowConfig, previous: Point | null) {
+    const { width, height } = this.dimensions;
     const workArea = screen.getPrimaryDisplay().workArea;
-    const anchor = {
-      x: workArea.x + workArea.width - DESKTOP_PET_WINDOW_SIZE - SCREEN_MARGIN,
-      y: workArea.y + workArea.height - DESKTOP_PET_WINDOW_SIZE - SCREEN_MARGIN,
-    };
+    const anchor = previous
+      ? clampDesktopPetWindowPoint(previous, this.getWorkArea(previous), this.dimensions)
+      : {
+          x: workArea.x + workArea.width - width - SCREEN_MARGIN,
+          y: workArea.y + workArea.height - height - SCREEN_MARGIN,
+        };
     const window = new BrowserWindow({
       alwaysOnTop: true,
-      backgroundColor: '#00000000',
       frame: false,
       fullscreenable: false,
       hasShadow: false,
-      height: DESKTOP_PET_WINDOW_SIZE,
+      height: this.dimensions.height,
       maximizable: false,
       minimizable: false,
       resizable: false,
       show: false,
       skipTaskbar: true,
       transparent: true,
-      width: DESKTOP_PET_WINDOW_SIZE,
+      width: this.dimensions.width,
       x: anchor.x,
       y: anchor.y,
       webPreferences: {
@@ -186,10 +206,12 @@ export default class DesktopPetWindowCtr extends ControllerModule {
     });
 
     const url = new URL(await this.app.buildRendererUrl('/popup/desktop-pet'));
+    if (this.window !== window) return;
     url.searchParams.set('enabled', '1');
     url.searchParams.set('allowCelebration', config.allowCelebration ? '1' : '0');
     url.searchParams.set('includeAgentName', config.includeAgentName ? '1' : '0');
     url.searchParams.set('includeTopicTitle', config.includeTopicTitle ? '1' : '0');
+    url.searchParams.set('size', String(width));
     url.searchParams.set('lng', resolveUILocale(this.app.storeManager.get('locale', 'auto')));
     try {
       await window.loadURL(url.toString());

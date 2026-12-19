@@ -1,6 +1,8 @@
+import { resolveDesktopPetSize } from '@lobechat/electron-client-ipc/types';
+
 import type { DesktopPetConnection } from './petState';
 
-export const DESKTOP_PET_SIZE = 88;
+export const DESKTOP_PET_SIZE: number = resolveDesktopPetSize();
 export const DESKTOP_PET_MARGIN = 16;
 export const DESKTOP_PET_AVOID_GAP = 12;
 export const DESKTOP_PET_KEYBOARD_STEP = 16;
@@ -76,14 +78,16 @@ export const clampDesktopPetPosition = (
 export const defaultDesktopPetPosition = (
   viewport: DesktopPetViewport,
   avoidRects: DesktopPetAvoidRect[] = [],
+  size = DESKTOP_PET_SIZE,
 ): DesktopPetPosition =>
   clampDesktopPetPosition(
     {
-      x: viewport.width - DESKTOP_PET_SIZE - 24,
-      y: viewport.height - DESKTOP_PET_SIZE - 24,
+      x: viewport.width - size - 24,
+      y: viewport.height - size - 24,
     },
     viewport,
     avoidRects,
+    size,
   );
 
 export type DesktopPetMood =

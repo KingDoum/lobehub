@@ -7,7 +7,7 @@ import DesktopPetWindowCtr from '../DesktopPetWindowCtr';
 const mocks = vi.hoisted(() => {
   const browserWindow = {
     destroy: vi.fn(),
-    getBounds: vi.fn(() => ({ height: 96, width: 96, x: 1808, y: 968 })),
+    getBounds: vi.fn(() => ({ height: 128, width: 128, x: 1776, y: 936 })),
     hide: vi.fn(),
     isDestroyed: vi.fn(() => false),
     loadURL: vi.fn(async (_url: string): Promise<void> => {}),
@@ -72,6 +72,8 @@ describe('DesktopPetWindowCtr', () => {
     expect(mocks.BrowserWindow).toHaveBeenCalledWith(
       expect.objectContaining({
         alwaysOnTop: true,
+        height: 192,
+        width: 128,
         frame: false,
         skipTaskbar: true,
         transparent: true,
@@ -79,7 +81,7 @@ describe('DesktopPetWindowCtr', () => {
     );
     expect(mocks.browserWindow.setAlwaysOnTop).toHaveBeenCalledWith(true, 'floating');
     expect(mocks.browserWindow.loadURL.mock.calls[0][0]).toContain(
-      '/popup/desktop-pet?enabled=1&allowCelebration=0&includeAgentName=0&includeTopicTitle=1&lng=en-US',
+      '/popup/desktop-pet?enabled=1&allowCelebration=0&includeAgentName=0&includeTopicTitle=1&size=128&lng=en-US',
     );
 
     controller.configure({
@@ -89,6 +91,30 @@ describe('DesktopPetWindowCtr', () => {
       includeTopicTitle: true,
     });
     expect(mocks.browserWindow.destroy).toHaveBeenCalled();
+  });
+
+  it('resizes with the title bubble and keeps the dragged anchor after expanding', () => {
+    const controller = new DesktopPetWindowCtr(app);
+    const config = {
+      allowCelebration: false,
+      enabled: true,
+      includeAgentName: false,
+      includeTopicTitle: true,
+    };
+    controller.configure(config);
+    controller.configure({ ...config, size: 208 });
+    expect(mocks.BrowserWindow).toHaveBeenLastCalledWith(
+      expect.objectContaining({ width: 208, height: 272, x: 1712, y: 792 }),
+    );
+    controller.move({ offsetX: 0, offsetY: 0, screenX: 5000, screenY: 5000 });
+    controller.setExpanded(true);
+    controller.setExpanded(false);
+    expect(mocks.browserWindow.setBounds).toHaveBeenLastCalledWith({
+      width: 208,
+      height: 272,
+      x: 1712,
+      y: 808,
+    });
   });
 
   it('expands around the pet, drags in screen coordinates and opens a validated topic', async () => {
@@ -111,8 +137,8 @@ describe('DesktopPetWindowCtr', () => {
     controller.setExpanded(false);
     controller.move({ offsetX: 20, offsetY: 20, screenX: 100, screenY: 120 });
     expect(mocks.browserWindow.setBounds).toHaveBeenLastCalledWith({
-      height: 96,
-      width: 96,
+      height: 128,
+      width: 128,
       x: 80,
       y: 100,
     });

@@ -22,9 +22,12 @@ describe('desktop pet window preferences', () => {
   it('round-trips all window preferences through the popup query', () => {
     const search = '?enabled=1&allowCelebration=0&includeAgentName=1&includeTopicTitle=0';
 
+    expect(readDesktopPetWindowConfig('?size=9999').size).toBe(128);
+    expect(readDesktopPetWindowConfig('?size=208').size).toBe(208);
     expect(readDesktopPetWindowConfig(search)).toEqual({
       allowCelebration: false,
       enabled: true,
+      size: 128,
       includeAgentName: true,
       includeTopicTitle: false,
     });

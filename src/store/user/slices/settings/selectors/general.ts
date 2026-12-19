@@ -1,3 +1,4 @@
+import { resolveDesktopPetSize } from '@lobechat/electron-client-ipc/types';
 import {
   DEFAULT_FOLLOW_UP_BEHAVIOR,
   type FollowUpBehavior,
@@ -60,6 +61,7 @@ const workflowStreamingExpandLevel = (s: UserStore) =>
   generalConfig(s).expandWorkflowWhileStreaming ? 'full' : 'collapsed';
 
 /** The page-level pet is opt-in so it never starts making background requests by default. */
+const desktopPetSize = (s: UserStore) => resolveDesktopPetSize(generalConfig(s).desktopPetSize);
 const desktopPetEnabled = (s: UserStore) => generalConfig(s).desktopPetEnabled ?? false;
 const desktopPetCelebrate = (s: UserStore) => generalConfig(s).desktopPetCelebrate ?? true;
 const desktopPetShowAgentNames = (s: UserStore) =>
@@ -82,6 +84,7 @@ export const userGeneralSettingsSelectors = {
   desktopPetEnabled,
   desktopPetShowAgentNames,
   desktopPetShowTopicTitles,
+  desktopPetSize,
   enableAutoScrollOnStreaming,
   enableMessageLinkIcon,
   enablePasteAutoConvert,

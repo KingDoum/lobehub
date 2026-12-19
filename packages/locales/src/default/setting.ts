@@ -1887,8 +1887,13 @@ export default {
     'Include agent names in the pet status. Names stay out of these requests while this is off.',
   'settingAppearance.desktopPet.showAgentNames.title': 'Show agent names',
   'settingAppearance.desktopPet.showTopicTitles.desc':
-    'Include topic titles in the pet panel. Titles stay out of these requests while this is off.',
+    'Show running topic titles above the pet and in its panel. When off, the pet never requests titles.',
   'settingAppearance.desktopPet.showTopicTitles.title': 'Show topic titles',
+  'settingAppearance.desktopPet.size.extraLarge': 'XL',
+  'settingAppearance.desktopPet.size.large': 'L',
+  'settingAppearance.desktopPet.size.medium': 'M',
+  'settingAppearance.desktopPet.size.small': 'S',
+  'settingAppearance.desktopPet.size.title': 'Pet size',
   'settingAppearance.desktopPet.title': 'Desktop pet',
   'settingAppearance.desktop.title': 'Desktop',
   'settingAppearance.font.antialiasing.desc':

@@ -94,6 +94,61 @@ afterEach(() => {
 });
 
 describe('desktop pet host', () => {
+  it('shows both running titles before opening and removes them when privacy changes', () => {
+    const data = status({ summary: { failed: 0, running: 2, waitingForHuman: 0 } });
+    data.topics = ['Build CLI', 'Deploy web'].map((topicTitle) => ({
+      topicId: topicTitle,
+      item: item({ activity: 'running', reason: null, topicId: topicTitle, topicTitle }),
+    }));
+    data.totalTopics = 2;
+    const subscription = result(data);
+    const { rerender } = renderView(subscription, false, {
+      includeAgentName: false,
+      includeTopicTitle: true,
+    });
+    const button = screen.getByRole('button');
+    expect(button.textContent).toContain('Build CLI');
+    expect(button.textContent).toContain('Deploy web');
+    expect(button.title).toContain('2 topics are running');
+    rerender(
+      <MemoryRouter>
+        <DesktopPetView reducedMotion status={subscription} />
+      </MemoryRouter>,
+    );
+    expect(button.outerHTML).not.toMatch(/Build CLI|Deploy web/);
+  });
+
+  it('keeps pending and running counts separate and hides stale titles', () => {
+    const data = status({ summary: { failed: 0, running: 1, waitingForHuman: 1 } });
+    data.topics.push({
+      topicId: 'other',
+      item: item({ activity: 'running', reason: null, topicId: 'other', topicTitle: 'Build CLI' }),
+    });
+    data.totalTopics = 2;
+    const { rerender } = renderView(result(data), false, {
+      includeAgentName: false,
+      includeTopicTitle: true,
+    });
+    const button = screen.getByRole('button');
+    expect(button.title).toContain('1 topics need you · 1 topics are running');
+    expect(button.title).toContain('Build CLI');
+    rerender(
+      <MemoryRouter>
+        <DesktopPetView
+          includeTopicTitle
+          reducedMotion
+          size={208}
+          status={result(data, { isStale: true })}
+        />
+      </MemoryRouter>,
+    );
+    expect(button.outerHTML).not.toContain('Build CLI');
+    expect(button.parentElement?.style.width).toBe('208px');
+    expect(Number.parseFloat(button.parentElement!.style.left) + 208).toBeLessThanOrEqual(
+      window.innerWidth,
+    );
+  });
+
   it('limits the pet to personal chat entry routes', () => {
     expect(isDesktopPetRoute('/')).toBe(true);
     expect(isDesktopPetRoute('/agent/agent-1')).toBe(true);

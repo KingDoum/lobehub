@@ -1,7 +1,6 @@
 'use client';
 
 import { getElectronIpc } from '@lobechat/electron-client-ipc';
-import { cssVar } from '@lobehub/ui/stylex/cssVar.stylex';
 import * as stylex from '@stylexjs/stylex';
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -13,7 +12,6 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useTranslation } from 'react-i18next';
 import { useInRouterContext, useLocation } from 'react-router';
 
 import { useActiveWorkspaceId } from '@/business/client/hooks/useActiveWorkspaceId';
@@ -22,12 +20,14 @@ import { useUserStore } from '@/store/user';
 import { userGeneralSettingsSelectors } from '@/store/user/selectors';
 import { getPlatform } from '@/utils/platform';
 
+import { DesktopPetBubble, useDesktopPetMessage } from './DesktopPetBubble';
 import { DesktopPetSprite } from './DesktopPetSprite';
 import { DesktopPetTopicPanel } from './DesktopPetTopicPanel';
 import {
   clampDesktopPetPosition,
   defaultDesktopPetPosition,
   DESKTOP_PET_KEYBOARD_STEP,
+  DESKTOP_PET_SIZE,
   type DesktopPetAvoidRect,
   getDesktopPetMood,
 } from './position';
@@ -40,33 +40,14 @@ const POSITION_STORAGE_KEY = 'lobechat:desktop-pet-position:v1';
 const AVOID_SELECTOR = '[data-testid="chat-input"], [data-testid="prompt-input"]';
 
 const styles = stylex.create({
-  bubble: {
-    position: 'absolute',
-    insetBlockEnd: 'calc(100% + 5px)',
-    maxWidth: 180,
-    paddingBlock: 5,
-    paddingInline: 9,
-    borderWidth: 1,
-    borderStyle: 'solid',
-    borderColor: cssVar.colorBorderSecondary,
-    borderRadius: 10,
-    fontSize: 12,
-    lineHeight: 1.35,
-    color: cssVar.colorTextSecondary,
-    backgroundColor: cssVar.colorBgElevated,
-    boxShadow: cssVar.boxShadowTertiary,
-    whiteSpace: 'nowrap',
-  },
-  bubbleLeft: { insetInlineStart: 0 },
-  bubbleRight: { insetInlineEnd: 0 },
   button: {
     touchAction: 'none',
     cursor: { 'default': 'grab', ':active': 'grabbing' },
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    width: 88,
-    height: 88,
+    width: '100%',
+    height: '100%',
     padding: 0,
     borderWidth: 0,
     borderRadius: '50%',
@@ -75,8 +56,6 @@ const styles = stylex.create({
   root: {
     position: 'fixed',
     zIndex: 110,
-    width: 88,
-    height: 88,
   },
 });
 
@@ -109,32 +88,39 @@ const readAvoidRects = (): DesktopPetAvoidRect[] => {
   });
 };
 
-const usePersistentPosition = () => {
+const usePersistentPosition = (size: number) => {
   const [position, setPosition] = useState(() => {
     const viewport = readViewport();
     const avoid = readAvoidRects();
     return clampDesktopPetPosition(
-      readStoredPosition() ?? defaultDesktopPetPosition(viewport, avoid),
+      readStoredPosition() ?? defaultDesktopPetPosition(viewport, avoid, size),
       viewport,
       avoid,
+      size,
     );
   });
-  const constrain = useCallback((next: { x: number; y: number }, persist = true) => {
-    const constrained = clampDesktopPetPosition(next, readViewport(), readAvoidRects());
-    setPosition(constrained);
-    if (persist) {
-      try {
-        localStorage.setItem(POSITION_STORAGE_KEY, JSON.stringify(constrained));
-      } catch {
-        // A storage-disabled webview still keeps the in-memory position.
+  const constrain = useCallback(
+    (next: { x: number; y: number }, persist = true) => {
+      const constrained = clampDesktopPetPosition(next, readViewport(), readAvoidRects(), size);
+      setPosition(constrained);
+      if (persist) {
+        try {
+          localStorage.setItem(POSITION_STORAGE_KEY, JSON.stringify(constrained));
+        } catch {
+          // A storage-disabled webview still keeps the in-memory position.
+        }
       }
-    }
-    return constrained;
-  }, []);
+      return constrained;
+    },
+    [size],
+  );
 
   useEffect(() => {
     const onResize = () =>
-      setPosition((current) => clampDesktopPetPosition(current, readViewport(), readAvoidRects()));
+      setPosition((current) =>
+        clampDesktopPetPosition(current, readViewport(), readAvoidRects(), size),
+      );
+    onResize();
     window.addEventListener('resize', onResize);
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onResize);
     const attachInputs = () => {
@@ -166,7 +152,7 @@ const usePersistentPosition = () => {
       observer?.disconnect();
       mutations?.disconnect();
     };
-  }, []);
+  }, [size]);
 
   const reset = () => {
     try {
@@ -174,7 +160,7 @@ const usePersistentPosition = () => {
     } catch {
       // Ignore unavailable storage.
     }
-    return constrain(defaultDesktopPetPosition(readViewport(), readAvoidRects()));
+    return constrain(defaultDesktopPetPosition(readViewport(), readAvoidRects(), size));
   };
 
   return { position, reset, setPosition: constrain };
@@ -182,20 +168,6 @@ const usePersistentPosition = () => {
 
 export const isDesktopPetRoute = (pathname: string) =>
   pathname === '/' || /^\/(?:agent|group|chat)(?:\/|$)/.test(pathname);
-
-export const desktopPetStatusKey = (result: DesktopPetSubscriptionResult): string => {
-  if (result.connection === 'unsupported') return 'desktopPet.status.unsupported';
-  if (result.connection === 'expired') return 'desktopPet.status.expired';
-  if (result.connection === 'loading') return 'desktopPet.status.connecting';
-  if (result.error === 'unauthorized') return 'desktopPet.status.unauthorized';
-  if (result.error === 'forbidden') return 'desktopPet.status.forbidden';
-  if (result.connection === 'error') return 'desktopPet.status.disconnected';
-  if (result.celebration) return 'desktopPet.status.celebrating';
-  if ((result.data?.summary.waitingForHuman ?? 0) > 0) return 'desktopPet.status.waiting';
-  if ((result.data?.summary.failed ?? 0) > 0) return 'desktopPet.status.failed';
-  if ((result.data?.summary.running ?? 0) > 0) return 'desktopPet.status.running';
-  return 'desktopPet.status.idle';
-};
 
 export const useDesktopPetReducedMotion = () => {
   const [reduced, setReduced] = useState(
@@ -218,14 +190,20 @@ interface DesktopPetViewProps {
   includeAgentName?: boolean;
   includeTopicTitle?: boolean;
   reducedMotion: boolean;
+  size?: number;
   status: DesktopPetSubscriptionResult;
 }
 
 export const DesktopPetView = memo<DesktopPetViewProps>(
-  ({ includeAgentName = false, includeTopicTitle = false, reducedMotion, status }) => {
-    const { t } = useTranslation('common');
+  ({
+    includeAgentName = false,
+    includeTopicTitle = false,
+    reducedMotion,
+    size = DESKTOP_PET_SIZE,
+    status,
+  }) => {
     const panelId = useId();
-    const { position, reset, setPosition } = usePersistentPosition();
+    const { position, reset, setPosition } = usePersistentPosition(size);
     const [open, setOpen] = useState(false);
     const petButtonRef = useRef<HTMLButtonElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
@@ -244,13 +222,7 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
       summary: status.data?.summary,
     });
     const mood = useDesktopPetDisplayMood(currentMood);
-    const message = t(desktopPetStatusKey(status) as any, {
-      count:
-        (status.data?.summary.waitingForHuman ?? 0) +
-        (status.data?.summary.failed ?? 0) +
-        (status.data?.summary.running ?? 0),
-    });
-
+    const bubble = useDesktopPetMessage(status, includeTopicTitle);
     useEffect(() => {
       if (open) panelRef.current?.focus();
     }, [open]);
@@ -319,13 +291,13 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
       setOpen((value) => !value);
     };
     const viewport = readViewport();
-    const opensRight = position.x < viewport.width / 2;
-    const opensBelow = position.y < viewport.height / 2;
+    const opensRight = position.x + size / 2 < viewport.width / 2;
+    const opensBelow = position.y + size / 2 < viewport.height / 2;
 
     return (
       <div
         className={stylex.props(styles.root).className}
-        style={{ left: position.x, top: position.y }}
+        style={{ width: size, height: size, left: position.x, top: position.y }}
         onKeyDown={onKeyDown}
       >
         <button
@@ -333,11 +305,11 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
           aria-expanded={open}
           aria-haspopup={'dialog'}
           aria-keyshortcuts={'ArrowLeft ArrowRight ArrowUp ArrowDown'}
-          aria-label={message}
+          aria-label={bubble.label}
           className={stylex.props(styles.button).className}
           data-desktop-pet={mood}
           ref={petButtonRef}
-          title={message}
+          title={bubble.label}
           type={'button'}
           onClick={onClick}
           onPointerCancel={finishDrag}
@@ -345,15 +317,7 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
           onPointerMove={onPointerMove}
           onPointerUp={finishDrag}
         >
-          <span
-            aria-hidden
-            className={
-              stylex.props(styles.bubble, opensRight ? styles.bubbleLeft : styles.bubbleRight)
-                .className
-            }
-          >
-            {message}
-          </span>
+          {!open && <DesktopPetBubble {...bubble} below={position.y < 76} left={opensRight} />}
           <DesktopPetSprite key={mood} mood={mood} reducedMotion={reducedMotion} />
         </button>
 
@@ -364,6 +328,7 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
             data={status.data}
             error={status.error}
             isStale={status.isStale}
+            maxHeight={Math.max(position.y, viewport.height - position.y - size) - 24}
             panelId={panelId}
             placement={opensRight ? 'left' : 'right'}
             privacy={{ includeAgentName, includeTopicTitle }}
@@ -388,6 +353,7 @@ interface DesktopPetContentProps {
   includeTopicTitle?: boolean;
   pathname: string;
   reducedMotion: boolean;
+  size?: number;
 }
 
 const DesktopPetContent = memo<DesktopPetContentProps>(
@@ -397,6 +363,7 @@ const DesktopPetContent = memo<DesktopPetContentProps>(
     includeAgentName = false,
     includeTopicTitle = false,
     pathname,
+    size,
     reducedMotion,
   }) => {
     const status = useDesktopPetStatus({
@@ -412,6 +379,7 @@ const DesktopPetContent = memo<DesktopPetContentProps>(
         includeAgentName={includeAgentName}
         includeTopicTitle={includeTopicTitle}
         reducedMotion={reducedMotion}
+        size={size}
         status={status}
       />
     );
@@ -420,7 +388,13 @@ const DesktopPetContent = memo<DesktopPetContentProps>(
 
 const RoutedDesktopPet = memo<Omit<DesktopPetContentProps, 'pathname'>>((props) => {
   const location = useLocation();
-  const { allowCelebration, enabled, includeAgentName = false, includeTopicTitle = false } = props;
+  const {
+    allowCelebration,
+    enabled,
+    includeAgentName = false,
+    includeTopicTitle = false,
+    size,
+  } = props;
   const standaloneWindow =
     getPlatform() === 'Windows' && !!getElectronIpc() && !location.pathname.startsWith('/popup/');
 
@@ -433,10 +407,11 @@ const RoutedDesktopPet = memo<Omit<DesktopPetContentProps, 'pathname'>>((props) 
           enabled,
           includeAgentName,
           includeTopicTitle,
+          size,
         }),
       )
       .catch((error: unknown) => console.error('[desktopPet:window]', error));
-  }, [allowCelebration, enabled, includeAgentName, includeTopicTitle, standaloneWindow]);
+  }, [allowCelebration, enabled, includeAgentName, includeTopicTitle, size, standaloneWindow]);
 
   if (standaloneWindow) return null;
   return <DesktopPetContent {...props} pathname={location.pathname} />;
@@ -460,7 +435,9 @@ const DesktopPetHost = () => {
   const celebrate = useUserStore(userGeneralSettingsSelectors.desktopPetCelebrate);
   const includeAgentName = useUserStore(userGeneralSettingsSelectors.desktopPetShowAgentNames);
   const includeTopicTitle = useUserStore(userGeneralSettingsSelectors.desktopPetShowTopicTitles);
+  const size = useUserStore(userGeneralSettingsSelectors.desktopPetSize);
   const props = {
+    size,
     allowCelebration: celebrate,
     enabled,
     includeAgentName,

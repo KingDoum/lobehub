@@ -9,8 +9,8 @@ describe('desktop pet position', () => {
       y: 16,
     });
     expect(clampDesktopPetPosition({ x: 2_000, y: 2_000 }, { height: 600, width: 800 })).toEqual({
-      x: 696,
-      y: 496,
+      x: 656,
+      y: 456,
     });
   });
 
@@ -18,8 +18,8 @@ describe('desktop pet position', () => {
     const avoid = { bottom: 584, left: 120, right: 760, top: 500 };
     const position = defaultDesktopPetPosition({ height: 600, width: 800 }, [avoid]);
 
-    const separatedHorizontally = position.x + 88 < avoid.left || position.x > avoid.right;
-    const separatedVertically = position.y + 88 < avoid.top || position.y > avoid.bottom;
+    const separatedHorizontally = position.x + 128 < avoid.left || position.x > avoid.right;
+    const separatedVertically = position.y + 128 < avoid.top || position.y > avoid.bottom;
     expect(separatedHorizontally || separatedVertically).toBe(true);
     expect(
       clampDesktopPetPosition({ x: 300, y: 520 }, { height: 600, width: 800 }, [avoid]),

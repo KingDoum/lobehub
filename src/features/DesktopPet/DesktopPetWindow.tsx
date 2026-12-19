@@ -4,6 +4,7 @@ import type {
   DesktopPetWindowConfig,
   DesktopPetWindowPlacement,
 } from '@lobechat/electron-client-ipc';
+import { desktopPetWindowDimensions } from '@lobechat/electron-client-ipc/types';
 import * as stylex from '@stylexjs/stylex';
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -12,11 +13,11 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useTranslation } from 'react-i18next';
 
 import { electronSystemService } from '@/services/electron/system';
 
-import { desktopPetStatusKey, useDesktopPetReducedMotion } from './DesktopPetHost';
+import { DesktopPetBubble, useDesktopPetMessage } from './DesktopPetBubble';
+import { useDesktopPetReducedMotion } from './DesktopPetHost';
 import { DesktopPetSprite } from './DesktopPetSprite';
 import { DesktopPetTopicPanel } from './DesktopPetTopicPanel';
 import { getDesktopPetMood } from './position';
@@ -32,8 +33,6 @@ const styles = stylex.create({
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    width: 96,
-    height: 96,
     padding: 0,
     borderWidth: 0,
     borderRadius: '50%',
@@ -52,7 +51,6 @@ interface DesktopPetWindowViewProps {
 }
 
 export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
-  const { t } = useTranslation('common');
   const reducedMotion = useDesktopPetReducedMotion();
   const status = useDesktopPetStatus({
     allowCelebration: config.allowCelebration,
@@ -80,13 +78,8 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
     summary: status.data?.summary,
   });
   const mood = useDesktopPetDisplayMood(currentMood);
-  const message = t(desktopPetStatusKey(status) as any, {
-    count:
-      (status.data?.summary.waitingForHuman ?? 0) +
-      (status.data?.summary.failed ?? 0) +
-      (status.data?.summary.running ?? 0),
-  });
-
+  const bubble = useDesktopPetMessage(status, config.includeTopicTitle);
+  const { width: size, height } = desktopPetWindowDimensions(config);
   const collapse = async () => {
     await electronSystemService.setDesktopPetWindowExpanded(false);
     setOpen(false);
@@ -111,7 +104,7 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
     drag.current = {
       moved: false,
       offsetX: event.clientX - bounds.left,
-      offsetY: event.clientY - bounds.top,
+      offsetY: event.clientY,
       pointerId: event.pointerId,
       screenX: event.screenX,
       screenY: event.screenY,
@@ -171,7 +164,7 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
         right: placement.horizontal === 'left' ? 0 : undefined,
         top: placement.vertical === 'below' ? 0 : undefined,
       }
-    : { left: 0, top: 0 };
+    : { left: 0, bottom: 0 };
 
   return (
     <div className={stylex.props(styles.root).className} onKeyDown={onKeyDown}>
@@ -179,11 +172,11 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
         aria-controls={PANEL_ID}
         aria-expanded={open}
         aria-haspopup={'dialog'}
-        aria-label={message}
+        aria-label={bubble.label}
         className={stylex.props(styles.button).className}
         data-desktop-pet={mood}
-        style={petPosition}
-        title={message}
+        style={{ ...petPosition, height: size, width: size }}
+        title={bubble.label}
         type={'button'}
         onClick={onClick}
         onPointerCancel={finishDrag}
@@ -191,6 +184,7 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
         onPointerMove={onPointerMove}
         onPointerUp={finishDrag}
       >
+        {!open && height > size && <DesktopPetBubble {...bubble} windowed />}
         <DesktopPetSprite key={mood} mood={mood} reducedMotion={reducedMotion} />
       </button>
 
@@ -204,6 +198,7 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
           isStale={status.isStale}
           panelId={PANEL_ID}
           placement={placement.horizontal}
+          size={size}
           verticalPlacement={placement.vertical}
           privacy={{
             includeAgentName: config.includeAgentName,

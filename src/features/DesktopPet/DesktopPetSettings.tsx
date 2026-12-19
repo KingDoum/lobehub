@@ -1,6 +1,7 @@
 'use client';
 
-import { Switch } from '@lobehub/ui';
+import { DESKTOP_PET_SIZES } from '@lobechat/electron-client-ipc/types';
+import { Segmented, Switch } from '@lobehub/ui';
 import { Form, type FormGroupItem, useForm } from '@lobehub/ui/form';
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -13,10 +14,13 @@ import { useUserStore } from '@/store/user';
 import { userGeneralSettingsSelectors } from '@/store/user/selectors';
 import { type UserGeneralConfig } from '@/types/user/settings';
 
+import { DesktopPetSprite } from './DesktopPetSprite';
+
 /** Account preferences for the page-level pet. Privacy options default to off. */
 const DesktopPetSettings = memo(() => {
   const { t } = useTranslation('setting');
   const enabled = useUserStore(userGeneralSettingsSelectors.desktopPetEnabled);
+  const size = useUserStore(userGeneralSettingsSelectors.desktopPetSize);
   const celebrate = useUserStore(userGeneralSettingsSelectors.desktopPetCelebrate);
   const showAgentNames = useUserStore(userGeneralSettingsSelectors.desktopPetShowAgentNames);
   const showTopicTitles = useUserStore(userGeneralSettingsSelectors.desktopPetShowTopicTitles);
@@ -26,6 +30,12 @@ const DesktopPetSettings = memo(() => {
 
   const update = (value: Partial<UserGeneralConfig>) => save(() => updateGeneralConfig(value));
 
+  const labels = [
+    t('settingAppearance.desktopPet.size.small'),
+    t('settingAppearance.desktopPet.size.medium'),
+    t('settingAppearance.desktopPet.size.large'),
+    t('settingAppearance.desktopPet.size.extraLarge'),
+  ];
   const group: FormGroupItem = {
     children: [
       {
@@ -59,6 +69,33 @@ const DesktopPetSettings = memo(() => {
           <SettingsSearchAnchor id={'appearance-desktop-pet'}>
             {t('settingAppearance.desktopPet.enabled.title')}
           </SettingsSearchAnchor>
+        ),
+        minWidth: undefined,
+      },
+      {
+        children: (
+          <Segmented
+            disabled={!enabled}
+            value={String(size)}
+            options={DESKTOP_PET_SIZES.map((value, index) => ({
+              label: labels[index],
+              value: String(value),
+            }))}
+            onChange={(value) => update({ desktopPetSize: Number(value) })}
+          />
+        ),
+        label: t('settingAppearance.desktopPet.size.title'),
+        desc: (
+          <>
+            <span>
+              {size} × {size} px
+            </span>
+            {enabled && (
+              <span style={{ display: 'block', width: size, height: size }}>
+                <DesktopPetSprite reducedMotion mood="idle" />
+              </span>
+            )}
+          </>
         ),
         minWidth: undefined,
       },
