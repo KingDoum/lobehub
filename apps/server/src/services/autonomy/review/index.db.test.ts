@@ -284,6 +284,39 @@ it('T10 refuses tool evidence explicitly attributed to another operation', async
   expect((await review(db, buildInput())).action).toBe('rework');
 });
 
+it('uses the final write time of a chat placeholder without accepting stale answers', async () => {
+  const goal = '请检查以下等式并只回复正确或错误 7+5=12';
+  const criteria = criteriaFor(goal);
+  await db
+    .update(autonomyExecutions)
+    .set({ state: { goal, criteria, startedAt, version: 1 } })
+    .where(eq(autonomyExecutions.id, executionId));
+  const input = { ...buildInput(), goal, criteria, reply: '正确' };
+  const beforeOperation = new Date(startedAt - 5100);
+  await db.insert(messages).values({
+    id: 'placeholder',
+    userId,
+    topicId,
+    agentId,
+    role: 'assistant',
+    content: input.reply,
+    createdAt: beforeOperation,
+    updatedAt: beforeOperation,
+    metadata: { operationId },
+  });
+  expect((await review(db, input)).action).not.toBe('passed');
+  const finalized = new Date(startedAt + 1000);
+  await db
+    .update(messages)
+    .set({ content: input.reply, updatedAt: finalized })
+    .where(eq(messages.id, 'placeholder'));
+  const result = await review(db, input);
+  expect(result.action).toBe('passed');
+  expect(result.evidence).toContainEqual(
+    expect.objectContaining({ criterionId: 'text-answer', observedAt: finalized.getTime() }),
+  );
+});
+
 it('requires the persisted text answer and rejects wrong arithmetic even with a permissive judge', async () => {
   const goal = '请检查以下等式并只回复正确或错误 7+5=13';
   const criteria = criteriaFor(goal);

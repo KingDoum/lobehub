@@ -394,6 +394,7 @@ export const review = async (
     .select({
       id: messages.id,
       createdAt: messages.createdAt,
+      updatedAt: messages.updatedAt,
       tools: messages.tools,
       content: messages.content,
       error: messages.error,
@@ -486,11 +487,14 @@ export const review = async (
   const batchGoal = state.batches?.[state.batch ?? 0] ?? input.goal;
   const isText = requestedCriteria.some((item) => item.id === 'text-answer');
   const latest = operationAssistantMessages[0];
+  // Web chat creates a placeholder before the operation and writes its answer afterwards.
+  const answerWrittenAt = latest?.updatedAt.getTime();
   if (
     isText &&
     latest &&
     !latest.error &&
-    latest.createdAt.getTime() >= operationStartedAt &&
+    answerWrittenAt !== undefined &&
+    answerWrittenAt >= operationStartedAt &&
     input.reply.trim() &&
     latest.content?.trim() === input.reply.trim() &&
     textDelivery(batchGoal)
@@ -499,7 +503,7 @@ export const review = async (
       criterionId: 'text-answer',
       source: 'messages',
       reference: latest.id,
-      observedAt: latest.createdAt.getTime(),
+      observedAt: answerWrittenAt,
       summary: input.reply,
     });
   }
