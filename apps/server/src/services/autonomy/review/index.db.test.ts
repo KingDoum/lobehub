@@ -15,11 +15,12 @@ import { getTestDB } from '@lobechat/database/test-utils';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type Criterion, review } from './index';
+import { criteriaFor, type Criterion, review } from './index';
 
 const judge = vi.hoisted(() => ({
   fileContent: null as string | null,
   pass: true,
+  consistent: true,
 }));
 vi.mock('@/server/modules/AgentRuntime/llmRelay/oneShot', () => ({
   initModelRuntimeForRequest: vi.fn(async () => ({
@@ -28,6 +29,7 @@ vi.mock('@/server/modules/AgentRuntime/llmRelay/oneShot', () => ({
       const evidence = JSON.parse(input.persistedEvidence);
       return {
         passed: judge.pass,
+        replyConsistent: judge.consistent,
         reason: judge.pass
           ? 'Evidence supports the requested result.'
           : 'Required outcome is missing.',
@@ -101,6 +103,7 @@ async function cleanup() {
 beforeEach(async () => {
   vi.stubEnv('AUTONOMY_JUDGE', '1');
   judge.pass = true;
+  judge.consistent = true;
   judge.fileContent = 'A persisted report with verified results.';
   await cleanup();
   startedAt = Date.now() - 15_000;
@@ -278,5 +281,50 @@ it('T10 refuses tool evidence explicitly attributed to another operation', async
     .update(messages)
     .set({ metadata: { operationId: 'other' } })
     .where(eq(messages.id, 'autonomy-review-tool-result'));
+  expect((await review(db, buildInput())).action).toBe('rework');
+});
+
+it('requires the persisted text answer and rejects wrong arithmetic even with a permissive judge', async () => {
+  const goal = '请检查以下等式并只回复正确或错误 7+5=13';
+  const criteria = criteriaFor(goal);
+  await db
+    .update(autonomyExecutions)
+    .set({ state: { goal, criteria, startedAt, version: 1 } })
+    .where(eq(autonomyExecutions.id, executionId));
+  const input = { ...buildInput(), goal, criteria, reply: '错误' };
+  expect((await review(db, input)).action).not.toBe('passed');
+  await db.insert(messages).values({
+    id: 'answer',
+    userId,
+    topicId,
+    agentId,
+    role: 'assistant',
+    content: '错误',
+    metadata: { operationId },
+  });
+  expect((await review(db, input)).action).toBe('passed');
+  await db.update(messages).set({ isDeleted: true }).where(eq(messages.id, 'answer'));
+  expect((await review(db, input)).action).not.toBe('passed');
+  await db
+    .update(messages)
+    .set({ isDeleted: false, content: '正确' })
+    .where(eq(messages.id, 'answer'));
+  expect((await review(db, { ...input, reply: '正确' })).action).toBe('rework');
+});
+
+it('blocks a wrong readback claim even when the judge approves', async () => {
+  await addArtifact();
+  await addSuccessfulToolResult();
+  await db
+    .update(messages)
+    .set({ content: 'Actual content: 42' })
+    .where(eq(messages.id, 'autonomy-review-tool-result'));
+  const result = await review(db, { ...buildInput(), reply: '已完成，sample.txt 读回结果为 43。' });
+  expect(result.action).toBe('rework');
+});
+it('vetoes a positive verdict when the reply contradicts evidence', async () => {
+  await addArtifact();
+  await addSuccessfulToolResult();
+  judge.consistent = false;
   expect((await review(db, buildInput())).action).toBe('rework');
 });

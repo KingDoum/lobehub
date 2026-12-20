@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { agentOperations, agents, topics, users } from '@lobechat/database/schemas';
+import { agentOperations, agents, messages, topics, users } from '@lobechat/database/schemas';
 import { getTestDB } from '@lobechat/database/test-utils';
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -410,4 +410,68 @@ it('T24 blocks replay even if a provider returns done with an uncertain result',
   expect(await control(db, input, row.id, row.revision, 'approve')).toBe(false);
   await sweep(db);
   expect(send).not.toHaveBeenCalled();
+});
+
+it('routes a direct answer to review without a completion claim', async () => {
+  const plan = await prepare(
+    db,
+    { ...input, goal: '请检查以下等式并只回复正确或错误 7+5=12' },
+    'anchor',
+  );
+  await plan!.bind(operationId);
+  await finish(db, { operationId, reason: 'done', reply: '正确', toolCalls: 0 });
+  expect((await current()).state.pending).toBe('review');
+});
+
+it('stops repeated promises without scheduling a review or rework', async () => {
+  await register(db, input, [], []);
+  const event = { operationId, reason: 'done', reply: '我会检查数据。', toolCalls: 0 };
+  await finish(db, event);
+  await wake(db, operationId, (await current()).state.waitKey!);
+  await sweep(db);
+  await finish(db, {
+    ...event,
+    operationId: send.mock.calls[0][1].operationId,
+    reply: '我会检查数据',
+  });
+  expect((await current()).state).toMatchObject({
+    status: 'decision',
+    continuations: 1,
+    reworks: 0,
+    reviews: 0,
+  });
+});
+
+it.each(['好，去做', '可以', '做吧', '继续'])(
+  'binds %s only to its direct pending plan',
+  async (goal) => {
+    const common = { userId, agentId, topicId };
+    const proposal = '确认后创建 sample.txt，读回并检查是否等于 42。';
+    await db.insert(messages).values([
+      { ...common, id: 'plan', role: 'assistant', content: proposal },
+      { ...common, id: 'ok', role: 'user', content: goal, parentId: 'plan' },
+      { ...common, id: 'anchor', role: 'assistant', content: '...', parentId: 'ok' },
+    ]);
+    await (await prepare(db, { ...input, goal }, 'unrelated'))!.bind('unrelated-op');
+    expect(await current()).toBeUndefined();
+    await (await prepare(db, { ...input, goal }, 'anchor'))!.bind(operationId);
+    expect((await current())?.state.goal).toContain('sample.txt');
+  },
+);
+
+it.each([
+  '已完成创建 sample.txt 并检查内容。',
+  '确认后删除所有旧文件并发布。',
+  '确认后创建文件或者修改数据库。',
+  '我可以检查一下数据，你要哪一种？',
+])('does not promote an unsafe or ambiguous proposal: %s', async (content) => {
+  const common = { userId, agentId, topicId };
+  const goal = '继续';
+  await db.insert(messages).values([
+    { ...common, id: 'plan', role: 'assistant', content },
+    { ...common, id: 'ok', role: 'user', content: goal, parentId: 'plan' },
+    { ...common, id: 'anchor', role: 'assistant', content: '...', parentId: 'ok' },
+  ]);
+  await (await prepare(db, { ...input, goal }, 'anchor'))!.bind(operationId);
+  expect(await current()).toBeUndefined();
 });

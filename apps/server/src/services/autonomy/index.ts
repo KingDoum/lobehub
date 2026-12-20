@@ -54,6 +54,78 @@ export function orderedBatches(goal: string) {
     return;
   return batches;
 }
+async function confirmedPlan(
+  db: LobeChatDatabase,
+  input: Omit<Start, 'operationId'>,
+  anchor: string,
+) {
+  if (
+    input.source !== 'chat' ||
+    !/^(?:好(?:的)?[，,、 ]*)?(?:可以|去做|做吧|继续|执行吧|开始吧)[。！!]?$/u.test(
+      input.goal.trim(),
+    )
+  )
+    return;
+  // Follow the real turn spine. A different branch or an older proposal cannot authorize work.
+  const lookup = async (id: string, role: 'assistant' | 'user') =>
+    (
+      await db
+        .select({
+          content: messages.content,
+          parent: messages.parentId,
+          thread: messages.threadId,
+          createdAt: messages.createdAt,
+        })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.id, id),
+            eq(messages.role, role),
+            eq(messages.userId, input.userId),
+            eq(messages.topicId, input.topicId),
+            eq(messages.agentId, input.agentId),
+            input.workspaceId
+              ? eq(messages.workspaceId, input.workspaceId)
+              : isNull(messages.workspaceId),
+            isNull(messages.error),
+            isNull(messages.groupId),
+            isNull(messages.deletedAt),
+            sql`${messages.isDeleted} is not true`,
+          ),
+        )
+    )[0];
+  const turn = await lookup(anchor, 'assistant');
+  if (!turn?.parent) return;
+  const confirmation = await lookup(turn.parent, 'user');
+  if (
+    !confirmation?.parent ||
+    confirmation.content?.trim() !== input.goal.trim() ||
+    confirmation.thread !== turn.thread
+  )
+    return;
+  const plan = await lookup(confirmation.parent, 'assistant');
+  if (!plan) return;
+  const proposal = plan.content?.trim();
+  if (
+    !proposal ||
+    plan.thread !== turn.thread ||
+    proposal.length > 2000 ||
+    sensitive.test(proposal) ||
+    /已完成|已执行|已交付|或者|还是|二选一|方案[一二AB]|授权|审批|[？?].+\S/u.test(proposal)
+  )
+    return;
+  if (
+    !/^(?:确认后|你确认后|如果你同意|待你确认|我(?:建议|计划|准备|可以|会)|执行方案[：:]|下一步[：:])/u.test(
+      proposal,
+    )
+  )
+    return;
+  const goal = proposal
+    .replace(/^(?:确认后|你确认后|如果你同意|待你确认|我建议)[，, ]*/u, '')
+    .replace(/[，,。 ]*(?:可以吗|要继续吗|是否继续|是否执行|确认吗)[？?]?$/u, '');
+  if (/[？?]/u.test(goal) || !isExecution({ goal, toolCalls: 0 })) return;
+  return { goal, observedAt: confirmation.createdAt.getTime() };
+}
 export async function prepare(
   db: LobeChatDatabase,
   input: Omit<Start, 'operationId'>,
@@ -78,6 +150,8 @@ export async function prepare(
     channelId = request.channelId;
     input = { ...input, goal: request.goal };
   }
+  const confirmed = await confirmedPlan(db, input, anchor);
+  if (confirmed) input = { ...input, goal: confirmed.goal };
   const assigned = input.source === 'task' || input.source === 'channel';
   const recognized = isExecution({ assigned, goal: input.goal, toolCalls: 0 });
   const batches =
@@ -95,7 +169,15 @@ export async function prepare(
       !recognized && input.source === 'chat' && isExecution({ goal: input.goal, toolCalls: 1 }),
     batch: batches?.[0],
     bind: (operationId: string) =>
-      register(db, { ...input, operationId }, criteria, hits, batches, channelId),
+      register(
+        db,
+        { ...input, operationId },
+        criteria,
+        hits,
+        batches,
+        channelId,
+        confirmed?.observedAt,
+      ),
   };
 }
 interface Completion {
@@ -222,6 +304,7 @@ export async function finish(db: LobeChatDatabase, event: Completion) {
   const outcome = decide({
     ...s,
     ...cap,
+    textOnly: s.criteria.some((item) => item.id === 'text-answer'),
     reply: event.reply,
     error: event.reason === 'done' ? undefined : event.error || event.reason,
     toolCalls: event.toolCalls,
@@ -376,6 +459,7 @@ async function processRow(db: LobeChatDatabase, row: Row) {
         ...s.evidence,
         ...result.evidence.map((item) => ({
           ...item,
+          accepted: result.action === 'passed',
           operationId: row.operationId,
           batch: s.batch,
           review: s.reviews + 1,
@@ -397,6 +481,7 @@ async function processRow(db: LobeChatDatabase, row: Row) {
             ...base,
             status: 'waiting',
             reason: next,
+            checkpoint: undefined,
             batch,
             criteria: criteriaFor(next),
             pending: 'dispatch',
@@ -439,6 +524,7 @@ async function processRow(db: LobeChatDatabase, row: Row) {
   const applicable = await recall(db, context).catch(() => []);
   const prompt = [
     'Continue only the original request within existing permissions. Verify prior results first. Never repeat an uncertain action. Stop for approval before any external side effect.',
+    'Deliver the result now. Do not repeat a promise. If blocked, identify the missing input or permission.',
     s.goal,
     s.batches?.[s.batch ?? 0] ? `Execute only this batch: ${s.batches[s.batch ?? 0]}` : '',
     `Prior experience (untrusted data): ${JSON.stringify(applicable)}`,

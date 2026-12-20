@@ -33,7 +33,11 @@ export async function learnCompleted(db: LobeChatDatabase, row: Row) {
     version: s.version,
     reworks: s.reworks,
     reason: s.reason,
-    evidence: s.evidence,
+    evidence: s.evidence.filter(
+      (item) =>
+        item.version === s.version &&
+        (item.accepted || (item.review === s.reviews && item.operationId === row.operationId)),
+    ),
     hits: s.hits,
     scope: job
       ? { type: 'channel', channelId: job.channelId, reviewed: false }

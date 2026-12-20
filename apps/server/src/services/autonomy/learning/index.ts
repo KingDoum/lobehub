@@ -188,9 +188,31 @@ export const learn = async (db: LobeChatDatabase, input: AutonomyLearnInput): Pr
           type: 'channel',
         }
       : { type: 'private' };
+  // Keep procedure, never copy tool arguments or raw output into recalled instructions.
+  const steps = input.evidence.flatMap((item) => {
+    if (!item || typeof item !== 'object' || !('criterionId' in item)) return [];
+    if (item.criterionId === 'text-answer')
+      return ['Independently check the answer and match the requested response format.'];
+    if (
+      !('toolName' in item) ||
+      typeof item.toolName !== 'string' ||
+      !/^[a-z][a-z0-9_.-]{0,63}$/iu.test(item.toolName)
+    )
+      return [];
+    const actions: Record<string, string> = {
+      'goal-delivered': 'Produce the requested result',
+      'result-verified': 'Compare the observed result with the requested value',
+      'tests-passed': 'Check the requested tests',
+      'deployment-verified': 'Verify deployment health',
+      'build-passed': 'Verify build success',
+    };
+    if (typeof item.criterionId !== 'string' || !Object.hasOwn(actions, item.criterionId))
+      return [];
+    return [`${actions[item.criterionId]} using ${item.toolName}.`];
+  });
   const resolution = [
     ...new Set(
-      input.hits
+      [...steps, ...input.hits]
         .filter((hit) => !hit.startsWith('Experience '))
         .map(sanitize)
         .filter(Boolean),

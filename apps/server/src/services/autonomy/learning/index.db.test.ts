@@ -41,6 +41,7 @@ describe('autonomy learning storage and isolation', () => {
       ...input,
       evidence: [
         { kind: 'audit', verified: true, messageId: 'audit-message' },
+        { criterionId: 'result-verified', toolName: 'verifyFile', summary: 'token=hidden' },
         { kind: 'engineering', verified: true, messageId: 'engineering-message' },
         { text: 'private raw transcript and token=hidden' },
       ],
@@ -50,6 +51,8 @@ describe('autonomy learning storage and isolation', () => {
       version: 2,
     });
 
+    const [lesson] = await db.select().from(autonomyExperiences);
+    expect(lesson.state.resolution).toContainEqual(expect.stringContaining('verifyFile'));
     await expect(
       recall(db, {
         ...input,

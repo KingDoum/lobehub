@@ -1,3 +1,4 @@
+import { textDelivery } from '../review/delivery';
 // Headless Goal runs may omit trigger. Only explicit composer sources can opt in.
 export const eligibleTrigger = (trigger: string | undefined, orchestrated: boolean) =>
   trigger === 'channel' || (!orchestrated && (trigger === 'chat' || trigger === 'task'));
@@ -31,6 +32,7 @@ export const isExecution = ({ goal, toolCalls, assigned }: ExecutionSignal): boo
     )
   )
     return false;
+  if (textDelivery(text)) return true;
   const asksForAction = action.test(text);
   const asksOnlyForDiscussion =
     /(?:how\s+(?:do|would|can|should)\s+i|what\s+(?:if|about)|should\s+we|would\s+it\s+make\s+sense|explain|方案讨论|请问|介绍一下|是什么|为什么|如何|怎么(?:做|实现|开发)|如何(?:做|实现|开发)|建议|解释一下)/iu.test(
@@ -50,12 +52,14 @@ export const isExecution = ({ goal, toolCalls, assigned }: ExecutionSignal): boo
 };
 
 export interface SupervisionDecisionInput {
+  checkpoint?: string;
   continuations: number;
   error?: string;
   maxContinuations: number;
   maxRetries: number;
   reply: string;
   retries: number;
+  textOnly?: boolean;
   toolCalls: number;
   uncertain: boolean;
 }
@@ -118,11 +122,27 @@ export const decide = (input: SupervisionDecisionInput): SupervisionDecision => 
   if (externalWait.test(reply))
     return { action: 'wait', delayMs: 60_000, reason: 'The reply describes an external wait.' };
 
+  if (incompleteClaim.test(reply) || executionCommitment.test(reply) || !reply) {
+    const normalize = (value: string) => value.toLowerCase().replaceAll(/[\s\p{P}]/gu, '');
+    if (
+      !input.toolCalls &&
+      input.continuations > 0 &&
+      input.checkpoint !== undefined &&
+      normalize(input.checkpoint) === normalize(reply)
+    )
+      return {
+        action: 'decision',
+        reason: 'No progress: repeated response without new tool activity.',
+      };
+  }
   if (incompleteClaim.test(reply) || executionCommitment.test(reply)) {
     if (canContinue(input))
       return { action: 'continue', reason: 'The task appears incomplete and can be continued.' };
     return { action: 'review', reason: 'The automatic continuation limit was reached.' };
   }
+
+  if (input.textOnly && reply)
+    return { action: 'review', reason: 'Verify the submitted text answer.' };
 
   if (completionClaim.test(reply))
     return { action: 'review', reason: 'The Agent claims completion and the result needs review.' };

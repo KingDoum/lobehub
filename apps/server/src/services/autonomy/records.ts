@@ -43,6 +43,7 @@ export interface Details {
   criteria: Criterion[];
   decisionMode?: 'review' | 'tool' | 'manual';
   evidence: (Evidence & {
+    accepted?: boolean;
     operationId?: string;
     batch?: number;
     review?: number;
