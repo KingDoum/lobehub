@@ -762,7 +762,7 @@ export const execAgentTurn = async (
     !externalOrigin &&
     !webhookRouteGrant &&
     !cronJobId &&
-    eligibleTrigger(trigger, hasOrchestration)
+    eligibleTrigger(trigger, hasOrchestration, taskId ?? appContext?.taskId)
       ? await import('@/server/services/autonomy')
           .then(({ prepare }) =>
             prepare(

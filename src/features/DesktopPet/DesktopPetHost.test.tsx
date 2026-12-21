@@ -197,15 +197,17 @@ describe('desktop pet host', () => {
       includeTopicTitle: true,
     });
     const button = screen.getByRole('button');
-    expect(button.textContent).toContain('Build CLI');
-    expect(button.textContent).toContain('Deploy web');
+    expect(screen.getByRole('link', { name: 'Open Build CLI' }).getAttribute('href')).toContain(
+      '/agent/agent-1/',
+    );
+    expect(screen.getByRole('link', { name: 'Open Deploy web' })).toBeTruthy();
     expect(button.title).toContain('2 topics are running');
     rerender(
       <MemoryRouter>
         <DesktopPetView reducedMotion status={subscription} />
       </MemoryRouter>,
     );
-    expect(button.outerHTML).not.toMatch(/Build CLI|Deploy web/);
+    expect(button.parentElement?.outerHTML).not.toMatch(/Build CLI|Deploy web/);
   });
 
   it('keeps pending and running counts separate and hides stale titles', () => {

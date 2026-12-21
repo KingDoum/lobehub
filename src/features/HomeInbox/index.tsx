@@ -10,7 +10,10 @@ import {
 } from '@/business/client/features/HomeUsageWidget';
 import AsyncError from '@/components/AsyncError';
 import { ExecutionListView, ExecutionMetrics } from '@/features/Autonomy';
+import { distinctApprovals, executionSection } from '@/features/Autonomy/presentation';
+import { ReminderMute } from '@/features/Autonomy/ReminderMute';
 import { useExecutions } from '@/features/Autonomy/useExecutions';
+import { useReminderMute } from '@/features/Autonomy/useReminderMute';
 import { ChannelProposalCard } from '@/features/Channels/ChannelProposalCard';
 import { useChannelProposals } from '@/features/Channels/useChannelProposals';
 import { useChannelsEnabled } from '@/features/Channels/useChannelsEnabled';
@@ -240,18 +243,26 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   const recommendationsVisible = useRecommendationsVisible();
   const hiddenWidgets = useGlobalStore(systemStatusSelectors.hiddenHomeWidgets);
 
+  const showHistory = useGlobalStore((s) => s.status.homeShowExecutionHistory === true);
   const showPendingDecisions =
     isLogin === true && showRailSections && !hiddenWidgets.includes('pendingDecisions');
-  const executions = useExecutions(isLogin === true && showRailSections);
-  const items = executions.data?.items ?? [];
-  const decisions = items.filter(
-    (item) => item.state.status === 'decision' || item.state.lesson === 'pending',
-  );
+  const showAutonomy = isLogin === true && showRailSections && !hiddenWidgets.includes('autonomy');
+  const showExecutions = showPendingDecisions || showAutonomy;
+  const executions = useExecutions(showExecutions);
+  const items = showExecutions ? (executions.data?.items ?? []) : [];
+  const [autonomyCollapsed, setAutonomyCollapsed] = useState(true);
+  const [decisionsCollapsed, setDecisionsCollapsed] = useState(true);
+  const decisions = showPendingDecisions ? distinctApprovals(items) : [];
+  const activity = showAutonomy
+    ? items.filter(({ state }) => executionSection(state, showHistory) === 'autonomy')
+    : [];
+  const executionError = showExecutions && executions.error;
   const refreshExecutions = () => void executions.mutate();
-  const pendingDecisionList = usePendingDecisionList(showPendingDecisions, cacheScope);
-  const hasDecisions = Boolean(
-    pendingDecisionList.data?.actionableCount || pendingDecisionList.data?.resultCount,
-  );
+  const pendingDecisionList = usePendingDecisionList(showPendingDecisions, cacheScope, showHistory);
+  const reminders = useReminderMute(cacheScope);
+  const pending = pendingDecisionList.data;
+  const actionableCount = (pending?.actionableCount ?? 0) + decisions.length;
+  const hasDecisions = showPendingDecisions && Boolean(pendingDecisionList.defaultView);
 
   // Business-slot widget: `enabled` false while it's toggled off or its column
   // isn't on the page, so the slot implementation can skip its fetches.
@@ -285,10 +296,11 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   const blockState = resolveInboxBlockState({
     hasError: Boolean(briefsSWR.error),
     hasProposalContent:
-      Boolean(executions.error) ||
-      items.length > 0 ||
+      Boolean(executionError) ||
+      decisions.length > 0 ||
+      activity.length > 0 ||
       hasDecisions ||
-      Boolean(pendingDecisionList.error) ||
+      Boolean(showPendingDecisions && pendingDecisionList.error) ||
       (channelsEnabled &&
         Boolean(
           notices.length ||
@@ -431,12 +443,25 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
     }
     if (hasDecisions || decisions.length) {
       sections.push({
-        count: (pendingDecisionList.data?.actionableCount ?? 0) + decisions.length,
+        collapsed: decisionsCollapsed,
+        onCollapsedChange: setDecisionsCollapsed,
+        count: reminders.until ? undefined : actionableCount || undefined,
         key: 'pendingDecisions',
-        label: t('inbox.pendingDecision.title'),
+        label: reminders.until
+          ? t('autonomy.later')
+          : actionableCount
+            ? t('inbox.pendingDecision.title')
+            : pending?.unresolvedCount
+              ? t('inbox.pendingDecision.tabs.unresolved')
+              : t('inbox.pendingDecision.tabs.results'),
         node: (
           <Flexbox gap={8}>
-            <ExecutionListView items={decisions} refresh={refreshExecutions} />
+            <ReminderMute {...reminders} />
+            <ExecutionListView
+              bulk={!executionError}
+              items={decisions}
+              refresh={refreshExecutions}
+            />
             {hasDecisions && (
               <PendingDecisionRailCard
                 key={cacheScope}
@@ -450,22 +475,22 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
     }
   }
 
-  if (executions.error)
+  if (executionError)
     sections.push({
-      key: 'autonomy-error',
-      label: t('autonomy.title'),
-      node: <AsyncError error={executions.error} variant={'inline'} onRetry={refreshExecutions} />,
+      key: showAutonomy ? 'autonomy-error' : 'pendingDecisions-execution-error',
+      label: showAutonomy ? t('autonomy.title') : t('inbox.pendingDecision.title'),
+      node: <AsyncError error={executionError} variant={'inline'} onRetry={refreshExecutions} />,
     });
-  if (items.length)
+  if (activity.length)
     sections.push({
+      collapsed: autonomyCollapsed,
+      count: activity.length,
+      onCollapsedChange: setAutonomyCollapsed,
       key: 'autonomy',
       label: t('autonomy.title'),
       node: (
         <Flexbox gap={6}>
-          <ExecutionListView
-            items={items.filter((item) => !showPendingDecisions || !decisions.includes(item))}
-            refresh={refreshExecutions}
-          />
+          <ExecutionListView items={activity} refresh={refreshExecutions} />
           <ExecutionMetrics items={items} />
         </Flexbox>
       ),
@@ -645,6 +670,7 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   // loading skeleton rather than collapse it and slide the page back when the
   // cards land.
   const railFeedsSettled =
+    (!showExecutions || Boolean(executions.data || executions.error)) &&
     (!showPendingDecisions || Boolean(pendingDecisionList.data || pendingDecisionList.error)) &&
     (!showGoals || goals !== undefined || Boolean(goalsSWR.error)) &&
     (!showRailSections || Boolean(dayNews) || Boolean(newsSync.error));
@@ -717,7 +743,7 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
         }) => {
           if (selfShelled) return <Fragment key={key}>{node}</Fragment>;
 
-          if (isRail)
+          if (isRail || key === 'autonomy' || key === 'pendingDecisions')
             return (
               <RailCard
                 action={action}

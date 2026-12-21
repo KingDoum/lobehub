@@ -1,5 +1,6 @@
 'use client';
 
+import { AGENT_CHAT_TOPIC_URL } from '@lobechat/const';
 import { getElectronIpc } from '@lobechat/electron-client-ipc';
 import * as stylex from '@stylexjs/stylex';
 import {
@@ -224,6 +225,11 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
     const pet = useDesktopPetDisplayMood(currentMood);
     const { mood } = pet;
     const bubble = useDesktopPetMessage(status, includeTopicTitle);
+    // 独立挂载时没有路由上下文，使用同一话题地址跳转。
+    const openWithoutRouter = useInRouterContext()
+      ? undefined
+      : (agentId: string, topicId: string) =>
+          window.location.assign(AGENT_CHAT_TOPIC_URL(agentId, topicId));
     useEffect(() => {
       if (open) panelRef.current?.focus();
     }, [open]);
@@ -306,7 +312,7 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
           aria-expanded={open}
           aria-haspopup={'dialog'}
           aria-keyshortcuts={'ArrowLeft ArrowRight ArrowUp ArrowDown'}
-          aria-label={bubble.label}
+          aria-label={bubble.message}
           className={stylex.props(styles.button).className}
           data-desktop-pet={mood}
           ref={petButtonRef}
@@ -319,7 +325,6 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
           onPointerMove={onPointerMove}
           onPointerUp={finishDrag}
         >
-          {!open && <DesktopPetBubble {...bubble} below={position.y < 76} left={opensRight} />}
           <DesktopPetSprite
             key={mood}
             mood={mood}
@@ -329,6 +334,14 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
             onReactionEnd={pet.stopReaction}
           />
         </button>
+        {!open && (
+          <DesktopPetBubble
+            {...bubble}
+            below={position.y < 76}
+            left={opensRight}
+            onOpenTopic={openWithoutRouter}
+          />
+        )}
 
         {open && (
           <DesktopPetTopicPanel
@@ -343,9 +356,11 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
             placement={opensRight ? 'left' : 'right'}
             privacy={{ includeAgentName, includeTopicTitle }}
             ref={panelRef}
+            reminders={status.reminders}
             verticalPlacement={opensBelow ? 'below' : 'above'}
             onClose={close}
             onInteract={pet.interact}
+            onOpenTopic={openWithoutRouter}
             onResetPosition={reset}
             onRetry={status.refresh}
           />
@@ -358,6 +373,7 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
 DesktopPetView.displayName = 'DesktopPetView';
 
 interface DesktopPetContentProps {
+  alerts?: string;
   allowCelebration: boolean;
   enabled: boolean;
   includeAgentName?: boolean;
@@ -369,6 +385,7 @@ interface DesktopPetContentProps {
 
 const DesktopPetContent = memo<DesktopPetContentProps>(
   ({
+    alerts,
     allowCelebration,
     enabled,
     includeAgentName = false,
@@ -378,6 +395,7 @@ const DesktopPetContent = memo<DesktopPetContentProps>(
     reducedMotion,
   }) => {
     const status = useDesktopPetStatus({
+      alerts,
       allowCelebration,
       enabled: enabled && isDesktopPetRoute(pathname),
       includeAgentName,
@@ -400,6 +418,7 @@ const DesktopPetContent = memo<DesktopPetContentProps>(
 const RoutedDesktopPet = memo<Omit<DesktopPetContentProps, 'pathname'>>((props) => {
   const location = useLocation();
   const {
+    alerts,
     allowCelebration,
     enabled,
     includeAgentName = false,
@@ -414,6 +433,7 @@ const RoutedDesktopPet = memo<Omit<DesktopPetContentProps, 'pathname'>>((props) 
     void electronSystemService
       .configureDesktopPetWindow(
         createDesktopPetWindowConfig({
+          alerts,
           allowCelebration,
           enabled,
           includeAgentName,
@@ -422,7 +442,15 @@ const RoutedDesktopPet = memo<Omit<DesktopPetContentProps, 'pathname'>>((props) 
         }),
       )
       .catch((error: unknown) => console.error('[desktopPet:window]', error));
-  }, [allowCelebration, enabled, includeAgentName, includeTopicTitle, size, standaloneWindow]);
+  }, [
+    alerts,
+    allowCelebration,
+    enabled,
+    includeAgentName,
+    includeTopicTitle,
+    size,
+    standaloneWindow,
+  ]);
 
   if (standaloneWindow) return null;
   return <DesktopPetContent {...props} pathname={location.pathname} />;
@@ -443,12 +471,14 @@ const DesktopPetHost = () => {
     preferencesReady &&
     signedIn &&
     !workspaceId;
+  const alerts = useUserStore(userGeneralSettingsSelectors.desktopPetAlerts);
   const celebrate = useUserStore(userGeneralSettingsSelectors.desktopPetCelebrate);
   const includeAgentName = useUserStore(userGeneralSettingsSelectors.desktopPetShowAgentNames);
   const includeTopicTitle = useUserStore(userGeneralSettingsSelectors.desktopPetShowTopicTitles);
   const size = useUserStore(userGeneralSettingsSelectors.desktopPetSize);
   const props = {
     size,
+    alerts,
     allowCelebration: celebrate,
     enabled,
     includeAgentName,

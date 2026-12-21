@@ -1,6 +1,8 @@
+import { AGENT_CHAT_TOPIC_URL } from '@lobechat/const';
 import { cssVar } from '@lobehub/ui/stylex/cssVar.stylex';
 import * as stylex from '@stylexjs/stylex';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router';
 
 import type { DesktopPetSubscriptionResult } from './useDesktopPetStatus';
 
@@ -30,9 +32,22 @@ const styles = stylex.create({
   windowed: {
     width: '100%',
     maxWidth: '100%',
-    insetBlockEnd: '100%',
+    insetBlockEnd: 'auto',
+    insetBlockStart: 0,
     paddingBlock: 4,
     paddingInline: 5,
+  },
+  link: {
+    display: 'block',
+    width: '100%',
+    textAlign: 'start',
+    padding: 0,
+    borderWidth: 0,
+    backgroundColor: 'transparent',
+    color: cssVar.colorText,
+    fontSize: 'inherit',
+    cursor: 'pointer',
+    textDecoration: { 'default': 'none', ':hover': 'underline' },
   },
   line: { display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', lineHeight: '17px' },
 });
@@ -59,62 +74,118 @@ export const useDesktopPetMessage = (
   const { t } = useTranslation('common');
   const { t: home } = useTranslation('home');
   const summary = status.data?.summary;
-  const count =
-    summary?.waitingForHuman || summary?.failed || summary?.running || summary?.channelRunning || 0;
   const key = desktopPetStatusKey(status);
-  const primary = t(key, { count });
-  const titles =
-    includeTopicTitle && status.connection === 'ready' && !status.isStale && summary?.running
-      ? (status.data?.topics.flatMap(({ item }) =>
-          item.activity === 'running' && item.topicTitle?.trim() ? [item.topicTitle.trim()] : [],
-        ) ?? [])
+  const count = status.celebration
+    ? status.completionCount || 1
+    : summary?.waitingForHuman ||
+      summary?.failed ||
+      summary?.running ||
+      summary?.channelRunning ||
+      0;
+  const fresh = status.connection === 'ready' && !status.isStale;
+  const activity = summary?.waitingForHuman
+    ? 'waitingForHuman'
+    : summary?.failed
+      ? 'failed'
+      : 'running';
+  const topics =
+    fresh && includeTopicTitle
+      ? (status.data?.topics ?? []).map(({ item }, index) => ({
+          ...item,
+          title: item.topicTitle?.trim() || t('desktopPet.topic.anonymous', { index: index + 1 }),
+        }))
       : [];
+  // 两行优先留给当前状态，悬停仍可查看其它运行话题和助理统计。
+  const current = topics.filter((item) => item.activity === activity);
+  const reason = status.data?.topics[0]?.item.reason;
   const message =
-    titles.length && key !== 'desktopPet.status.running'
-      ? `${primary} · ${t('desktopPet.status.running', { count: summary?.running ?? 0 })}`
-      : primary;
+    fresh && reason === 'budget' && activity === 'failed'
+      ? t('desktopPet.state.budget')
+      : t(key, { count });
+  const titles = current.map((item) => item.title);
+  const concurrent =
+    fresh && activity !== 'running' && summary?.running
+      ? t('desktopPet.status.running', { count: summary.running })
+      : '';
+  if (concurrent && includeTopicTitle)
+    titles.splice(1, 0, t('desktopPet.status.alsoRunning', { count: summary?.running }));
   if (
     summary?.channelRunning &&
-    status.connection === 'ready' &&
-    !status.isStale &&
-    key !== 'desktopPet.status.channelRunning'
-  ) {
-    titles.unshift(t('desktopPet.status.channelRunning', { count: summary.channelRunning }));
-  }
-  if (summary?.autonomy && status.connection === 'ready' && !status.isStale)
-    titles.unshift(home('autonomy.pet', summary.autonomy));
-  return { message, titles, label: [message, ...titles].join('\n') };
+    fresh &&
+    key !== 'desktopPet.status.channelRunning' &&
+    includeTopicTitle
+  )
+    titles.push(t('desktopPet.status.channelRunning', { count: summary.channelRunning }));
+  const details = topics.filter((item) => item.activity !== activity).map((item) => item.title);
+  if (summary?.autonomy && fresh) details.push(home('autonomy.pet', summary.autonomy));
+  const label = [concurrent ? `${message} · ${concurrent}` : message, ...titles, ...details].join(
+    '\n',
+  );
+  const links = current.slice(0, concurrent ? 1 : 2);
+  return { message, titles, label, links };
 };
 
 export const DesktopPetBubble = ({
   message,
   titles,
+  label,
+  links,
+  onOpenTopic,
   below = false,
   left = true,
   windowed = false,
-}: {
-  message: string;
-  titles: string[];
+}: ReturnType<typeof useDesktopPetMessage> & {
+  onOpenTopic?: (agentId: string, topicId: string) => void;
   below?: boolean;
   left?: boolean;
   windowed?: boolean;
-}) => (
-  <span
-    aria-hidden
-    className={
-      stylex.props(
+}) => {
+  const { t } = useTranslation('common');
+  return (
+    <div
+      title={label}
+      {...stylex.props(
         styles.bubble,
         left ? styles.bubbleLeft : styles.bubbleRight,
         below && styles.below,
         windowed && styles.windowed,
-      ).className
-    }
-  >
-    <span className={stylex.props(styles.line).className}>{message}</span>
-    {titles.slice(0, 2).map((title, index) => (
-      <span className={stylex.props(styles.line).className} dir="auto" key={index}>
-        {title}
-      </span>
-    ))}
-  </span>
-);
+      )}
+    >
+      <span {...stylex.props(styles.line)}>{message}</span>
+      {titles.slice(0, 2).map((title, index) => {
+        const item = links[index];
+        if (!item)
+          return (
+            <span key={index} {...stylex.props(styles.line)}>
+              {title}
+            </span>
+          );
+        const props = {
+          ...stylex.props(styles.line, styles.link),
+          'aria-label': t('desktopPet.topic.open', { label: title, index: index + 1 }),
+          title,
+        };
+        return onOpenTopic ? (
+          <button
+            {...props}
+            dir="auto"
+            key={item.topicId}
+            type="button"
+            onClick={() => onOpenTopic(item.agentId, item.topicId)}
+          >
+            {title}
+          </button>
+        ) : (
+          <Link
+            {...props}
+            dir="auto"
+            key={item.topicId}
+            to={AGENT_CHAT_TOPIC_URL(item.agentId, item.topicId)}
+          >
+            {title}
+          </Link>
+        );
+      })}
+    </div>
+  );
+};

@@ -9,6 +9,7 @@ import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import type { LobeChatDatabase } from '@/database/type';
 
 import type { Criterion, Evidence } from './review';
+import type { Routing } from './supervision/level';
 
 export interface Owner {
   userId: string;
@@ -31,7 +32,7 @@ export type Status =
   | 'completed'
   | 'terminated'
   | 'failed';
-export interface Details {
+export interface Details extends Partial<Routing> {
   adopted?: boolean;
   batch?: number;
   batches?: string[];
@@ -109,12 +110,20 @@ export const identity = (row: Row) => ({
   workspaceId: row.workspaceId ?? undefined,
 });
 export const active = (s: Details) => !['terminated', 'completed', 'failed'].includes(s.status);
-export async function list(db: LobeChatDatabase, o: Owner, topicId?: string) {
+export async function list(db: LobeChatDatabase, o: Owner, topicId?: string, home = false) {
   if (!enabled()) return [];
   const rows = await db
     .select()
     .from(runs)
-    .where(and(owner(o), topicId ? eq(runs.topicId, topicId) : undefined))
+    .where(
+      and(
+        owner(o),
+        topicId ? eq(runs.topicId, topicId) : undefined,
+        home
+          ? sql`(${runs.state}->>'level' is distinct from '1' or (${runs.state}->>'status' = 'decision' and (${runs.state}->>'decisionMode' = 'tool' or ${runs.state}->>'reason' in ('approval required','The failure requires authorization or human input.'))))`
+          : undefined,
+      ),
+    )
     .orderBy(
       topicId
         ? desc(runs.createdAt)
@@ -168,6 +177,7 @@ export async function register(
   batches?: string[],
   channelId?: string,
   observedAt?: number,
+  routing?: Routing,
 ) {
   const { goal, operationId, topicId, agentId, userId, workspaceId, source } = input;
   return db.transaction(async (tx) => {
@@ -208,6 +218,7 @@ export async function register(
     if (!criteria) return;
     const startedAt = observedAt ?? Date.now();
     const state: Details = {
+      ...routing,
       goal,
       batches,
       batch: batches ? 0 : undefined,
@@ -293,12 +304,22 @@ export function hasReviewEvidence(row: Row) {
     )
   );
 }
+export function canSwitch(s: Details) {
+  return (
+    !s.batches &&
+    !s.reworks &&
+    ((s.status === 'running' && s.pending === 'watch') ||
+      (s.status === 'waiting' && s.pending === 'dispatch') ||
+      (s.status === 'reviewing' && s.pending === 'review'))
+  );
+}
 export async function control(
   db: LobeChatDatabase,
   o: Owner,
   id: string,
   revision: number,
-  action: 'accept' | 'pause' | 'resume' | 'terminate' | 'retry' | 'approve' | 'reject',
+  action:
+    'light' | 'full' | 'accept' | 'pause' | 'resume' | 'terminate' | 'retry' | 'approve' | 'reject',
 ) {
   if (!enabled()) return false;
   const [row] = await db
@@ -307,6 +328,25 @@ export async function control(
     .where(and(owner(o), eq(runs.id, id), eq(runs.revision, revision)));
   if (!row) return false;
   const s = details(row);
+  if (action === 'light' || action === 'full') {
+    const level = action === 'light' ? 1 : 2;
+    if (!canSwitch(s) || ((s.level ?? 2) === level && s.levelReason === 'manual')) return false;
+    const skipReview = level === 1 && s.pending === 'review';
+    return !!(await change(
+      db,
+      row,
+      {
+        level,
+        levelReason: 'manual',
+        status: skipReview ? 'completed' : s.status,
+        pending: skipReview ? undefined : s.pending,
+        waitKey: s.waitKey,
+        reason: skipReview ? 'light completion' : s.reason,
+        interventions: s.interventions + 1,
+      },
+      skipReview ? undefined : Math.max(0, (row.dueAt?.getTime() ?? 0) - Date.now()),
+    ));
+  }
   if (
     action === 'accept' &&
     s.status === 'decision' &&

@@ -30,7 +30,9 @@ interface HomeCustomization {
   recentsCount: number;
   reset: () => void;
   setRecentsCount: (value: number) => void;
+  showExecutionHistory: boolean;
   showPortrait: boolean;
+  toggleExecutionHistory: () => void;
   togglePortrait: () => void;
   toggleWidget: (key: HomeWidgetKey) => void;
   /** Whether the business usage widget exists here — gates its switch. */
@@ -48,6 +50,7 @@ export const useHomeCustomization = (): HomeCustomization => {
   const usageActive = useHomeUsageWidgetActive();
   const hiddenWidgets = useGlobalStore(systemStatusSelectors.hiddenHomeWidgets);
   const recentsCount = useGlobalStore(systemStatusSelectors.homeRecentsCount);
+  const showExecutionHistory = useGlobalStore((s) => s.status.homeShowExecutionHistory === true);
   const showPortrait = useGlobalStore(systemStatusSelectors.showHomePortrait);
   const updateSystemStatus = useGlobalStore((s) => s.updateSystemStatus);
 
@@ -60,6 +63,13 @@ export const useHomeCustomization = (): HomeCustomization => {
     },
     [hiddenWidgets, updateSystemStatus],
   );
+
+  const toggleExecutionHistory = useCallback(() => {
+    updateSystemStatus(
+      { homeShowExecutionHistory: !showExecutionHistory, homeCustomized: true },
+      'homeCustomize',
+    );
+  }, [showExecutionHistory, updateSystemStatus]);
 
   const togglePortrait = useCallback(() => {
     updateSystemStatus({ homeCustomized: true, showHomePortrait: !showPortrait }, 'homeCustomize');
@@ -94,7 +104,10 @@ export const useHomeCustomization = (): HomeCustomization => {
 
   const reset = useCallback(() => {
     // Back on the defaults, the page follows them again when they change.
-    updateSystemStatus({ ...HOME_CUSTOMIZE_DEFAULTS, homeCustomized: false }, 'homeCustomize');
+    updateSystemStatus(
+      { ...HOME_CUSTOMIZE_DEFAULTS, homeShowExecutionHistory: false, homeCustomized: false },
+      'homeCustomize',
+    );
   }, [updateSystemStatus]);
 
   const isWidgetHidden = useCallback(
@@ -112,6 +125,8 @@ export const useHomeCustomization = (): HomeCustomization => {
     setRecentsCount,
     showPortrait,
     toggleWidget,
+    showExecutionHistory,
+    toggleExecutionHistory,
     togglePortrait,
     usageActive,
   };

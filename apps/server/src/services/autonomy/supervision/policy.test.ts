@@ -108,3 +108,18 @@ it('T02 avoids common consultation requests and prioritizes unfinished work', ()
     }).action,
   ).toBe('continue');
 });
+
+it('leaves native task runs to their own lifecycle and keeps explicit assignments', () => {
+  expect(eligibleTrigger('task', false, 'task_native')).toBe(false);
+  expect(eligibleTrigger('task', false)).toBe(true);
+  expect(eligibleTrigger('chat', false, 'task_native')).toBe(true);
+});
+
+it.each([
+  '之前的更新有啥变化？',
+  '看视频时声音卡顿，不知道咋回事。之前没出现这个问题',
+  '12/17 更新 AMD 显卡音频驱动：AMD Software',
+  '这个问题怎么回事？',
+])('does not supervise a conversation about past work: %s', (goal) => {
+  expect(isExecution({ goal, toolCalls: 1 })).toBe(false);
+});

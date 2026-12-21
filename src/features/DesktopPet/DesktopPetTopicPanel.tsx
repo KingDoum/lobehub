@@ -23,6 +23,8 @@ import type { Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 
+import { ReminderMute } from '@/features/Autonomy/ReminderMute';
+import type { useReminderMute } from '@/features/Autonomy/useReminderMute';
 import type { DesktopPetRequestFailure } from '@/services/desktopPet';
 
 import type { DesktopPetConnection } from './petState';
@@ -194,12 +196,15 @@ export interface DesktopPetTopicPanelProps {
   placement: 'left' | 'right';
   privacy?: DesktopPetPrivacy;
   ref?: Ref<HTMLDivElement>;
+  reminders?: ReturnType<typeof useReminderMute>;
   size?: number;
   verticalPlacement?: 'above' | 'below';
   windowed?: boolean;
 }
 
 const activityKey = (item: DesktopPetStatusItem) => {
+  if (item.reason === 'budget' || item.reason === 'reviewing' || item.reason === 'reworking')
+    return `desktopPet.state.${item.reason}`;
   if (item.reason === 'waitingForTool') return 'desktopPet.state.waitingForTool';
   if (item.reason === 'waitingForClient') return 'desktopPet.state.waitingForClient';
   return `desktopPet.state.${item.activity}`;
@@ -210,6 +215,7 @@ const activityKey = (item: DesktopPetStatusItem) => {
  * only when the server returned them after explicit preference authorization.
  */
 export const DesktopPetTopicPanel = ({
+  reminders,
   canPlay,
   onInteract,
   celebration,
@@ -294,6 +300,9 @@ export const DesktopPetTopicPanel = ({
       </div>
 
       <div className={stylex.props(styles.content).className}>
+        {reminders && (!!reminders.until || !!data?.summary.waitingForHuman) && (
+          <ReminderMute {...reminders} />
+        )}
         {connectionKey && (
           <div className={stylex.props(styles.alert).className} role={error ? 'alert' : 'status'}>
             {t(connectionKey)}

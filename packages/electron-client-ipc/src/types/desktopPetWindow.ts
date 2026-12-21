@@ -4,10 +4,14 @@ export const resolveDesktopPetSize = (size?: number) =>
 
 export const desktopPetWindowDimensions = (config?: DesktopPetWindowConfig | null) => {
   const size = resolveDesktopPetSize(config?.size);
-  return { height: size + (config?.includeTopicTitle ? 64 : 0), width: size };
+  return {
+    height: size + (config?.includeTopicTitle ? 64 : config?.alerts !== undefined ? 30 : 0),
+    width: size,
+  };
 };
 
 export interface DesktopPetWindowConfig {
+  alerts?: string;
   allowCelebration: boolean;
   enabled: boolean;
   includeAgentName: boolean;

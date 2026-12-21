@@ -1,7 +1,13 @@
 import { textDelivery } from '../review/delivery';
 // Headless Goal runs may omit trigger. Only explicit composer sources can opt in.
-export const eligibleTrigger = (trigger: string | undefined, orchestrated: boolean) =>
-  trigger === 'channel' || (!orchestrated && (trigger === 'chat' || trigger === 'task'));
+// TaskRunner already owns scheduling, review and completion for native task IDs.
+export const eligibleTrigger = (
+  trigger: string | undefined,
+  orchestrated: boolean,
+  taskId?: string | null,
+) =>
+  trigger === 'channel' ||
+  (!orchestrated && (trigger === 'chat' || (trigger === 'task' && !taskId)));
 
 export interface ExecutionSignal {
   assigned?: boolean;
@@ -33,6 +39,15 @@ export const isExecution = ({ goal, toolCalls, assigned }: ExecutionSignal): boo
   )
     return false;
   if (textDelivery(text)) return true;
+  // A question or dated changelog can mention an action without requesting it.
+  const directRequest = /(?:请|帮我|麻烦|你去|你来|给我|需要你|你把|你做|你执行)/u.test(text);
+  if (
+    !directRequest &&
+    /(?:怎么回事|咋回事|有啥变化|有什么变化|有何变化|什么原因|^(?:\d{4}[-/])?\d{1,2}[-/]\d{1,2}\s+更新)/u.test(
+      text,
+    )
+  )
+    return false;
   const asksForAction = action.test(text);
   const asksOnlyForDiscussion =
     /(?:how\s+(?:do|would|can|should)\s+i|what\s+(?:if|about)|should\s+we|would\s+it\s+make\s+sense|explain|方案讨论|请问|介绍一下|是什么|为什么|如何|怎么(?:做|实现|开发)|如何(?:做|实现|开发)|建议|解释一下)/iu.test(
@@ -55,6 +70,7 @@ export interface SupervisionDecisionInput {
   checkpoint?: string;
   continuations: number;
   error?: string;
+  level?: 1 | 2;
   maxContinuations: number;
   maxRetries: number;
   reply: string;
@@ -65,7 +81,7 @@ export interface SupervisionDecisionInput {
 }
 
 export interface SupervisionDecision {
-  action: 'review' | 'continue' | 'wait' | 'decision' | 'failed';
+  action: 'completed' | 'review' | 'continue' | 'wait' | 'decision' | 'failed';
   delayMs?: number;
   reason: string;
 }
@@ -138,9 +154,18 @@ export const decide = (input: SupervisionDecisionInput): SupervisionDecision => 
   if (incompleteClaim.test(reply) || executionCommitment.test(reply)) {
     if (canContinue(input))
       return { action: 'continue', reason: 'The task appears incomplete and can be continued.' };
-    return { action: 'review', reason: 'The automatic continuation limit was reached.' };
+    return {
+      action: input.level === 1 ? 'failed' : 'review',
+      reason: 'The automatic continuation limit was reached.',
+    };
   }
 
+  if (input.level === 1) {
+    if (reply) return { action: 'completed', reason: 'light completion' };
+    return canContinue(input)
+      ? { action: 'continue', reason: 'The run ended without a useful response.' }
+      : { action: 'failed', reason: 'No response after the continuation limit.' };
+  }
   if (input.textOnly && reply)
     return { action: 'review', reason: 'Verify the submitted text answer.' };
 

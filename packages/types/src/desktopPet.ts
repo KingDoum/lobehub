@@ -5,6 +5,9 @@ export type DesktopPetActivity = 'idle' | 'running' | 'waitingForHuman' | 'faile
 export type DesktopPetStatusActivity = Exclude<DesktopPetActivity, 'idle' | 'completed'>;
 
 export type DesktopPetReason =
+  | 'budget'
+  | 'reviewing'
+  | 'reworking'
   | 'approvalPending'
   | 'completed'
   | 'operationAbandoned'

@@ -80,10 +80,12 @@ export class DesktopPetModel {
     generatedAt,
     includeAgentName,
     includeTopicTitle,
+    managedOperationIds,
   }: {
     generatedAt: Date;
     includeAgentName: boolean;
     includeTopicTitle: boolean;
+    managedOperationIds?: string[];
   }): Promise<DesktopPetPersonalSnapshot> =>
     this.db.transaction(async (tx) => {
       await tx.execute(sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY`);
@@ -92,6 +94,7 @@ export class DesktopPetModel {
         generatedAt,
         includeAgentName,
         includeTopicTitle,
+        managedOperationIds,
       });
 
       // Read only live group jobs. Channel execution topics stay private, even when
@@ -197,10 +200,12 @@ export class DesktopPetModel {
       generatedAt,
       includeAgentName,
       includeTopicTitle,
+      managedOperationIds,
     }: {
       generatedAt: Date;
       includeAgentName: boolean;
       includeTopicTitle: boolean;
+      managedOperationIds?: string[];
     },
   ) => {
     const queryDb = db as LobeChatDatabase;
@@ -226,7 +231,14 @@ export class DesktopPetModel {
         and(
           this.personalOperationCondition(),
           eq(topics.agentId, agentOperations.agentId),
-          this.candidateWindowCondition(generatedAt),
+          // A supervised execution can still be reviewing or waiting long after
+          // its underlying operation ended. Keep all personal visibility checks.
+          includeTopicTitle && managedOperationIds?.length
+            ? or(
+                this.candidateWindowCondition(generatedAt),
+                inArray(agentOperations.id, managedOperationIds),
+              )
+            : this.candidateWindowCondition(generatedAt),
         ),
       )
       .orderBy(agentOperations.createdAt, agentOperations.id);

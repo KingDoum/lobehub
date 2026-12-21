@@ -53,6 +53,7 @@ interface DesktopPetWindowViewProps {
 export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
   const reducedMotion = useDesktopPetReducedMotion();
   const status = useDesktopPetStatus({
+    alerts: config.alerts,
     allowCelebration: config.allowCelebration,
     enabled: config.enabled,
     includeAgentName: config.includeAgentName,
@@ -173,7 +174,7 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
         aria-controls={PANEL_ID}
         aria-expanded={open}
         aria-haspopup={'dialog'}
-        aria-label={bubble.label}
+        aria-label={bubble.message}
         className={stylex.props(styles.button).className}
         data-desktop-pet={mood}
         style={{ ...petPosition, height: size, width: size }}
@@ -186,7 +187,6 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
         onPointerMove={onPointerMove}
         onPointerUp={finishDrag}
       >
-        {!open && height > size && <DesktopPetBubble {...bubble} windowed />}
         <DesktopPetSprite
           key={mood}
           mood={mood}
@@ -196,6 +196,17 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
           onReactionEnd={pet.stopReaction}
         />
       </button>
+      {!open && height > size && (
+        <DesktopPetBubble
+          {...bubble}
+          windowed
+          onOpenTopic={(agentId, topicId) =>
+            void openTopic(agentId, topicId).catch((error: unknown) =>
+              console.error('[desktopPet:topic]', error),
+            )
+          }
+        />
+      )}
 
       {open && (
         <DesktopPetTopicPanel
@@ -208,6 +219,7 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
           isStale={status.isStale}
           panelId={PANEL_ID}
           placement={placement.horizontal}
+          reminders={status.reminders}
           size={size}
           verticalPlacement={placement.vertical}
           privacy={{

@@ -26,6 +26,10 @@ export const desktopPetRouter = router({
     .input(
       z
         .object({
+          alerts: z
+            .array(z.enum(['running', 'approval', 'failure', 'review', 'budget']))
+            .max(5)
+            .optional(),
           includeAgentName: z.boolean().default(false),
           includeTopicTitle: z.boolean().default(false),
         })
@@ -36,6 +40,7 @@ export const desktopPetRouter = router({
       try {
         return {
           data: await new DesktopPetService(ctx.serverDB, ctx.userId).getStatus({
+            alerts: input.alerts,
             includeAgentName: input.includeAgentName,
             includeTopicTitle: input.includeTopicTitle,
           }),

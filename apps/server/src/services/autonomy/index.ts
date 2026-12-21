@@ -16,11 +16,13 @@ import { learnCompleted } from './governance';
 import { recall } from './learning';
 import {
   change,
+  control,
   details,
   enabled,
   exhausted,
   identity,
   limits,
+  list,
   register,
   type Row,
   type Start,
@@ -28,6 +30,8 @@ import {
 } from './records';
 import { criteriaFor, review } from './review';
 import { decide, dispatch, isExecution } from './supervision';
+import { classify, currentRequest, requestText, type Routing } from './supervision/level';
+import { inferLevel } from './supervision/semantic';
 
 // Only explicit, ordered, independently described batches are eligible. The
 // original goal stays immutable. A reviewer must pass every batch in order.
@@ -150,26 +154,46 @@ export async function prepare(
     channelId = request.channelId;
     input = { ...input, goal: request.goal };
   }
+  input = { ...input, goal: currentRequest(input.goal) };
   const confirmed = await confirmedPlan(db, input, anchor);
   if (confirmed) input = { ...input, goal: confirmed.goal };
   const assigned = input.source === 'task' || input.source === 'channel';
-  const recognized = isExecution({ assigned, goal: input.goal, toolCalls: 0 });
+  const choice = classify(input.goal, assigned);
+  const action = choice && 'action' in choice ? choice.action : undefined;
+  const [target] = action ? await list(db, input, input.topicId) : [];
+  let routing: Routing | undefined = choice && 'level' in choice ? choice : undefined;
+  if (choice && 'ambiguous' in choice && input.source === 'chat' && !sensitive.test(input.goal))
+    routing = await inferLevel(db, input, requestText(input.goal)).catch(() => undefined);
+  const recognized = !!routing;
+  if (recognized)
+    input = { ...input, goal: input.goal.trim().replace(/^\/L[12][\s，,:：]+/iu, '') };
   const batches =
-    recognized && input.source === 'chat' && !sensitive.test(input.goal)
+    routing?.level === 2 && input.source === 'chat' && !sensitive.test(input.goal)
       ? orderedBatches(input.goal)
       : undefined;
   const criteria = recognized ? criteriaFor(batches?.[0] ?? input.goal) : null;
   const hits =
-    recognized && input.source !== 'channel'
+    routing?.level === 2 && input.source !== 'channel'
       ? await recall(db, { ...input, executionId: anchor }).catch(() => [])
       : [];
   return {
     hits,
-    reconsider:
-      !recognized && input.source === 'chat' && isExecution({ goal: input.goal, toolCalls: 1 }),
+    reconsider: !choice && input.source === 'chat' && !!classify(input.goal, false, 1),
     batch: batches?.[0],
-    bind: (operationId: string) =>
-      register(
+    bind: async (operationId: string) => {
+      if (action) {
+        if (target?.agentId === input.agentId && target.state.source === input.source)
+          await control(db, input, target.id, target.revision, action);
+        return;
+      }
+      if (
+        !recognized &&
+        !/^(?:停止|终止|取消|暂停|改成|改为|不用再|不要继续|stop|cancel|pause)/iu.test(
+          input.goal.trim(),
+        )
+      )
+        return;
+      await register(
         db,
         { ...input, operationId },
         criteria,
@@ -177,7 +201,9 @@ export async function prepare(
         batches,
         channelId,
         confirmed?.observedAt,
-      ),
+        routing,
+      );
+    },
   };
 }
 interface Completion {
@@ -224,12 +250,15 @@ async function reconsider(db: LobeChatDatabase, event: Completion) {
         isNull(ops.parentOperationId),
       ),
     );
+  const goal = currentRequest(candidate?.goal ?? '');
+  const route = classify(goal, false, event.toolCalls);
   if (
     !candidate?.goal ||
     !candidate.agentId ||
     !candidate.topicId ||
-    !isExecution({ goal: candidate.goal, toolCalls: event.toolCalls }) ||
-    sensitive.test(candidate.goal)
+    !route ||
+    !('level' in route) ||
+    sensitive.test(goal)
   )
     return;
   await register(
@@ -239,15 +268,16 @@ async function reconsider(db: LobeChatDatabase, event: Completion) {
       agentId: candidate.agentId,
       topicId: candidate.topicId,
       workspaceId: candidate.workspaceId ?? undefined,
-      goal: candidate.goal,
+      goal,
       source: 'chat',
       operationId: event.operationId,
     },
-    criteriaFor(candidate.goal),
+    criteriaFor(goal),
     [],
     undefined,
     undefined,
     candidate.createdAt.getTime(),
+    route,
   );
   return (await db.select().from(runs).where(eq(runs.operationId, event.operationId)))[0];
 }
@@ -310,7 +340,25 @@ export async function finish(db: LobeChatDatabase, event: Completion) {
     toolCalls: event.toolCalls,
     uncertain: event.reason !== 'done' && (event.toolCalls > 0 || sensitive.test(s.goal)),
   });
-  const base = { ...progress, reason: outcome.reason };
+  const promote =
+    s.level === 1 &&
+    s.levelReason !== 'manual' &&
+    event.reason === 'done' &&
+    (outcome.action === 'wait' || (outcome.action === 'continue' && event.toolCalls >= 3));
+  const base = {
+    ...progress,
+    reason: outcome.reason,
+    ...(promote ? { level: 2 as const, levelReason: 'progress' as const } : {}),
+  };
+  if (s.level === 1 && !promote && event.reason === 'done' && outcome.action === 'wait') {
+    return change(db, row, {
+      ...base,
+      status: 'paused',
+      reason: 'external wait requires full mode',
+      pausedFrom: { status: 'waiting', pending: 'dispatch', reason: outcome.reason },
+    });
+  }
+  if (outcome.action === 'completed') return change(db, row, { ...base, status: 'completed' });
   if (outcome.action === 'decision' || outcome.action === 'failed')
     return change(db, row, { ...base, status: outcome.action });
   if (outcome.action === 'review')
@@ -521,7 +569,7 @@ async function processRow(db: LobeChatDatabase, row: Row) {
     operationId,
   );
   if (!claim) return;
-  const applicable = await recall(db, context).catch(() => []);
+  const applicable = s.level === 1 ? [] : await recall(db, context).catch(() => []);
   const prompt = [
     'Continue only the original request within existing permissions. Verify prior results first. Never repeat an uncertain action. Stop for approval before any external side effect.',
     'Deliver the result now. Do not repeat a promise. If blocked, identify the missing input or permission.',

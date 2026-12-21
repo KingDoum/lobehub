@@ -493,7 +493,7 @@ const ChatInput = memo<ChatInputProps>(
             {notices}
             <InputCompletionErrorAlert />
             {!disableQueue && hasQueuedMessages && <QueueTray />}
-            {topicId && <ConversationExecution key={topicId} topicId={topicId} />}
+            {compact && topicId && <ConversationExecution key={topicId} topicId={topicId} />}
             <TodoProgress topAttached={!disableQueue && hasQueuedMessages} />
             <OpStatusTray topAttached={(!disableQueue && hasQueuedMessages) || hasTodos} />
             {/* Goals this conversation planned; sits last so it rides flush on the input. */}
@@ -512,8 +512,13 @@ const ChatInput = memo<ChatInputProps>(
             isConfigLoading={isConfigLoading}
             leftContent={leftContent}
             placeholderVariant={placeholderVariant}
-            sendAreaPrefix={businessSendAreaPrefix}
             showControlBar={showControlBar}
+            sendAreaPrefix={
+              <>
+                {topicId && <ConversationExecution key={topicId} topicId={topicId} />}
+                {businessSendAreaPrefix}
+              </>
+            }
           />
         </div>
       </WideScreenContainer>

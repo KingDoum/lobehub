@@ -63,11 +63,12 @@ const workflowStreamingExpandLevel = (s: UserStore) =>
 /** The page-level pet is opt-in so it never starts making background requests by default. */
 const desktopPetSize = (s: UserStore) => resolveDesktopPetSize(generalConfig(s).desktopPetSize);
 const desktopPetEnabled = (s: UserStore) => generalConfig(s).desktopPetEnabled ?? false;
+const desktopPetAlerts = (s: UserStore) => generalConfig(s).desktopPetAlerts ?? 'running,approval';
 const desktopPetCelebrate = (s: UserStore) => generalConfig(s).desktopPetCelebrate ?? true;
 const desktopPetShowAgentNames = (s: UserStore) =>
   generalConfig(s).desktopPetShowAgentNames ?? false;
 const desktopPetShowTopicTitles = (s: UserStore) =>
-  generalConfig(s).desktopPetShowTopicTitles ?? false;
+  generalConfig(s).desktopPetShowTopicTitles ?? true;
 
 /** What a message sent during a run does; defaults to steer. */
 const followUpBehavior = (s: UserStore): FollowUpBehavior =>
@@ -80,6 +81,7 @@ const restartUnsteerableRun = (s: UserStore): boolean =>
 export const userGeneralSettingsSelectors = {
   animationMode,
   config: generalConfig,
+  desktopPetAlerts,
   desktopPetCelebrate,
   desktopPetEnabled,
   desktopPetShowAgentNames,
