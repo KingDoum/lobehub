@@ -105,6 +105,14 @@ class ElectronSystemService {
     return this.ipc.desktopPetWindow.move(cursor);
   }
 
+  async openDesktopPetChannel(params: {
+    channelId: string;
+    threadId: string | null;
+    projectId: string | null;
+  }) {
+    return this.ipc.desktopPetWindow.openChannel(params);
+  }
+
   async openDesktopPetTopic(params: {
     agentId: string;
     topicId: string;

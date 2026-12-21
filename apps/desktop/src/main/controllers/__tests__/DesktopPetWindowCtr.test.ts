@@ -143,6 +143,18 @@ describe('DesktopPetWindowCtr', () => {
       y: 100,
     });
 
+    controller.openChannel({
+      channelId: 'channel-a',
+      threadId: 'thread-b',
+      projectId: 'project-c',
+    });
+    expect(mainWindow.broadcast).toHaveBeenCalledWith('navigate', {
+      path: '/project/project-c/channels/channel-a/threads/thread-b',
+      reuseTab: true,
+    });
+    expect(() =>
+      controller.openChannel({ channelId: '../settings', threadId: null, projectId: null }),
+    ).toThrow();
     controller.openTopic({ agentId: 'agent-a', topicId: 'topic-b' });
     expect(mainWindow.show).toHaveBeenCalled();
     expect(mainWindow.broadcast).toHaveBeenCalledWith('navigate', {

@@ -5,6 +5,7 @@ import { useActiveWorkspaceId } from '@/business/client/hooks/useActiveWorkspace
 import { useReminderMute } from '@/features/Autonomy/useReminderMute';
 import { useAppOrigin } from '@/hooks/useAppOrigin';
 import { useSingleton } from '@/hooks/useSingleton';
+import { useRealtimeTopic } from '@/libs/realtime';
 import { subscribeAutonomyChange } from '@/services/autonomyEvents';
 import { type DesktopPetRequestResult, requestDesktopPetStatus } from '@/services/desktopPet';
 import { useUserStore } from '@/store/user';
@@ -56,6 +57,7 @@ export interface UseDesktopPetStatusOptions {
   enabled?: boolean;
   includeAgentName?: boolean;
   includeTopicTitle?: boolean;
+  onWorkChange?: () => void;
 }
 
 export interface DesktopPetSubscriptionResult extends DesktopPetStatusState {
@@ -107,6 +109,7 @@ export const createDesktopPetScopeKey = ({
  */
 export const useDesktopPetStatus = ({
   alerts = 'running,approval',
+  onWorkChange,
   allowCelebration = true,
   enabled = false,
   includeAgentName = false,
@@ -148,6 +151,14 @@ export const useDesktopPetStatus = ({
   });
   const [refreshVersion, setRefreshVersion] = useState(0);
   const loadRef = useRef<(() => void) | null>(null);
+  const invalidateRef = useRef<(() => void) | null>(null);
+  const changeRef = useRef(onWorkChange);
+  changeRef.current = onWorkChange;
+  useRealtimeTopic(scopeKey ? { kind: 'operation' } : null, () => invalidateRef.current?.());
+  useRealtimeTopic(
+    scopeKey && activeAlerts.split(',').includes('running') ? { kind: 'channel' } : null,
+    () => invalidateRef.current?.(),
+  );
   const requests = useSingleton(() => new DesktopPetRequestDeduplicator<DesktopPetRequestResult>());
   const completions = useSingleton(() => new DesktopPetCompletionMemory());
   const allowCelebrationRef = useRef(allowCelebration);
@@ -174,6 +185,23 @@ export const useDesktopPetStatus = ({
     let hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
     let offline = typeof navigator !== 'undefined' && navigator.onLine === false;
     let failures = 0;
+    let dirty = false;
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const invalidate = () => {
+      if (disposed || stopped || hidden || offline) return;
+      dirty = true;
+      if (pending || refreshTimer !== undefined) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = undefined;
+        if (disposed || stopped || hidden || offline || pending) return;
+        dirty = false;
+        clearPollTimer();
+        requests.reset();
+        load();
+        changeRef.current?.();
+      }, 250);
+    };
+    invalidateRef.current = invalidate;
     let pending: Promise<{
       completedAt: number;
       reused: boolean;
@@ -382,7 +410,10 @@ export const useDesktopPetStatus = ({
           console.error('[desktopPet:poll]', error);
         })
         .finally(() => {
-          if (pending === current) pending = null;
+          if (pending === current) {
+            pending = null;
+            if (dirty) invalidate();
+          }
         });
     };
 
@@ -464,6 +495,8 @@ export const useDesktopPetStatus = ({
     return () => {
       disposed = true;
       unsubscribe();
+      invalidateRef.current = null;
+      clearTimeout(refreshTimer);
       clearExpiryTimer();
       clearPollTimer();
       if (celebrationTimer !== undefined) clearTimeout(celebrationTimer);

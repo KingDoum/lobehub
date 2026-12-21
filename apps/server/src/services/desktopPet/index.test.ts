@@ -602,3 +602,73 @@ describe('autonomy reminders', () => {
     ).toBe(1);
   });
 });
+
+it('attaches nested live children to the correct topic or channel without disclosing private locators', () => {
+  const data: DesktopPetPersonalSnapshot = {
+    operations: [operation()],
+    channelAgents: [{ name: 'CEO' }],
+    channelJobs: [
+      {
+        id: 'job',
+        agentId: 'ceo',
+        channelId: 'room',
+        operationId: 'private',
+        projectId: null,
+        threadId: null,
+        title: ' Team ',
+        name: ' CEO ',
+      },
+    ],
+    children: [
+      { ...operation({ id: 'a' }), parentId: 'operation' },
+      { ...operation({ id: 'b' }), parentId: 'a' },
+      { ...operation({ id: 'c' }), parentId: 'private' },
+      { ...operation({ id: 'stale', updatedAt: ago(86400000) }), parentId: 'a' },
+    ],
+  };
+  const result = buildDesktopPetStatus(data, { generatedAt });
+  expect(result.work).toEqual({ agents: 2, channels: 1, replies: 1, children: 3 });
+  expect(result.topics[0].children).toEqual([
+    { id: 'a', depth: 1 },
+    { id: 'b', depth: 2 },
+  ]);
+  expect(result.channels).toEqual([
+    {
+      id: 'job',
+      channelId: 'room',
+      projectId: null,
+      threadId: null,
+      children: [{ id: 'c', depth: 1 }],
+    },
+  ]);
+  expect(
+    buildDesktopPetStatus(data, { generatedAt, includeAgentName: true, includeTopicTitle: true })
+      .channels,
+  ).toMatchObject([{ title: 'Team', agentName: 'CEO', children: [{ agentName: 'Agent name' }] }]);
+  expect(
+    buildDesktopPetStatus(data, { generatedAt, alerts: ['approval'] }).channels,
+  ).toBeUndefined();
+});
+
+it('counts distinct channels, agents and all descendants beyond the detail limit', () => {
+  const channelJobs = Array.from({ length: 52 }, (_, i) => ({
+    id: `job${i}`,
+    channelId: `room${i % 2}`,
+    agentId: 'ceo',
+    operationId: `root${i}`,
+    name: null,
+    title: null,
+    projectId: null,
+    threadId: null,
+  }));
+  const children = channelJobs.map((job) => ({
+    ...operation({ id: `child${job.id}` }),
+    parentId: job.operationId,
+  }));
+  const result = buildDesktopPetStatus(
+    { operations: [], channelJobs, children, channelAgents: [{ name: null }] },
+    { generatedAt },
+  );
+  expect(result.channels).toHaveLength(50);
+  expect(result.work).toEqual({ agents: 2, channels: 2, replies: 52, children: 52 });
+});

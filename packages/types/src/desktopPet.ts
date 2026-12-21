@@ -48,8 +48,23 @@ export interface DesktopPetStatusItem {
   topicTitle?: string | null;
 }
 
-/** A topic label is never returned. Clients address it only by its locator. */
+export interface DesktopPetChild {
+  agentName?: string | null;
+  depth: number;
+  id: string;
+}
+export interface DesktopPetChannel {
+  agentName?: string | null;
+  channelId: string;
+  children?: DesktopPetChild[];
+  id: string;
+  projectId: string | null;
+  threadId: string | null;
+  title?: string | null;
+}
+
 export interface DesktopPetTopicStatus {
+  children?: DesktopPetChild[];
   item: DesktopPetStatusItem;
   topicId: string;
 }
@@ -86,6 +101,7 @@ export interface DesktopPetSummary {
 export interface DesktopPetStatus {
   activity: DesktopPetActivity;
   channelAgentNames?: string[];
+  channels?: DesktopPetChannel[];
   generatedAt: Date;
   recentDone: DesktopPetCompletedItem[];
   summary: DesktopPetSummary;
@@ -93,4 +109,6 @@ export interface DesktopPetStatus {
   totalTopics: number;
   truncated: boolean;
   version: typeof DESKTOP_PET_STATUS_VERSION;
+  /** Counts before detail limits. An agent can reply in multiple channels. */
+  work?: { agents: number; channels: number; replies: number; children: number };
 }

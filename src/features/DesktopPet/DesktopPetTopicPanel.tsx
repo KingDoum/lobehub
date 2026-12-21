@@ -2,6 +2,7 @@
 
 import { AGENT_CHAT_TOPIC_URL } from '@lobechat/const';
 import type {
+  DesktopPetChannel,
   DesktopPetCompletedItem,
   DesktopPetStatus,
   DesktopPetStatusItem,
@@ -30,6 +31,7 @@ import type { DesktopPetRequestFailure } from '@/services/desktopPet';
 import type { DesktopPetConnection } from './petState';
 import { type DesktopPetPrivacy, sanitizeDesktopPetItem } from './privacy';
 import type { PetAction } from './useDesktopPetDisplayMood';
+import { ChannelWork, ChildWork } from './WorkDetails';
 
 const styles = stylex.create({
   alert: {
@@ -189,6 +191,7 @@ export interface DesktopPetTopicPanelProps {
   maxHeight?: number;
   onClose: () => void;
   onInteract?: (action: PetAction) => void;
+  onOpenChannel?: (row: DesktopPetChannel) => void;
   onOpenTopic?: (agentId: string, topicId: string) => void;
   onResetPosition?: () => void;
   onRetry: () => void;
@@ -223,6 +226,7 @@ export const DesktopPetTopicPanel = ({
   data,
   error,
   isStale,
+  onOpenChannel,
   onOpenTopic,
   onClose,
   onResetPosition,
@@ -237,6 +241,7 @@ export const DesktopPetTopicPanel = ({
   windowed = false,
 }: DesktopPetTopicPanelProps) => {
   const { t } = useTranslation('common');
+  const { t: home } = useTranslation('home');
   const hasFreshData = !!data && !isStale;
   const channelRunning = hasFreshData ? data.summary.channelRunning : 0;
   const canRetry =
@@ -314,13 +319,29 @@ export const DesktopPetTopicPanel = ({
           </div>
         )}
 
+        {hasFreshData && !!data.work?.agents && (
+          <div className={stylex.props(styles.alert).className}>
+            {home('activity.work', { ...data.work, topics: data.summary.running })}
+          </div>
+        )}
         {!!channelRunning && (
           <div className={stylex.props(styles.alert).className} role="status">
             {t('desktopPet.status.channelRunning', { count: channelRunning })}
-            {privacy.includeAgentName && !!data?.channelAgentNames?.length && (
-              <div dir="auto">{data.channelAgentNames.join(' · ')}</div>
-            )}
+            {!data?.channels?.length &&
+              privacy.includeAgentName &&
+              !!data?.channelAgentNames?.length && (
+                <div dir="auto">{data.channelAgentNames.join(' · ')}</div>
+              )}
           </div>
+        )}
+        {!!channelRunning && (
+          <ChannelWork
+            rows={data?.channels}
+            showNames={privacy.includeAgentName}
+            showTitles={privacy.includeTopicTitle}
+            onClose={onClose}
+            onOpen={onOpenChannel}
+          />
         )}
         {data?.topics.length ? (
           <>
@@ -384,6 +405,9 @@ export const DesktopPetTopicPanel = ({
                       </Link>
                     ) : (
                       <div className={stylex.props(styles.link).className}>{body}</div>
+                    )}
+                    {hasFreshData && (
+                      <ChildWork rows={topic.children} showNames={privacy.includeAgentName} />
                     )}
                   </li>
                 );

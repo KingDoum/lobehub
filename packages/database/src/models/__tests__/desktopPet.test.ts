@@ -40,14 +40,17 @@ const insertOperation = (id: string, values: Partial<typeof agentOperations.$inf
   });
 
 const snapshot = async ({
+  includeChannels = true,
   includeAgentName = false,
   includeTopicTitle = false,
 }: {
+  includeChannels?: boolean;
   includeAgentName?: boolean;
   includeTopicTitle?: boolean;
 } = {}) =>
   new DesktopPetModel(serverDB, viewer).listPersonalSnapshot({
     generatedAt: now,
+    includeChannels,
     includeAgentName,
     includeTopicTitle,
   });
@@ -248,6 +251,14 @@ describe('DesktopPetModel.listPersonalSnapshot', () => {
         leaseExpiresAt: new Date(now.getTime() + 10000),
       });
     }
+    expect(await snapshot({ includeChannels: false })).toMatchObject({
+      channelAgents: [],
+      channelJobs: [],
+    });
+    expect((await snapshot({ includeTopicTitle: true })).channelJobs).toMatchObject([
+      { channelId: 'first', title: 'Private' },
+      { channelId: 'second', title: 'Private' },
+    ]);
     expect(await snapshot()).toMatchObject({ channelAgents: [{ name: null }], operations: [] });
     expect((await snapshot({ includeAgentName: true })).channelAgents).toEqual([
       { name: 'Private agent name' },
@@ -315,6 +326,15 @@ describe('DesktopPetModel.listPersonalSnapshot', () => {
     await insertOperation('channel', { topicId: 'channel-topic' });
     await insertOperation('foreign-task', { taskId: 'foreign-task' });
 
+    await insertOperation('grandchild', {
+      parentOperationId: 'child',
+      threadId: 'personal-thread',
+    });
+    await insertOperation('wrong-topic', {
+      parentOperationId: 'visible',
+      topicId: 'channel-topic',
+    });
+    expect((await snapshot()).children?.map((row) => row.id)).toEqual(['child', 'grandchild']);
     expect(await ids()).toEqual(['valid-personal-task', 'visible']);
   });
 

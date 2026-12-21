@@ -45,6 +45,7 @@ const styles = stylex.create({
 });
 
 interface DesktopPetSpriteProps {
+  agents?: number;
   mood: DesktopPetMood;
   onReactionEnd?: () => void;
   reaction?: { action: PetAction; sequence: number };
@@ -58,7 +59,7 @@ interface DesktopPetSpriteProps {
  * Reduced-motion users and failed decoders get the matching transparent poster.
  */
 export const DesktopPetSprite = memo<DesktopPetSpriteProps>(
-  ({ mood, reducedMotion = false, reaction, onReactionEnd, summary }) => {
+  ({ agents = 0, mood, reducedMotion = false, reaction, onReactionEnd, summary }) => {
     const primaryAnimation = getPrimaryDesktopPetAnimation(mood);
     const [dailyAnimation, setDailyAnimation] = useState<DesktopPetDailyAnimationId | null>(null);
     const [failedVideos, setFailedVideos] = useState<DesktopPetAnimationId[]>([]);
@@ -95,7 +96,14 @@ export const DesktopPetSprite = memo<DesktopPetSpriteProps>(
       return () => window.clearTimeout(timer);
     }, [dailyAnimation, failedVideos, mood, reducedMotion, requested, work]);
 
-    if (dailyAnimation && (requested || reducedMotion)) setDailyAnimation(null);
+    if (
+      dailyAnimation &&
+      (requested ||
+        reducedMotion ||
+        (mood !== 'idle' && !work) ||
+        (work && dailyAnimation !== 'stretch'))
+    )
+      setDailyAnimation(null);
 
     useEffect(() => {
       if (!isDaily) return;
@@ -155,6 +163,9 @@ export const DesktopPetSprite = memo<DesktopPetSpriteProps>(
             loop={!isDaily && !requested}
             preload={'auto'}
             src={source.video}
+            ref={(video) => {
+              if (video) video.playbackRate = animation === 'working' && agents > 1 ? 1.2 : 1;
+            }}
             onEnded={onVideoEnd}
             onError={onVideoError}
           />

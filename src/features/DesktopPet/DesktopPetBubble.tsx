@@ -98,10 +98,29 @@ export const useDesktopPetMessage = (
   // 两行优先留给当前状态，悬停仍可查看其它运行话题和助理统计。
   const current = topics.filter((item) => item.activity === activity);
   const reason = status.data?.topics[0]?.item.reason;
-  const message =
+  const primaryMessage =
     fresh && reason === 'budget' && activity === 'failed'
       ? t('desktopPet.state.budget')
       : t(key, { count });
+  const work = status.data?.work;
+  const children =
+    work?.children ??
+    [...(status.data?.topics ?? []), ...(status.data?.channels ?? [])].reduce(
+      (n, row) => n + (row.children?.length ?? 0),
+      0,
+    );
+  const channelCount = work?.channels ?? summary?.channelRunning;
+  const mixed = channelCount && (summary?.running || work);
+  const message =
+    fresh && (children || mixed) && activity === 'running' && !status.celebration
+      ? [
+          summary?.running && t('desktopPet.status.running', { count: summary.running }),
+          channelCount && home('activity.shortChannel', { count: channelCount }),
+          children && home('activity.shortChild', { count: children }),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : primaryMessage;
   const titles = current.map((item) => item.title);
   const concurrent =
     fresh && activity !== 'running' && summary?.running
@@ -116,7 +135,11 @@ export const useDesktopPetMessage = (
     includeTopicTitle
   )
     titles.push(t('desktopPet.status.channelRunning', { count: summary.channelRunning }));
+  if (fresh && includeTopicTitle && status.data?.channels?.[0]?.title)
+    titles.push(`# ${status.data.channels[0].title}`);
   const details = topics.filter((item) => item.activity !== activity).map((item) => item.title);
+  if (fresh && work?.agents)
+    details.unshift(home('activity.work', { ...work, topics: summary?.running ?? 0 }));
   if (summary?.autonomy && fresh) details.push(home('autonomy.pet', summary.autonomy));
   const label = [concurrent ? `${message} · ${concurrent}` : message, ...titles, ...details].join(
     '\n',

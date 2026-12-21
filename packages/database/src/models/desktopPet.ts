@@ -48,6 +48,17 @@ export interface DesktopPetOperationRow {
 
 export interface DesktopPetPersonalSnapshot {
   channelAgents?: { name: string | null }[];
+  channelJobs?: {
+    agentId: string;
+    id: string;
+    channelId: string;
+    name: string | null;
+    title: string | null;
+    operationId: string | null;
+    projectId: string | null;
+    threadId: string | null;
+  }[];
+  children?: (DesktopPetOperationRow & { parentId: string })[];
   operations: DesktopPetOperationRow[];
 }
 
@@ -78,11 +89,13 @@ export class DesktopPetModel {
 
   listPersonalSnapshot = async ({
     generatedAt,
+    includeChannels = false,
     includeAgentName,
     includeTopicTitle,
     managedOperationIds,
   }: {
     generatedAt: Date;
+    includeChannels?: boolean;
     includeAgentName: boolean;
     includeTopicTitle: boolean;
     managedOperationIds?: string[];
@@ -100,40 +113,119 @@ export class DesktopPetModel {
       // Read only live group jobs. Channel execution topics stay private, even when
       // the viewer has enabled topic titles in the pet.
       const viewer = alias(channelMembers, 'pet_viewer');
-      const channelAgents = await tx
-        .selectDistinctOn([agents.id], {
-          name: includeAgentName ? agents.name : sql<string | null>`NULL`,
-        })
-        .from(channelJobs)
-        .innerJoin(channels, eq(channels.id, channelJobs.channelId))
-        .innerJoin(viewer, eq(viewer.channelId, channels.id))
-        .innerJoin(channelMembers, eq(channelMembers.id, channelJobs.memberId))
-        .innerJoin(agents, eq(agents.id, channelMembers.agentId))
-        .where(
-          and(
-            eq(viewer.userId, this.userId),
-            eq(viewer.actorType, 'user'),
-            eq(viewer.status, 'active'),
-            isNull(channels.workspaceId),
-            isNull(channels.agentId),
-            isNull(channels.agentPairKey),
-            isNull(channels.peerUserId),
-            eq(channels.status, 'active'),
-            notTrashed(channels.isDeleted),
-            eq(channelMembers.actorType, 'agent'),
-            eq(channelMembers.status, 'active'),
-            eq(agents.userId, this.userId),
-            isNull(agents.workspaceId),
-            notTrashed(agents.isDeleted),
-            eq(channelJobs.status, 'running'),
-            eq(channelJobs.writerHeld, true),
-            gt(channelJobs.leaseExpiresAt, generatedAt),
-            isNull(channelJobs.isolatedAt),
-            eq(channelJobs.publicationRevoked, false),
-            isNull(channelJobs.publishedMessageId),
-          ),
-        )
-        .orderBy(agents.id);
+      const jobs = !includeChannels
+        ? []
+        : await tx
+            .select({
+              agentId: agents.id,
+              id: channelJobs.id,
+              channelId: channels.id,
+              operationId: channelJobs.operationId,
+              topicId: channelJobs.topicId,
+              projectId: channels.projectId,
+              threadId: channelJobs.threadId,
+              title: includeTopicTitle ? channels.title : sql<string | null>`NULL`,
+              name: includeAgentName ? agents.name : sql<string | null>`NULL`,
+            })
+            .from(channelJobs)
+            .innerJoin(channels, eq(channels.id, channelJobs.channelId))
+            .innerJoin(viewer, eq(viewer.channelId, channels.id))
+            .innerJoin(channelMembers, eq(channelMembers.id, channelJobs.memberId))
+            .innerJoin(agents, eq(agents.id, channelMembers.agentId))
+            .where(
+              and(
+                eq(viewer.userId, this.userId),
+                eq(viewer.actorType, 'user'),
+                eq(viewer.status, 'active'),
+                isNull(channels.workspaceId),
+                isNull(channels.agentId),
+                isNull(channels.agentPairKey),
+                isNull(channels.peerUserId),
+                eq(channels.status, 'active'),
+                notTrashed(channels.isDeleted),
+                eq(channelMembers.actorType, 'agent'),
+                eq(channelMembers.status, 'active'),
+                eq(agents.userId, this.userId),
+                isNull(agents.workspaceId),
+                notTrashed(agents.isDeleted),
+                eq(channelJobs.status, 'running'),
+                eq(channelJobs.writerHeld, true),
+                gt(channelJobs.leaseExpiresAt, generatedAt),
+                isNull(channelJobs.isolatedAt),
+                eq(channelJobs.publicationRevoked, false),
+                isNull(channelJobs.publishedMessageId),
+              ),
+            )
+            .orderBy(channels.id, agents.id, channelJobs.id);
+      const channelAgents = [
+        ...new Map(jobs.map((job) => [job.agentId, { name: job.name }])).values(),
+      ];
+
+      // Only follow live descendants of visible roots. A thread may use a different
+      // agent, but cannot change owner or jump to a different conversation.
+      const children: NonNullable<DesktopPetPersonalSnapshot['children']> = [];
+      let parents = new Map(
+        candidates
+          .filter((row) => !['done', 'error', 'abandoned'].includes(row.status))
+          .map((row) => [row.id, row.topicId]),
+      );
+      for (const job of jobs)
+        if (job.operationId && job.topicId) parents.set(job.operationId, job.topicId);
+      const seen = new Set(parents.keys());
+      while (parents.size) {
+        const next = new Map<string, string>();
+        for (const ids of chunks([...parents.keys()])) {
+          const rows = await tx
+            .select({
+              id: agentOperations.id,
+              parentId: agentOperations.parentOperationId,
+              topicId: agentOperations.topicId,
+              agentId: agents.id,
+              agentName: includeAgentName ? agents.name : sql<string | null>`NULL`,
+              status: agentOperations.status,
+              provider: agentOperations.provider,
+              startedAt: agentOperations.startedAt,
+              createdAt: agentOperations.createdAt,
+              updatedAt: agentOperations.updatedAt,
+            })
+            .from(agentOperations)
+            .innerJoin(agents, eq(agents.id, agentOperations.agentId))
+            .where(
+              and(
+                inArray(agentOperations.parentOperationId, ids),
+                inArray(agentOperations.status, [
+                  'running',
+                  'waiting_for_client',
+                  'waiting_for_async_tool',
+                ]),
+                gte(agentOperations.updatedAt, new Date(generatedAt.getTime() - LOOKBACK_MS)),
+                this.ownedOperationCondition(),
+              ),
+            )
+            .orderBy(agentOperations.id);
+          for (const row of rows) {
+            if (
+              !row.parentId ||
+              !row.topicId ||
+              parents.get(row.parentId) !== row.topicId ||
+              seen.has(row.id)
+            )
+              continue;
+            seen.add(row.id);
+            next.set(row.id, row.topicId);
+            children.push({
+              ...row,
+              parentId: row.parentId,
+              topicId: row.topicId,
+              topicTitle: null,
+              completedAt: null,
+              isLatestRoot: false,
+              interventions: [],
+            });
+          }
+        }
+        parents = next;
+      }
 
       const latestRootByTopic = new Map<string, string>();
       for (const topicIds of chunks([...new Set(candidates.map((row) => row.topicId))])) {
@@ -180,6 +272,8 @@ export class DesktopPetModel {
 
       return {
         channelAgents,
+        channelJobs: jobs,
+        children,
         operations: candidates.map((operation) => ({
           ...operation,
           interventions: (byOperation.get(operation.id) ?? []).map(
@@ -233,7 +327,7 @@ export class DesktopPetModel {
           eq(topics.agentId, agentOperations.agentId),
           // A supervised execution can still be reviewing or waiting long after
           // its underlying operation ended. Keep all personal visibility checks.
-          includeTopicTitle && managedOperationIds?.length
+          (includeTopicTitle || includeAgentName) && managedOperationIds?.length
             ? or(
                 this.candidateWindowCondition(generatedAt),
                 inArray(agentOperations.id, managedOperationIds),
@@ -305,8 +399,7 @@ export class DesktopPetModel {
 
   private personalOperationCondition = () =>
     and(
-      eq(agentOperations.userId, this.userId),
-      isNull(agentOperations.workspaceId),
+      this.ownedOperationCondition(),
       isNull(agentOperations.parentOperationId),
       isNull(agentOperations.threadId),
       isNull(agentOperations.chatGroupId),
@@ -316,6 +409,12 @@ export class DesktopPetModel {
       isNull(topics.senderId),
       notTrashed(topics.isDeleted),
       notChannelTopic(),
+    );
+
+  private ownedOperationCondition = () =>
+    and(
+      eq(agentOperations.userId, this.userId),
+      isNull(agentOperations.workspaceId),
       eq(agents.userId, this.userId),
       isNull(agents.workspaceId),
       notTrashed(agents.isDeleted),

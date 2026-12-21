@@ -9,6 +9,7 @@ import { DESKTOP_PET_SNAPSHOT_TTL_MS } from './petState';
 import { useDesktopPetStatus } from './useDesktopPetStatus';
 
 const mocks = vi.hoisted(() => ({
+  notices: new Map<string, () => void>(),
   origin: { current: 'https://one.example' },
   request: vi.fn(),
   workspace: { current: null as string | null },
@@ -16,6 +17,11 @@ const mocks = vi.hoisted(() => ({
 let pageVisibility: DocumentVisibilityState = 'visible';
 let networkOnline = true;
 
+vi.mock('@/libs/realtime', () => ({
+  useRealtimeTopic: (topic: { kind: string } | null, handler: () => void) => {
+    if (topic) mocks.notices.set(topic.kind, handler);
+  },
+}));
 vi.mock('@/hooks/useAppOrigin', () => ({ useAppOrigin: () => mocks.origin.current }));
 vi.mock('@/business/client/hooks/useActiveWorkspaceId', () => ({
   useActiveWorkspaceId: () => mocks.workspace.current,
@@ -742,5 +748,31 @@ it('suppresses approval counts even if an older backend ignores the selected ale
   await flush();
   expect(result.current.data?.summary.waitingForHuman).toBe(0);
   expect(result.current.data?.activity).toBe('idle');
+  unmount();
+});
+
+it('coalesces operation and channel pushes and rechecks after an in-flight request', async () => {
+  const inflight = deferred<ReturnType<typeof success>>();
+  const reload = vi.fn();
+  mocks.request
+    .mockResolvedValueOnce(success('initial'))
+    .mockReturnValueOnce(inflight.promise)
+    .mockResolvedValue(success('final'));
+  const { unmount } = renderHook(() =>
+    useDesktopPetStatus({ enabled: true, onWorkChange: reload }),
+  );
+  await flush();
+  mocks.notices.get('operation')!();
+  mocks.notices.get('channel')!();
+  await flush(250);
+  expect(mocks.request).toHaveBeenCalledTimes(2);
+  mocks.notices.get('operation')!();
+  await flush(300);
+  expect(mocks.request).toHaveBeenCalledTimes(2);
+  inflight.resolve(success('middle'));
+  await flush();
+  await flush(250);
+  expect(mocks.request).toHaveBeenCalledTimes(3);
+  expect(reload).toHaveBeenCalledTimes(2);
   unmount();
 });

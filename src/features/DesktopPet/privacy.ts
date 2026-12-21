@@ -38,6 +38,22 @@ export const sanitizeDesktopPetStatus = (
   privacy: DesktopPetPrivacy,
 ): DesktopPetStatus => {
   let changed = false;
+  const cleanChildren = (rows: DesktopPetStatus['topics'][number]['children']) =>
+    rows?.map(({ id, depth }) => ({ id, depth }));
+  if (status.channels && (!privacy.includeAgentName || !privacy.includeTopicTitle)) {
+    status = {
+      ...status,
+      channels: status.channels.map((row) => {
+        const clean = { ...row };
+        if (!privacy.includeAgentName) {
+          delete clean.agentName;
+          clean.children = cleanChildren(row.children);
+        }
+        if (!privacy.includeTopicTitle) delete clean.title;
+        return clean;
+      }),
+    };
+  }
   const recentDone = status.recentDone.map((item) => {
     const sanitized = sanitizeDesktopPetItem(item, privacy);
     changed ||= sanitized !== item;
@@ -45,6 +61,10 @@ export const sanitizeDesktopPetStatus = (
   });
   const topics = status.topics.map((topic) => {
     const item = sanitizeDesktopPetItem(topic.item, privacy);
+    if (!privacy.includeAgentName && topic.children) {
+      changed = true;
+      return { ...topic, item, children: cleanChildren(topic.children) };
+    }
     if (item === topic.item) return topic;
     changed = true;
     return { ...topic, item };
@@ -86,7 +106,11 @@ export const filterLegacyPetAlerts = (data: DesktopPetStatus, alerts: string) =>
     summary.failed === data.summary.failed &&
     summary.running === data.summary.running &&
     summary.channelRunning === data.summary.channelRunning &&
-    (running || !data.channelAgentNames)
+    (running ||
+      (!data.work &&
+        !data.channelAgentNames &&
+        !data.channels &&
+        !topics.some((row) => row.children)))
   )
     return data;
   if (!data.truncated) {
@@ -106,9 +130,11 @@ export const filterLegacyPetAlerts = (data: DesktopPetStatus, alerts: string) =>
   return {
     ...data,
     activity,
+    work: running ? data.work : undefined,
+    channels: running ? data.channels : undefined,
     channelAgentNames: running ? data.channelAgentNames : undefined,
     summary,
-    topics,
+    topics: running ? topics : topics.map(({ item, topicId }) => ({ item, topicId })),
     totalTopics,
     truncated: totalTopics > topics.length,
   } satisfies DesktopPetStatus;

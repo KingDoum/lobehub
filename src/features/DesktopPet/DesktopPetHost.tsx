@@ -1,6 +1,6 @@
 'use client';
 
-import { AGENT_CHAT_TOPIC_URL } from '@lobechat/const';
+import { AGENT_CHAT_TOPIC_URL, CHANNEL_URL } from '@lobechat/const';
 import { getElectronIpc } from '@lobechat/electron-client-ipc';
 import * as stylex from '@stylexjs/stylex';
 import {
@@ -35,6 +35,7 @@ import {
 import { useDesktopPetDisplayMood } from './useDesktopPetDisplayMood';
 import type { DesktopPetSubscriptionResult } from './useDesktopPetStatus';
 import { useDesktopPetStatus } from './useDesktopPetStatus';
+import { usePetDragFeedback } from './usePetDragFeedback';
 import { createDesktopPetWindowConfig } from './windowConfig';
 
 const POSITION_STORAGE_KEY = 'lobechat:desktop-pet-position:v1';
@@ -224,6 +225,7 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
     });
     const pet = useDesktopPetDisplayMood(currentMood);
     const { mood } = pet;
+    const feedback = usePetDragFeedback(reducedMotion, pet);
     const bubble = useDesktopPetMessage(status, includeTopicTitle);
     // 独立挂载时没有路由上下文，使用同一话题地址跳转。
     const openWithoutRouter = useInRouterContext()
@@ -241,6 +243,8 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
 
     const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
       if (event.pointerType === 'mouse' && event.button !== 0) return;
+      if (dragRef.current) return;
+      suppressClickRef.current = false;
       dragRef.current = {
         moved: false,
         pointerId: event.pointerId,
@@ -259,12 +263,21 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
       const deltaY = event.clientY - drag.startY;
       if (Math.hypot(deltaX, deltaY) > 4) drag.moved = true;
       if (!drag.moved) return;
+      feedback.move(event.currentTarget, deltaX);
       suppressClickRef.current = true;
       setPosition({ x: drag.startPosition.x + deltaX, y: drag.startPosition.y + deltaY });
     };
 
     const finishDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
       if (dragRef.current?.pointerId !== event.pointerId) return;
+      const active = dragRef.current;
+      if (active.moved)
+        feedback.finish(
+          event.currentTarget,
+          event.type === 'pointerup',
+          event.clientX - active.startX,
+          event.clientY - active.startY,
+        );
       dragRef.current = null;
       if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
         event.currentTarget.releasePointerCapture(event.pointerId);
@@ -320,12 +333,14 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
           type={'button'}
           onClick={onClick}
           onContextMenu={pet.onContextMenu}
+          onLostPointerCapture={finishDrag}
           onPointerCancel={finishDrag}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={finishDrag}
         >
           <DesktopPetSprite
+            agents={status.data?.work?.agents}
             key={mood}
             mood={mood}
             reaction={pet.reaction}
@@ -363,6 +378,12 @@ export const DesktopPetView = memo<DesktopPetViewProps>(
             onOpenTopic={openWithoutRouter}
             onResetPosition={reset}
             onRetry={status.refresh}
+            onOpenChannel={
+              openWithoutRouter
+                ? (row) =>
+                    window.location.assign(CHANNEL_URL(row.channelId, row.threadId, row.projectId))
+                : undefined
+            }
           />
         )}
       </div>

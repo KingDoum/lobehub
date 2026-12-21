@@ -19,6 +19,7 @@ import {
   executionTitle,
   needsAuthorization,
 } from './presentation';
+import type { ActivityPeriod } from './useActivityMute';
 import { useExecutions } from './useExecutions';
 
 const styles = stylex.create({
@@ -37,10 +38,12 @@ function Execution({
   item,
   refresh,
   compact,
+  onMute,
 }: {
   item: Item;
   refresh: () => void;
   compact?: boolean;
+  onMute?: (item: Item, period: ActivityPeriod) => void;
 }) {
   const { t } = useTranslation('home');
   const navigate = useWorkspaceAwareNavigate();
@@ -166,6 +169,15 @@ function Execution({
             </Button>
           )}
         </Flexbox>
+        {onMute && (
+          <Flexbox horizontal gap={4} wrap="wrap">
+            {(['ignore', 'halfHour', 'twoHours', 'today'] as const).map((period) => (
+              <Button key={period} size="small" type="text" onClick={() => onMute(item, period)}>
+                {t(`autonomy.${period}`)}
+              </Button>
+            ))}
+          </Flexbox>
+        )}
         {failed && <span role={'alert'}>{t('autonomy.conflict')}</span>}
         <Text type={'secondary'}>
           {t('autonomy.usage', { tokens: s.tokens, reworks: s.reworks, cost: s.cost.toFixed(3) })}
@@ -239,12 +251,14 @@ export function ExecutionListView({
   items,
   refresh,
   compact,
+  onMute,
   bulk,
 }: {
   bulk?: boolean;
   items: Item[];
   refresh: () => void;
   compact?: boolean;
+  onMute?: (item: Item, period: ActivityPeriod) => void;
 }) {
   if (!items.length) return null;
   return (
@@ -256,6 +270,7 @@ export function ExecutionListView({
           item={item}
           key={`${item.id}-${item.revision}`}
           refresh={refresh}
+          onMute={onMute}
         />
       ))}
     </div>

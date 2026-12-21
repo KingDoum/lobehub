@@ -1,4 +1,5 @@
-import { ActionIcon, Button, createStaticStyles, cx, Flexbox } from '@lobehub/ui';
+import type { DesktopPetStatus } from '@lobechat/types';
+import { ActionIcon, Button, createStaticStyles, cx, Flexbox, Text } from '@lobehub/ui';
 import dayjs from 'dayjs';
 import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
 import { Fragment, memo, type ReactNode, useLayoutEffect, useMemo, useState } from 'react';
@@ -10,8 +11,13 @@ import {
 } from '@/business/client/features/HomeUsageWidget';
 import AsyncError from '@/components/AsyncError';
 import { ExecutionListView, ExecutionMetrics } from '@/features/Autonomy';
-import { distinctApprovals, executionSection } from '@/features/Autonomy/presentation';
+import {
+  distinctApprovals,
+  executionSection,
+  executionTitle,
+} from '@/features/Autonomy/presentation';
 import { ReminderMute } from '@/features/Autonomy/ReminderMute';
+import { useActivityMute } from '@/features/Autonomy/useActivityMute';
 import { useExecutions } from '@/features/Autonomy/useExecutions';
 import { useReminderMute } from '@/features/Autonomy/useReminderMute';
 import { ChannelProposalCard } from '@/features/Channels/ChannelProposalCard';
@@ -135,6 +141,7 @@ interface HomeInboxProps {
    * news) fold into this column instead of disappearing with it.
    */
   inlineRail?: boolean;
+  live?: DesktopPetStatus;
   /**
    * Rail only: told whether the rail is still loading, settled empty, or shows a
    * card, so the page can hand its space to the main column without guessing
@@ -253,9 +260,16 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   const [autonomyCollapsed, setAutonomyCollapsed] = useState(true);
   const [decisionsCollapsed, setDecisionsCollapsed] = useState(true);
   const decisions = showPendingDecisions ? distinctApprovals(items) : [];
-  const activity = showAutonomy
-    ? items.filter(({ state }) => executionSection(state, showHistory) === 'autonomy')
-    : [];
+  const {
+    visible: activity,
+    hidden: ignored,
+    update: muteActivity,
+  } = useActivityMute(
+    cacheScope,
+    showAutonomy
+      ? items.filter(({ state }) => executionSection(state, showHistory) === 'autonomy')
+      : [],
+  );
   const executionError = showExecutions && executions.error;
   const refreshExecutions = () => void executions.mutate();
   const pendingDecisionList = usePendingDecisionList(showPendingDecisions, cacheScope, showHistory);
@@ -298,7 +312,7 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
     hasProposalContent:
       Boolean(executionError) ||
       decisions.length > 0 ||
-      activity.length > 0 ||
+      activity.length + ignored.length > 0 ||
       hasDecisions ||
       Boolean(showPendingDecisions && pendingDecisionList.error) ||
       (channelsEnabled &&
@@ -481,16 +495,42 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
       label: showAutonomy ? t('autonomy.title') : t('inbox.pendingDecision.title'),
       node: <AsyncError error={executionError} variant={'inline'} onRetry={refreshExecutions} />,
     });
-  if (activity.length)
+  if (activity.length || ignored.length)
     sections.push({
       collapsed: autonomyCollapsed,
-      count: activity.length,
+      count: activity.length || undefined,
       onCollapsedChange: setAutonomyCollapsed,
       key: 'autonomy',
-      label: t('autonomy.title'),
+      label: activity.length
+        ? t('autonomy.title')
+        : t('autonomy.ignored', { count: ignored.length }),
       node: (
         <Flexbox gap={6}>
-          <ExecutionListView items={activity} refresh={refreshExecutions} />
+          {!!activity.length && (
+            <Button size="small" type="text" onClick={() => muteActivity(activity, 'ignore')}>
+              {t('autonomy.readAll')}
+            </Button>
+          )}
+          <ExecutionListView
+            items={activity}
+            refresh={refreshExecutions}
+            onMute={(item, period) => muteActivity([item], period)}
+          />
+          {!!ignored.length && (
+            <details>
+              <summary>{t('autonomy.ignored', { count: ignored.length })}</summary>
+              {ignored.map((item) => (
+                <Flexbox horizontal align="center" gap={4} key={item.id}>
+                  <Text ellipsis style={{ flex: 1 }}>
+                    {executionTitle(item.state.goal) || t('autonomy.task')}
+                  </Text>
+                  <Button size="small" onClick={() => muteActivity([item], 'resume')}>
+                    {t('autonomy.unmute')}
+                  </Button>
+                </Flexbox>
+              ))}
+            </details>
+          )}
           <ExecutionMetrics items={items} />
         </Flexbox>
       ),
@@ -569,10 +609,14 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   // No title: the card already says "3 tasks running" on its own head. Keep
   // this in the main flow immediately before Recent topics; the rail is for
   // glanceable reports, not live work the user may want to open.
-  if (!hideRunning && !isRail && runningTopics.length > 0)
+  if (
+    !hideRunning &&
+    !isRail &&
+    (runningTopics.length || props.live?.topics.length || props.live?.channels?.length)
+  )
     sections.push({
       key: 'running',
-      node: <RunningTasksCard bare={isRail} running={runningTopics} />,
+      node: <RunningTasksCard bare={isRail} live={props.live} running={runningTopics} />,
     });
 
   // A first-load failure of the day feed must not make the whole section

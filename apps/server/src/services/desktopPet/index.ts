@@ -5,6 +5,7 @@ import {
 } from '@lobechat/heterogeneous-agents';
 import type {
   DesktopPetActivity,
+  DesktopPetChild,
   DesktopPetCompletedItem,
   DesktopPetStatus,
   DesktopPetStatusActivity,
@@ -29,6 +30,7 @@ import {
   OPERATION_LEASE_STALE_MS,
 } from '../agentRuntime/operationLease';
 import { list } from '../autonomy/records';
+import { isChannelEnabled } from '../channel/featureGate';
 
 const TOPIC_LIMIT = 50;
 const COMPLETION_WINDOW_MS = 60_000;
@@ -328,7 +330,7 @@ export const buildDesktopPetStatus = (
   const completedItems: DesktopPetCompletedItem[] = [];
 
   const personalOperations =
-    includeTopicTitle && executions.length
+    (includeAgentName || includeTopicTitle) && executions.length
       ? new Map(snapshot.operations.map((op) => [op.id, op]))
       : undefined;
   const managed = new Set(executions.map((row) => row.operationId));
@@ -392,7 +394,14 @@ export const buildDesktopPetStatus = (
     const personal = personalOperations?.get(operationId);
     const item: DesktopPetStatusItem = {
       ...(personal && personal.topicId === topicId && personal.agentId === agentId
-        ? { topicTitle: sanitizeDesktopPetText(personal.topicTitle, TOPIC_TITLE_LIMIT) }
+        ? {
+            ...(includeTopicTitle
+              ? { topicTitle: sanitizeDesktopPetText(personal.topicTitle, TOPIC_TITLE_LIMIT) }
+              : {}),
+            ...(includeAgentName
+              ? { agentName: sanitizeDesktopPetText(personal.agentName, AGENT_NAME_LIMIT) }
+              : {}),
+          }
         : {}),
       agentId,
       operationId,
@@ -448,6 +457,58 @@ export const buildDesktopPetStatus = (
     .map((item): DesktopPetTopicStatus => ({ item, topicId: item.topicId }))
     .sort(compareTopics);
 
+  const jobs = visible('running') ? (snapshot.channelJobs ?? []) : [];
+  const agents = new Set(jobs.map((job) => job.agentId));
+  for (const { item } of topics) if (item.activity === 'running') agents.add(item.agentId);
+  const activeChildren = new Set<string>();
+  const childrenByParent = Map.groupBy(snapshot.children ?? [], (row) => row.parentId);
+  const descendants = (root: string) => {
+    const children: DesktopPetChild[] = [];
+    if (visible('running')) {
+      const stack = [{ id: root, depth: 0 }];
+      while (stack.length) {
+        const { id, depth } = stack.pop()!;
+        if (depth) {
+          const row = childById.get(id)!;
+          if (classifyDesktopPetOperation(row, now)?.activity !== 'running') continue;
+          if (activeChildren.has(id)) continue;
+          activeChildren.add(id);
+          agents.add(row.agentId);
+          if (children.length < TOPIC_LIMIT)
+            children.push({
+              id,
+              depth,
+              ...(includeAgentName
+                ? { agentName: sanitizeDesktopPetText(row.agentName, AGENT_NAME_LIMIT) }
+                : {}),
+            });
+        }
+        for (const child of childrenByParent.get(id)?.toReversed() ?? [])
+          stack.push({ id: child.id, depth: depth + 1 });
+      }
+    }
+    return children.length ? { children } : {};
+  };
+  const childById = new Map(snapshot.children?.map((row) => [row.id, row]));
+  const channels = visible('running')
+    ? jobs.map((job) => ({
+        id: job.id,
+        channelId: job.channelId,
+        projectId: job.projectId,
+        threadId: job.threadId,
+        ...(includeAgentName
+          ? { agentName: sanitizeDesktopPetText(job.name, AGENT_NAME_LIMIT) }
+          : {}),
+        ...(includeTopicTitle
+          ? { title: sanitizeDesktopPetText(job.title, TOPIC_TITLE_LIMIT) }
+          : {}),
+        ...(job.operationId ? descendants(job.operationId) : {}),
+      }))
+    : undefined;
+  const topicDetails = topics.map((topic) => ({
+    ...topic,
+    ...descendants(topic.item.operationId),
+  }));
   const summary = topics.reduce<DesktopPetSummary>(
     (counts, topic) => {
       counts[topic.item.activity] += 1;
@@ -476,12 +537,23 @@ export const buildDesktopPetStatus = (
     .slice(0, COMPLETION_LIMIT);
 
   return {
+    ...(channels?.length ? { channels: channels.slice(0, TOPIC_LIMIT) } : {}),
+    ...(visible('running')
+      ? {
+          work: {
+            agents: agents.size,
+            channels: new Set(jobs.map((job) => job.channelId)).size,
+            replies: jobs.length,
+            children: activeChildren.size,
+          },
+        }
+      : {}),
     ...(channelAgentNames.length ? { channelAgentNames } : {}),
     activity: activityFromSummary(summary, recentDone),
     generatedAt,
     recentDone,
     summary,
-    topics: topics.slice(0, TOPIC_LIMIT),
+    topics: topicDetails.slice(0, TOPIC_LIMIT),
     totalTopics: topics.length,
     truncated: topics.length > TOPIC_LIMIT,
     version: DESKTOP_PET_STATUS_VERSION,
@@ -514,18 +586,22 @@ export class DesktopPetService {
       process.env.AUTONOMY_ENABLED === '1'
         ? await list(this.db, { userId: this.userId }).catch(() => [])
         : [];
-    const managedOperationIds = includeTopicTitle
-      ? executions
-          .filter(
-            ({ state }) =>
-              state.source !== 'channel' &&
-              ['running', 'waiting', 'reviewing', 'reworking', 'decision', 'failed'].includes(
-                state.status,
-              ),
-          )
-          .map(({ operationId }) => operationId)
-      : undefined;
+    const managedOperationIds =
+      includeTopicTitle || includeAgentName
+        ? executions
+            .filter(
+              ({ state }) =>
+                state.source !== 'channel' &&
+                ['running', 'waiting', 'reviewing', 'reworking', 'decision', 'failed'].includes(
+                  state.status,
+                ),
+            )
+            .map(({ operationId }) => operationId)
+        : undefined;
+    const includeChannels =
+      (!alerts || alerts.includes('running')) && (await isChannelEnabled(this.userId));
     const snapshot = await this.model.listPersonalSnapshot({
+      includeChannels,
       generatedAt,
       includeAgentName,
       includeTopicTitle,

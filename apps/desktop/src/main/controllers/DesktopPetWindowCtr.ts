@@ -138,10 +138,36 @@ export default class DesktopPetWindowCtr extends ControllerModule {
     )
       throw new Error('Invalid desktop pet topic locator');
 
+    return this.navigate(desktopPetTopicPath(params.agentId, params.topicId));
+  }
+
+  @IpcMethod()
+  openChannel({
+    channelId,
+    threadId,
+    projectId,
+  }: {
+    channelId: string;
+    threadId: string | null;
+    projectId: string | null;
+  }) {
+    if (
+      !channelId ||
+      [channelId, threadId, projectId].some(
+        (id) => id != null && (typeof id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(id)),
+      )
+    )
+      throw new Error('Invalid desktop pet channel locator');
+    return this.navigate(
+      `${projectId ? `/project/${projectId}` : ''}/channels/${channelId}${threadId ? `/threads/${threadId}` : ''}`,
+    );
+  }
+
+  private navigate(path: string) {
     const mainWindow = this.app.browserManager.getMainWindow();
     mainWindow.show();
     mainWindow.broadcast('navigate', {
-      path: desktopPetTopicPath(params.agentId, params.topicId),
+      path,
       reuseTab: true,
     });
     mainWindow.browserWindow.focus();

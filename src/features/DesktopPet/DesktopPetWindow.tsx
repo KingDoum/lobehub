@@ -23,6 +23,7 @@ import { DesktopPetTopicPanel } from './DesktopPetTopicPanel';
 import { getDesktopPetMood } from './position';
 import { useDesktopPetDisplayMood } from './useDesktopPetDisplayMood';
 import { useDesktopPetStatus } from './useDesktopPetStatus';
+import { usePetDragFeedback } from './usePetDragFeedback';
 import { readDesktopPetWindowConfig } from './windowConfig';
 
 const PANEL_ID = 'desktop-pet-window-panel';
@@ -80,6 +81,7 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
   });
   const pet = useDesktopPetDisplayMood(currentMood);
   const { mood } = pet;
+  const feedback = usePetDragFeedback(reducedMotion, pet);
   const bubble = useDesktopPetMessage(status, config.includeTopicTitle);
   const { width: size, height } = desktopPetWindowDimensions(config);
   const collapse = async () => {
@@ -103,6 +105,8 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
   const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (open || (event.pointerType === 'mouse' && event.button !== 0)) return;
     const bounds = event.currentTarget.getBoundingClientRect();
+    if (drag.current) return;
+    suppressClick.current = false;
     drag.current = {
       moved: false,
       offsetX: event.clientX - bounds.left,
@@ -119,6 +123,7 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
     if (!current || current.pointerId !== event.pointerId || open) return;
     if (Math.hypot(event.screenX - current.screenX, event.screenY - current.screenY) > 4) {
       current.moved = true;
+      feedback.move(event.currentTarget, event.screenX - current.screenX);
       suppressClick.current = true;
     }
     if (!current.moved) return;
@@ -134,6 +139,14 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
 
   const finishDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
     if (drag.current?.pointerId !== event.pointerId) return;
+    const active = drag.current;
+    if (active.moved)
+      feedback.finish(
+        event.currentTarget,
+        event.type === 'pointerup',
+        event.screenX - active.screenX,
+        event.screenY - active.screenY,
+      );
     drag.current = null;
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
@@ -182,12 +195,14 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
         type={'button'}
         onClick={onClick}
         onContextMenu={pet.onContextMenu}
+        onLostPointerCapture={finishDrag}
         onPointerCancel={finishDrag}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={finishDrag}
       >
         <DesktopPetSprite
+          agents={status.data?.work?.agents}
           key={mood}
           mood={mood}
           reaction={pet.reaction}
@@ -229,6 +244,12 @@ export const DesktopPetWindowView = ({ config }: DesktopPetWindowViewProps) => {
           onClose={collapseSafely}
           onInteract={pet.interact}
           onRetry={status.refresh}
+          onOpenChannel={({ channelId, threadId, projectId }) =>
+            void electronSystemService
+              .openDesktopPetChannel({ channelId, threadId, projectId })
+              .then(() => setOpen(false))
+              .catch((error: unknown) => console.error('[desktopPet:channel]', error))
+          }
           onOpenTopic={(agentId, topicId) =>
             void openTopic(agentId, topicId).catch((error: unknown) =>
               console.error('[desktopPet:topic]', error),

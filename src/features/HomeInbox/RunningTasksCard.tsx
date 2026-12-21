@@ -1,15 +1,20 @@
+import { AGENT_CHAT_TOPIC_URL } from '@lobechat/const';
+import type { DesktopPetStatus } from '@lobechat/types';
 import { agentDisplayName } from '@lobechat/types';
 import { Button, createStaticStyles, cssVar, cx, Flexbox, Icon, Text } from '@lobehub/ui';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { memo, type ReactNode, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router';
 
 import AgentAvatar from '@/components/AgentAvatar';
 import { ICON_SIZE } from '@/const/iconSize';
 import { useAgentDisplayMeta } from '@/features/AgentTasks/shared/useAgentDisplayMeta';
+import { ChannelWork, ChildWork } from '@/features/DesktopPet/WorkDetails';
 import { homeType } from '@/features/Home/components/homeType';
 import RunningGlyph from '@/features/Home/components/RunningGlyph';
 
+import { runningWork } from './runningWork';
 import TopicRow from './TopicRow';
 import { type InboxTopic } from './useHomeInboxTopics';
 
@@ -130,34 +135,48 @@ interface RunningTasksCardProps {
   action?: ReactNode;
   /** Rendered inside a rail card, which already draws the shell. */
   bare?: boolean;
+  live?: DesktopPetStatus;
   running: InboxTopic[];
 }
 
 /**
  * Runs that are executing fine need no attention — so this collapses to a
- * single line by default and only opens on demand. Nothing here is actionable;
- * it exists so the user knows work is in flight.
+ * single line by default and only opens on demand. Each group links to its source.
  */
-const RunningTasksCard = memo<RunningTasksCardProps>(({ action, bare, running }) => {
+const RunningTasksCard = memo<RunningTasksCardProps>(({ action, bare, running, live }) => {
   const { t } = useTranslation('home');
   const [open, setOpen] = useState(false);
 
-  if (running.length === 0) return null;
+  const { channels, childCount, children, count, extra, topicCount } = runningWork(running, live);
+  if (!count) return null;
 
   return (
     <Flexbox className={bare ? styles.bareRoot : styles.card}>
       <Flexbox horizontal align={'center'}>
         <Button
+          aria-expanded={open}
           className={cx(styles.head, bare && styles.bareHead)}
           variant={'ghost'}
           onClick={() => setOpen((v) => !v)}
         >
           <Flexbox horizontal align={'center'} gap={10} style={{ width: '100%' }}>
             <RunningGlyph />
-            <Text className={homeType.itemTitle} style={{ flex: 1 }}>
-              {t('inbox.running.title', { count: running.length })}
+            <Text
+              className={homeType.itemTitle}
+              style={{ flex: 1, whiteSpace: 'normal', minWidth: 0 }}
+            >
+              {t('inbox.running.title', { count })}
+              {live?.work && (
+                <span style={{ display: 'block' }}>
+                  {t('activity.work', { ...live.work, topics: topicCount })}
+                </span>
+              )}
+              {!live?.work &&
+                !!channels.length &&
+                ` · ${t('activity.replies', { count: channels.length })}`}
+              {!live?.work && !!childCount && ` · ${t('activity.children', { count: childCount })}`}
             </Text>
-            <RunningAgentAvatars running={running} />
+            {!!running.length && <RunningAgentAvatars running={running} />}
             <Icon
               color={cssVar.colorTextQuaternary}
               icon={open ? ChevronDownIcon : ChevronRightIcon}
@@ -171,8 +190,22 @@ const RunningTasksCard = memo<RunningTasksCardProps>(({ action, bare, running })
       {open && (
         <Flexbox className={cx(styles.body, bare && styles.bareBody)}>
           {running.map((topic) => (
-            <TopicRow key={topic.id} leading={<RunningGlyph size={ICON_SIZE.xs} />} topic={topic} />
+            <Flexbox key={topic.id}>
+              <TopicRow leading={<RunningGlyph size={ICON_SIZE.xs} />} topic={topic} />
+              <ChildWork showNames rows={children.get(topic.id)} />
+            </Flexbox>
           ))}
+          {extra.map(({ item, topicId, children }) => (
+            <Flexbox key={topicId} style={{ overflowWrap: 'anywhere' }}>
+              <Link to={AGENT_CHAT_TOPIC_URL(item.agentId, topicId)}>
+                {[item.agentName, item.topicTitle || t('autonomy.task')]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </Link>
+              <ChildWork showNames rows={children} />
+            </Flexbox>
+          ))}
+          <ChannelWork showNames showTitles rows={channels} />
         </Flexbox>
       )}
     </Flexbox>
