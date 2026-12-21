@@ -54,6 +54,7 @@ export default class DesktopPetWindowCtr extends ControllerModule {
 
     if (
       this.config?.enabled === config.enabled &&
+      this.config.alerts === config.alerts &&
       this.config.allowCelebration === config.allowCelebration &&
       this.config.includeAgentName === config.includeAgentName &&
       this.config.includeTopicTitle === config.includeTopicTitle &&
@@ -211,6 +212,7 @@ export default class DesktopPetWindowCtr extends ControllerModule {
     url.searchParams.set('allowCelebration', config.allowCelebration ? '1' : '0');
     url.searchParams.set('includeAgentName', config.includeAgentName ? '1' : '0');
     url.searchParams.set('includeTopicTitle', config.includeTopicTitle ? '1' : '0');
+    if (config.alerts !== undefined) url.searchParams.set('alerts', config.alerts);
     url.searchParams.set('size', String(width));
     url.searchParams.set('lng', resolveUILocale(this.app.storeManager.get('locale', 'auto')));
     try {

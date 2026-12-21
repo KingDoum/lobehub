@@ -6,7 +6,7 @@ export const DESKTOP_PET_POLL_INTERVAL_MS = 15_000;
 export const DESKTOP_PET_REQUEST_DEDUPE_MS = 7_500;
 export const DESKTOP_PET_SNAPSHOT_TTL_MS = 45_000;
 export const DESKTOP_PET_COMPLETION_TTL_MS = 2 * 60_000;
-export const DESKTOP_PET_CELEBRATION_TTL_MS = 3_000;
+export const DESKTOP_PET_CELEBRATION_TTL_MS = 5_000;
 
 export type DesktopPetConnection =
   'disabled' | 'error' | 'expired' | 'loading' | 'ready' | 'unsupported';
@@ -116,6 +116,7 @@ export class DesktopPetRequestDeduplicator<T> {
  * identity changes and recovery from a failed request establish a new baseline.
  */
 export class DesktopPetCompletionMemory {
+  freshCount = 0;
   private baselineRequired = true;
   private readonly now: () => number;
   private readonly seen = new Map<string, number>();
@@ -144,11 +145,13 @@ export class DesktopPetCompletionMemory {
       if (now - seenAt >= this.ttlMs) this.seen.delete(id);
     }
 
+    // 只统计本轮新完成的话题，过滤重复轮询和同话题重复事件。
     const fresh = this.baselineRequired
-      ? null
-      : items.find((item) => !this.seen.has(item.completionId));
+      ? []
+      : items.filter((item) => !this.seen.has(item.completionId));
+    this.freshCount = new Set(fresh.map((item) => item.topicId)).size;
     for (const item of items) this.seen.set(item.completionId, now);
     this.baselineRequired = false;
-    return fresh ?? null;
+    return fresh[0] ?? null;
   };
 }

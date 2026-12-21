@@ -42,7 +42,12 @@ export const startBackgroundSubAgentRecoveryWorker = (params: {
                 await import('@/server/services/agentRuntime/StaleOperationReaper');
               await new StaleOperationReaper(runtimeDb).sweep();
             });
-          await Promise.all([recoverBackgroundSubAgentDeliveries(db), sweepOperations(db)]);
+          await Promise.all([
+            recoverBackgroundSubAgentDeliveries(db),
+            sweepOperations(db),
+            process.env.AUTONOMY_ENABLED === '1' &&
+              import('@/server/services/autonomy').then((module) => module.sweep(db)),
+          ]);
         })
         .catch((error) => {
           console.error('[background-sub-agent] recovery sweep failed: %O', error);

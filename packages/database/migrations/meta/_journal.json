@@ -1764,6 +1764,13 @@
       "when": 1797686548901,
       "tag": "9001_pending_decision_states",
       "breakpoints": true
+    },
+    {
+      "idx": 9002,
+      "version": "7",
+      "when": 1797717441149,
+      "tag": "9002_autonomy",
+      "breakpoints": true
     }
   ],
   "version": "6"

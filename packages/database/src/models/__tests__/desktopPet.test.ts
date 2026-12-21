@@ -267,6 +267,28 @@ describe('DesktopPetModel.listPersonalSnapshot', () => {
     expect((await snapshot()).channelAgents).toEqual([]);
   });
 
+  it('loads titles for managed work outside the live window with the same personal scope', async () => {
+    const old = new Date(now.getTime() - 7200000);
+    await insertOperation('managed', { status: 'done', completedAt: old, updatedAt: old });
+    await insertOperation('private', {
+      status: 'done',
+      completedAt: old,
+      updatedAt: old,
+      topicId: 'channel-topic',
+    });
+    const read = (includeTopicTitle: boolean) =>
+      new DesktopPetModel(serverDB, viewer).listPersonalSnapshot({
+        generatedAt: now,
+        includeTopicTitle,
+        includeAgentName: false,
+        managedOperationIds: ['managed', 'private'],
+      });
+    expect((await read(false)).operations).toEqual([]);
+    expect((await read(true)).operations).toMatchObject([
+      { id: 'managed', topicTitle: 'Private topic title' },
+    ]);
+  });
+
   it('returns only root operations with matching personal agent and topic ownership', async () => {
     await insertOperation('visible');
     await insertOperation('valid-personal-task', { taskId: 'personal-task' });

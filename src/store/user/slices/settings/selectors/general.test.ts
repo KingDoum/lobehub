@@ -67,14 +67,17 @@ describe('settingsSelectors', () => {
   });
 
   describe('desktop pet privacy', () => {
-    it('keeps feature requests and identifying labels off until explicitly enabled', () => {
+    it('keeps the pet off and defaults to running, approval and topic titles when enabled', () => {
       expect(userGeneralSettingsSelectors.desktopPetEnabled(initialState as UserStore)).toBe(false);
       expect(userGeneralSettingsSelectors.desktopPetShowAgentNames(initialState as UserStore)).toBe(
         false,
       );
       expect(
         userGeneralSettingsSelectors.desktopPetShowTopicTitles(initialState as UserStore),
-      ).toBe(false);
+      ).toBe(true);
+      expect(userGeneralSettingsSelectors.desktopPetAlerts(initialState as UserStore)).toBe(
+        'running,approval',
+      );
     });
 
     it('uses explicit account choices when present', () => {
@@ -84,7 +87,8 @@ describe('settingsSelectors', () => {
             desktopPetCelebrate: false,
             desktopPetEnabled: true,
             desktopPetShowAgentNames: true,
-            desktopPetShowTopicTitles: true,
+            desktopPetShowTopicTitles: false,
+            desktopPetAlerts: '',
           },
         },
       }) as unknown as UserStore;
@@ -92,7 +96,8 @@ describe('settingsSelectors', () => {
       expect(userGeneralSettingsSelectors.desktopPetEnabled(s)).toBe(true);
       expect(userGeneralSettingsSelectors.desktopPetCelebrate(s)).toBe(false);
       expect(userGeneralSettingsSelectors.desktopPetShowAgentNames(s)).toBe(true);
-      expect(userGeneralSettingsSelectors.desktopPetShowTopicTitles(s)).toBe(true);
+      expect(userGeneralSettingsSelectors.desktopPetShowTopicTitles(s)).toBe(false);
+      expect(userGeneralSettingsSelectors.desktopPetAlerts(s)).toBe('');
     });
   });
 

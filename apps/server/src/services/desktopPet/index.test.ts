@@ -526,3 +526,79 @@ describe('desktop pet snapshot and privacy', () => {
     ]);
   });
 });
+
+describe('autonomy reminders', () => {
+  type Execution = NonNullable<Parameters<typeof buildDesktopPetStatus>[1]['executions']>[number];
+  const execution = (state: Partial<Execution['state']>) =>
+    ({
+      agentId: 'agent',
+      operationId: 'operation',
+      topicId: 'topic',
+      updatedAt: ago(5000),
+      state: { source: 'chat', status: 'decision', reason: 'approval required', ...state },
+    }) as Execution;
+  it('uses the personal topic title for managed work alongside regular work only when requested', () => {
+    const rows = snapshot([
+      operation({ topicTitle: '  Managed\nwork ' }),
+      operation({ id: 'other', topicId: 'other', topicTitle: 'Regular' }),
+    ]);
+    const options = { executions: [execution({ status: 'running' })], generatedAt };
+    const visible = buildDesktopPetStatus(rows, { ...options, includeTopicTitle: true });
+    expect(visible.summary.running).toBe(2);
+    expect(visible.topics.map(({ item }) => item.topicTitle).sort()).toEqual([
+      'Managed work',
+      'Regular',
+    ]);
+    expect(JSON.stringify(buildDesktopPetStatus(rows, options))).not.toContain('Managed');
+  });
+  it('filters before grouping and keeps optional diagnostics out of approvals', () => {
+    const review = execution({ status: 'reworking' });
+    const budget = execution({ reason: 'budget' });
+    const status = (alerts: string[]) =>
+      buildDesktopPetStatus(snapshot([waiting()]), {
+        generatedAt,
+        executions: [review, budget],
+        alerts,
+      });
+    expect(status(['running']).topics).toHaveLength(0);
+    expect(status(['review']).topics[0].item.reason).toBe('reworking');
+    expect(status(['budget']).topics[0].item.reason).toBe('budget');
+    expect(status(['budget']).summary.waitingForHuman).toBe(0);
+    expect(status(['approval', 'budget', 'review']).summary.waitingForHuman).toBe(1);
+    expect(status([]).summary.failed).toBe(0);
+  });
+  it('keeps diagnostics out of both pending and running counts', () => {
+    const executions = ['budget', 'review unavailable', 'dispatch outcome unknown'].map((reason) =>
+      execution({ reason }),
+    );
+    expect(buildDesktopPetStatus(snapshot([]), { executions, generatedAt }).activity).toBe('idle');
+  });
+  it('prioritizes a real authorization over running work and clears it after rejection', () => {
+    const executions = [execution({ status: 'running' }), execution({})];
+    expect(
+      buildDesktopPetStatus(snapshot([]), { executions, generatedAt }).summary.waitingForHuman,
+    ).toBe(1);
+    expect(
+      buildDesktopPetStatus(snapshot([]), {
+        executions: [execution({ status: 'terminated' })],
+        generatedAt,
+      }).activity,
+    ).toBe('idle');
+  });
+  it('counts a pending tool once and drops the stale mirror after the tool is answered', () => {
+    const options = { executions: [execution({ decisionMode: 'tool' })], generatedAt };
+    expect(buildDesktopPetStatus(snapshot([waiting()]), options).summary.waitingForHuman).toBe(1);
+    expect(
+      buildDesktopPetStatus(
+        snapshot([waiting({ interventions: [intervention({ status: 'resolved' })] })]),
+        options,
+      ).activity,
+    ).toBe('idle');
+    expect(
+      buildDesktopPetStatus(snapshot([waiting()]), {
+        generatedAt,
+        executions: [execution({ status: 'terminated' })],
+      }).summary.waitingForHuman,
+    ).toBe(1);
+  });
+});

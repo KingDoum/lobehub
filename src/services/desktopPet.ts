@@ -83,10 +83,12 @@ let personalClient: ReturnType<typeof createWorkspaceLambdaClient> | undefined;
  * batch client. Global notifications stay disabled on every desktop-pet call.
  */
 export const requestDesktopPetStatus = async ({
+  alerts,
   includeAgentName,
   includeTopicTitle,
   signal,
 }: {
+  alerts?: ('running' | 'approval' | 'failure' | 'review' | 'budget')[];
   includeAgentName: boolean;
   includeTopicTitle: boolean;
   signal?: AbortSignal;
@@ -116,7 +118,7 @@ export const requestDesktopPetStatus = async ({
   try {
     const response = await Promise.race([
       personalClient.desktopPet.getStatus.query(
-        { includeAgentName, includeTopicTitle },
+        { alerts, includeAgentName, includeTopicTitle },
         {
           context: { showNotification: false },
           signal: controller.signal,

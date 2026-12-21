@@ -2,8 +2,10 @@ import type { DesktopPetCompletedItem } from '@lobechat/types';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { useActiveWorkspaceId } from '@/business/client/hooks/useActiveWorkspaceId';
+import { useReminderMute } from '@/features/Autonomy/useReminderMute';
 import { useAppOrigin } from '@/hooks/useAppOrigin';
 import { useSingleton } from '@/hooks/useSingleton';
+import { subscribeAutonomyChange } from '@/services/autonomyEvents';
 import { type DesktopPetRequestResult, requestDesktopPetStatus } from '@/services/desktopPet';
 import { useUserStore } from '@/store/user';
 
@@ -18,7 +20,7 @@ import {
   initialDesktopPetState,
   isDesktopPetSnapshotFresh,
 } from './petState';
-import { sanitizeDesktopPetStatus } from './privacy';
+import { filterLegacyPetAlerts, sanitizeDesktopPetStatus } from './privacy';
 
 const authIdentity = (state: ReturnType<typeof useUserStore.getState>) =>
   state.isSignedIn ? `signed:${state.user?.id ?? ''}` : 'anonymous';
@@ -49,6 +51,7 @@ const useLoginGeneration = () =>
   );
 
 export interface UseDesktopPetStatusOptions {
+  alerts?: string;
   allowCelebration?: boolean;
   enabled?: boolean;
   includeAgentName?: boolean;
@@ -57,7 +60,9 @@ export interface UseDesktopPetStatusOptions {
 
 export interface DesktopPetSubscriptionResult extends DesktopPetStatusState {
   celebration: DesktopPetCompletedItem | null;
+  completionCount?: number;
   refresh: () => void;
+  reminders?: ReturnType<typeof useReminderMute>;
 }
 
 interface StateSlot {
@@ -66,6 +71,7 @@ interface StateSlot {
 }
 
 interface CelebrationSlot {
+  count?: number;
   item: DesktopPetCompletedItem | null;
   scopeKey: string | null;
 }
@@ -100,6 +106,7 @@ export const createDesktopPetScopeKey = ({
  * requests and clear request/completion memories before a new poll may start.
  */
 export const useDesktopPetStatus = ({
+  alerts = 'running,approval',
   allowCelebration = true,
   enabled = false,
   includeAgentName = false,
@@ -107,12 +114,21 @@ export const useDesktopPetStatus = ({
 }: UseDesktopPetStatusOptions = {}): DesktopPetSubscriptionResult => {
   const isSignedIn = useUserStore((state) => state.isSignedIn === true);
   const userId = useUserStore((state) => state.user?.id ?? '');
+  const reminders = useReminderMute(`${userId}:personal`);
+  const activeAlerts = reminders.until
+    ? alerts
+        .split(',')
+        .filter((id) => id !== 'approval')
+        .join(',')
+    : alerts;
   const origin = useAppOrigin();
   const workspaceId = useActiveWorkspaceId();
   const generation = useLoginGeneration();
   const eligible = enabled && isSignedIn && !!userId && !!origin && !workspaceId;
   const scopeKey = eligible
-    ? createDesktopPetScopeKey({
+    ? activeAlerts +
+      ':' +
+      createDesktopPetScopeKey({
         includeAgentName,
         includeTopicTitle,
         loginGeneration: generation,
@@ -246,7 +262,7 @@ export const useDesktopPetStatus = ({
         return 'continue';
       }
 
-      const data = sanitizeDesktopPetStatus(result.data, {
+      const data = sanitizeDesktopPetStatus(filterLegacyPetAlerts(result.data, activeAlerts), {
         includeAgentName,
         includeTopicTitle,
       });
@@ -280,7 +296,7 @@ export const useDesktopPetStatus = ({
         clearCelebration();
       } else if (completion) {
         if (celebrationTimer !== undefined) clearTimeout(celebrationTimer);
-        setCelebrationSlot({ item: completion, scopeKey });
+        setCelebrationSlot({ item: completion, count: completions.freshCount, scopeKey });
         celebrationTimer = setTimeout(() => {
           if (!disposed) setCelebrationSlot({ item: null, scopeKey });
         }, DESKTOP_PET_CELEBRATION_TTL_MS);
@@ -323,6 +339,9 @@ export const useDesktopPetStatus = ({
 
       const current = requests.run(scopeKey, (signal) =>
         requestDesktopPetStatus({
+          alerts: (['running', 'approval', 'failure', 'review', 'budget'] as const).filter((id) =>
+            activeAlerts.split(',').includes(id),
+          ),
           includeAgentName,
           includeTopicTitle,
           signal,
@@ -427,6 +446,13 @@ export const useDesktopPetStatus = ({
       load();
     };
 
+    const unsubscribe = subscribeAutonomyChange(() => {
+      if (disposed || stopped || hidden || offline) return;
+      clearPollTimer();
+      pending = null;
+      requests.reset();
+      load();
+    });
     loadRef.current = manualRefresh;
     expiryTimer = setTimeout(expire, DESKTOP_PET_SNAPSHOT_TTL_MS);
     if (offline) {
@@ -437,6 +463,7 @@ export const useDesktopPetStatus = ({
 
     return () => {
       disposed = true;
+      unsubscribe();
       clearExpiryTimer();
       clearPollTimer();
       if (celebrationTimer !== undefined) clearTimeout(celebrationTimer);
@@ -450,7 +477,7 @@ export const useDesktopPetStatus = ({
       requests.reset();
       if (loadRef.current === manualRefresh) loadRef.current = null;
     };
-  }, [completions, includeAgentName, includeTopicTitle, requests, scopeKey]);
+  }, [activeAlerts, completions, includeAgentName, includeTopicTitle, requests, scopeKey]);
 
   useEffect(() => {
     if (refreshVersion > 0) loadRef.current?.();
@@ -462,5 +489,11 @@ export const useDesktopPetStatus = ({
       : initialDesktopPetState(scopeKey ? 'loading' : 'disabled');
   const visibleCelebration = celebrationSlot.scopeKey === scopeKey ? celebrationSlot.item : null;
 
-  return { ...visibleState, celebration: visibleCelebration, refresh };
+  return {
+    ...visibleState,
+    reminders,
+    completionCount: visibleCelebration ? celebrationSlot.count : 0,
+    celebration: visibleCelebration,
+    refresh,
+  };
 };

@@ -15,6 +15,7 @@ import {
   isHomeWidgetHidden,
   isUntouchedHomeDefault,
   isWidgetSectionVisible,
+  migrateHomeCustomization,
   resolveHomePreset,
 } from './config';
 import { clampHomeCount, toggleHiddenWidget, useHomeCustomization } from './useHomeCustomization';
@@ -151,7 +152,7 @@ describe('HOME_WIDGET_GROUPS', () => {
   // panel now lies.
   it.each([
     ['agent', ['unread', 'needsYou', 'running', 'recents']],
-    ['rail', ['pendingDecisions', 'goals', 'news', 'usage', 'suggestions']],
+    ['rail', ['pendingDecisions', 'autonomy', 'goals', 'news', 'usage', 'suggestions']],
   ])('groups %s by where those sections render on Home', (key, widgets) => {
     expect(HOME_WIDGET_GROUPS.find((group) => group.key === key)?.widgets).toEqual(widgets);
   });
@@ -229,6 +230,19 @@ describe('useHomeCustomization marks the page as customized', () => {
     expect(homeCustomized()).toBe(true);
   });
 
+  it('opts into idle history without changing either widget and clears it on reset', () => {
+    const { result } = renderHook(() => useHomeCustomization());
+    act(() => result.current.applyPreset('full'));
+    expect(result.current.showExecutionHistory).toBe(false);
+    act(() => result.current.toggleExecutionHistory());
+    act(() => result.current.toggleWidget('pendingDecisions'));
+    expect(result.current.showExecutionHistory).toBe(true);
+    expect(result.current.isWidgetHidden('autonomy')).toBe(false);
+    expect(result.current.isWidgetHidden('pendingDecisions')).toBe(true);
+    act(() => result.current.reset());
+    expect(result.current.showExecutionHistory).toBe(false);
+  });
+
   it('clears the mark on Reset, so the page follows the defaults again', () => {
     const { result } = renderHook(() => useHomeCustomization());
 
@@ -304,4 +318,14 @@ describe('isUntouchedHomeDefault', () => {
   it('treats a version it does not know as a choice', () => {
     expect(isUntouchedHomeDefault({ homeDefaultsVersion: 99 })).toBe(false);
   });
+});
+
+it('preserves a previously minimized dashboard and allows enabling only autonomy afterwards', () => {
+  const oldHidden = HOME_WIDGET_KEYS.filter((key) => key !== 'autonomy');
+  const old = { homeCustomized: true, homeDefaultsVersion: 3, hiddenHomeWidgets: oldHidden };
+  const migrated = migrateHomeCustomization(old);
+  expect(isHomeMinimalLayout(migrated.hiddenHomeWidgets)).toBe(true);
+  expect(
+    migrateHomeCustomization({ ...migrated, hiddenHomeWidgets: oldHidden }).hiddenHomeWidgets,
+  ).toEqual(oldHidden);
 });

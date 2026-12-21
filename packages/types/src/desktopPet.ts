@@ -5,6 +5,9 @@ export type DesktopPetActivity = 'idle' | 'running' | 'waitingForHuman' | 'faile
 export type DesktopPetStatusActivity = Exclude<DesktopPetActivity, 'idle' | 'completed'>;
 
 export type DesktopPetReason =
+  | 'budget'
+  | 'reviewing'
+  | 'reworking'
   | 'approvalPending'
   | 'completed'
   | 'operationAbandoned'
@@ -67,6 +70,7 @@ export interface DesktopPetCompletedItem extends Omit<
 }
 
 export interface DesktopPetSummary {
+  autonomy?: { agents: number; waiting: number; reworks: number };
   /** Distinct active agents, counted separately from personal topics. */
   channelRunning?: number;
   failed: number;

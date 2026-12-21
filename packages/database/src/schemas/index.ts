@@ -22,6 +22,7 @@ export * from './aiInfra';
 export * from './apiKey';
 export * from './artboard';
 export * from './asyncTask';
+export * from './autonomy';
 export * from './betterAuth';
 export * from './channel';
 export * from './chatGroup';

@@ -15,6 +15,7 @@ import type {
   DesktopPetTopicStatus,
 } from '@lobechat/types';
 import { DESKTOP_PET_STATUS_VERSION } from '@lobechat/types';
+import { needsAuthorization } from '@lobechat/utils/autonomy';
 
 import type {
   DesktopPetInterventionRow,
@@ -27,6 +28,7 @@ import {
   HETERO_OPERATION_SILENCE_MS,
   OPERATION_LEASE_STALE_MS,
 } from '../agentRuntime/operationLease';
+import { list } from '../autonomy/records';
 
 const TOPIC_LIMIT = 50;
 const COMPLETION_WINDOW_MS = 60_000;
@@ -306,26 +308,134 @@ const activityFromSummary = (
 export const buildDesktopPetStatus = (
   snapshot: DesktopPetPersonalSnapshot,
   {
+    alerts,
+    executions = [],
     generatedAt,
     includeAgentName = false,
     includeTopicTitle = false,
   }: {
+    executions?: Awaited<ReturnType<typeof list>>;
+    alerts?: readonly string[];
     generatedAt: Date;
     includeAgentName?: boolean;
     includeTopicTitle?: boolean;
   },
 ): DesktopPetStatus => {
   const now = generatedAt.getTime();
+  // 在话题去重和截断之前应用开关，避免隐藏的提醒挤掉其他活动。
+  const visible = (kind: string) => (alerts ? alerts.includes(kind) : kind !== 'budget');
   const representativeByTopic = new Map<string, DesktopPetStatusItem>();
   const completedItems: DesktopPetCompletedItem[] = [];
 
+  const personalOperations =
+    includeTopicTitle && executions.length
+      ? new Map(snapshot.operations.map((op) => [op.id, op]))
+      : undefined;
+  const managed = new Set(executions.map((row) => row.operationId));
+  const working = new Set<string>();
+  let waiting = 0;
+  let reworks = 0;
+  for (const row of executions) {
+    const { agentId, operationId, topicId, updatedAt: since, state } = row;
+    if (state.source === 'channel' || state.status === 'paused' || state.status === 'terminated')
+      continue;
+    // Tool decisions mirror operations. Only the live, unexpired intervention below
+    // can establish that the tool is still waiting for a response.
+    const budget =
+      state.status === 'decision' && state.reason === 'budget' && state.decisionMode !== 'tool';
+    const review = state.status === 'reviewing' || state.status === 'reworking';
+    if (
+      state.status === 'decision' &&
+      !budget &&
+      (state.decisionMode === 'tool' || !needsAuthorization(state))
+    )
+      continue;
+    if (state.status === 'completed') {
+      if (now - Number(since) < COMPLETION_WINDOW_MS)
+        completedItems.push({
+          agentId,
+          operationId,
+          topicId,
+          since,
+          sinceSource: 'operationUpdatedAt',
+          activity: 'completed',
+          completionId: `autonomy:${row.id}`,
+          reason: 'completed',
+        });
+      continue;
+    }
+    if (state.status === 'failed' && now - Number(since) >= FAILURE_WINDOW_MS) continue;
+    const activity = budget
+      ? 'failed'
+      : state.status === 'decision'
+        ? 'waitingForHuman'
+        : state.status === 'failed'
+          ? 'failed'
+          : 'running';
+    if (
+      !visible(
+        budget
+          ? 'budget'
+          : review
+            ? 'review'
+            : activity === 'waitingForHuman'
+              ? 'approval'
+              : activity === 'failed'
+                ? 'failure'
+                : 'running',
+      )
+    )
+      continue;
+    if (activity === 'running') working.add(agentId);
+    waiting += Number(state.status === 'waiting');
+    reworks += Number(state.status === 'reworking');
+    const personal = personalOperations?.get(operationId);
+    const item: DesktopPetStatusItem = {
+      ...(personal && personal.topicId === topicId && personal.agentId === agentId
+        ? { topicTitle: sanitizeDesktopPetText(personal.topicTitle, TOPIC_TITLE_LIMIT) }
+        : {}),
+      agentId,
+      operationId,
+      topicId,
+      since,
+      sinceSource: 'operationUpdatedAt',
+      activity,
+      reason: budget
+        ? 'budget'
+        : review
+          ? state.status === 'reviewing'
+            ? 'reviewing'
+            : 'reworking'
+          : activity === 'waitingForHuman'
+            ? 'approvalPending'
+            : activity === 'failed'
+              ? 'operationError'
+              : state.status === 'waiting'
+                ? 'waitingForTool'
+                : null,
+    };
+    const current = representativeByTopic.get(topicId);
+    if (!current || compareRepresentatives(item, current) < 0)
+      representativeByTopic.set(topicId, item);
+  }
   for (const operation of snapshot.operations) {
+    if (managed.has(operation.id) && operation.status !== 'waiting_for_human') continue;
     const classified = classifyDesktopPetOperation(operation, now);
     if (!classified) continue;
 
     if (classified.activity === 'completed') {
       completedItems.push(toCompletedItem(classified, includeAgentName, includeTopicTitle));
     } else {
+      if (
+        !visible(
+          classified.activity === 'waitingForHuman'
+            ? 'approval'
+            : classified.activity === 'failed'
+              ? 'failure'
+              : 'running',
+        )
+      )
+        continue;
       const item = toStatusItem(classified, includeAgentName, includeTopicTitle);
       const current = representativeByTopic.get(item.topicId);
       if (!current || compareRepresentatives(item, current) < 0) {
@@ -346,7 +456,8 @@ export const buildDesktopPetStatus = (
     { failed: 0, running: 0, waitingForHuman: 0 },
   );
 
-  const channelAgents = snapshot.channelAgents ?? [];
+  if (working.size) summary.autonomy = { agents: working.size, waiting, reworks };
+  const channelAgents = visible('running') ? (snapshot.channelAgents ?? []) : [];
   if (channelAgents.length) summary.channelRunning = channelAgents.length;
   const channelAgentNames = includeAgentName
     ? channelAgents.slice(0, TOPIC_LIMIT).flatMap(({ name }) => {
@@ -381,25 +492,51 @@ export const buildDesktopPetStatus = (
 export class DesktopPetService {
   private readonly model: DesktopPetModel;
 
-  constructor(db: ConstructorParameters<typeof DesktopPetModel>[0], userId: string) {
+  constructor(
+    private readonly db: ConstructorParameters<typeof DesktopPetModel>[0],
+    private readonly userId: string,
+  ) {
     this.model = new DesktopPetModel(db, userId);
   }
 
   getStatus = async ({
+    alerts,
     generatedAt = new Date(),
     includeAgentName = false,
     includeTopicTitle = false,
   }: {
+    alerts?: readonly string[];
     generatedAt?: Date;
     includeAgentName?: boolean;
     includeTopicTitle?: boolean;
-  } = {}): Promise<DesktopPetStatus> =>
-    buildDesktopPetStatus(
-      await this.model.listPersonalSnapshot({
-        generatedAt,
-        includeAgentName,
-        includeTopicTitle,
-      }),
-      { generatedAt, includeAgentName, includeTopicTitle },
-    );
+  } = {}): Promise<DesktopPetStatus> => {
+    const executions =
+      process.env.AUTONOMY_ENABLED === '1'
+        ? await list(this.db, { userId: this.userId }).catch(() => [])
+        : [];
+    const managedOperationIds = includeTopicTitle
+      ? executions
+          .filter(
+            ({ state }) =>
+              state.source !== 'channel' &&
+              ['running', 'waiting', 'reviewing', 'reworking', 'decision', 'failed'].includes(
+                state.status,
+              ),
+          )
+          .map(({ operationId }) => operationId)
+      : undefined;
+    const snapshot = await this.model.listPersonalSnapshot({
+      generatedAt,
+      includeAgentName,
+      includeTopicTitle,
+      managedOperationIds,
+    });
+    return buildDesktopPetStatus(snapshot, {
+      alerts,
+      generatedAt,
+      includeAgentName,
+      includeTopicTitle,
+      executions,
+    });
+  };
 }

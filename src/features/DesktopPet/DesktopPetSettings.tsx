@@ -19,8 +19,10 @@ import { DesktopPetSprite } from './DesktopPetSprite';
 /** Account preferences for the page-level pet. Privacy options default to off. */
 const DesktopPetSettings = memo(() => {
   const { t } = useTranslation('setting');
+  const { t: common } = useTranslation('common');
   const enabled = useUserStore(userGeneralSettingsSelectors.desktopPetEnabled);
   const size = useUserStore(userGeneralSettingsSelectors.desktopPetSize);
+  const alerts = useUserStore(userGeneralSettingsSelectors.desktopPetAlerts).split(',');
   const celebrate = useUserStore(userGeneralSettingsSelectors.desktopPetCelebrate);
   const showAgentNames = useUserStore(userGeneralSettingsSelectors.desktopPetShowAgentNames);
   const showTopicTitles = useUserStore(userGeneralSettingsSelectors.desktopPetShowTopicTitles);
@@ -99,6 +101,23 @@ const DesktopPetSettings = memo(() => {
         ),
         minWidth: undefined,
       },
+      ...(['running', 'approval', 'failure', 'review', 'budget'] as const).map((key) => ({
+        children: (
+          <Switch
+            checked={alerts.includes(key)}
+            disabled={!enabled}
+            onChange={(checked) =>
+              update({
+                desktopPetAlerts: (checked ? [...alerts, key] : alerts.filter((id) => id !== key))
+                  .filter(Boolean)
+                  .join(','),
+              })
+            }
+          />
+        ),
+        label: common(`desktopPet.alerts.${key}`),
+        minWidth: undefined,
+      })),
       {
         children: (
           <Switch

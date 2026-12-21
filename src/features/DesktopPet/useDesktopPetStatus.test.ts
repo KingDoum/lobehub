@@ -2,6 +2,7 @@ import type { DesktopPetCompletedItem, DesktopPetStatus } from '@lobechat/types'
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { notifyAutonomyChange } from '@/services/autonomyEvents';
 import { useUserStore } from '@/store/user';
 
 import { DESKTOP_PET_SNAPSHOT_TTL_MS } from './petState';
@@ -529,7 +530,7 @@ describe('useDesktopPetStatus service compatibility and completion', () => {
     expect(result.current.celebration).toBeNull();
     await flush(15_000);
     expect(result.current.celebration).toBe(next);
-    await flush(2_999);
+    await flush(4_999);
     expect(result.current.celebration).toBe(next);
     await flush(1);
     expect(result.current.celebration).toBeNull();
@@ -683,4 +684,63 @@ describe('useDesktopPetStatus service compatibility and completion', () => {
       unmount();
     },
   );
+});
+
+it('refreshes after a decision even inside the request reuse window', async () => {
+  const busy = success('pending');
+  busy.data.summary.waitingForHuman = 1;
+  busy.data.activity = 'waitingForHuman';
+  mocks.request.mockResolvedValueOnce(busy).mockResolvedValue(success('cleared'));
+  const { result, unmount } = renderHook(() => useDesktopPetStatus({ enabled: true }));
+  await flush();
+  expect(result.current.data?.summary.waitingForHuman).toBe(1);
+  notifyAutonomyChange();
+  await flush();
+  expect(result.current.data?.summary.waitingForHuman).toBe(0);
+  unmount();
+});
+
+it('snoozes only authorizations and restores the original selection on resume', async () => {
+  mocks.request.mockResolvedValue(success('idle'));
+  const { result, unmount } = renderHook(() =>
+    useDesktopPetStatus({ enabled: true, alerts: 'approval,budget' }),
+  );
+  await flush();
+  act(() => result.current.reminders!.mute('halfHour'));
+  await flush();
+  expect(mocks.request.mock.lastCall?.[0].alerts).toEqual(['budget']);
+  act(() => result.current.reminders!.mute('resume'));
+  await flush();
+  expect(mocks.request.mock.lastCall?.[0].alerts).toEqual(['approval', 'budget']);
+  unmount();
+});
+
+it('counts only newly completed distinct topics in the five second reminder', async () => {
+  const first = completed('a');
+  mocks.request
+    .mockResolvedValueOnce(success('baseline', [first]))
+    .mockResolvedValueOnce(
+      success('idle', [first, completed('b'), completed('c'), completed('c')]),
+    );
+  const { result, unmount } = renderHook(() => useDesktopPetStatus({ enabled: true }));
+  await flush();
+  await flush(15000);
+  expect(result.current.completionCount).toBe(2);
+  await flush(5000);
+  expect(result.current.completionCount).toBe(0);
+  unmount();
+});
+
+it('suppresses approval counts even if an older backend ignores the selected alerts', async () => {
+  const busy = success('old');
+  busy.data.summary.waitingForHuman = 1;
+  busy.data.activity = 'waitingForHuman';
+  mocks.request.mockResolvedValue(busy);
+  const { result, unmount } = renderHook(() =>
+    useDesktopPetStatus({ enabled: true, alerts: 'running' }),
+  );
+  await flush();
+  expect(result.current.data?.summary.waitingForHuman).toBe(0);
+  expect(result.current.data?.activity).toBe('idle');
+  unmount();
 });

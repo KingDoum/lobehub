@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { and, eq } from 'drizzle-orm';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getTestDB } from '../../../core/getTestDB';
 import { channelAudit, channelJobs, channelMessages, channels } from '../../../schemas';
@@ -756,4 +756,30 @@ describe('@mentions in Agent posts', () => {
     const replyId = await answer(request.id, alpha.id, 'done');
     expect(await execution.requestMentionHops(channelId, replyId)).toBe(1);
   });
+});
+
+it('T07 joins two completed assignments exactly once for the configured coordinator', async () => {
+  vi.stubEnv('AUTONOMY_ENABLED', '1');
+  vi.stubEnv('AUTONOMY_SUPERVISION', '1');
+  try {
+    const { alpha, beta, answer, channelId, request } = await setup();
+    const gamma = await fixture.addAgent(channelId, 'Gamma');
+    await db
+      .update(channels)
+      .set({
+        metadata: { handoffDetection: true, inviterAgentId: alpha.agentId, maxMentionHops: 10 },
+      })
+      .where(eq(channels.id, channelId));
+    const ask = await answer(request.id, alpha.id, '@Beta @Gamma check these results');
+    await execution.deliverReplyMentions(channelId, ask);
+    const one = await answer(ask, beta.id, 'First result');
+    await execution.deliverReplyMentions(channelId, one);
+    expect(await jobsOf(db, one)).toEqual([]);
+    const two = await answer(ask, gamma.id, 'Second result');
+    await execution.deliverReplyMentions(channelId, two);
+    await execution.deliverReplyMentions(channelId, two);
+    expect(await jobsOf(db, two)).toMatchObject([{ memberId: alpha.id }]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

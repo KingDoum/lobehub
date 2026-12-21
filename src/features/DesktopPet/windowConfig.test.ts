@@ -33,3 +33,8 @@ describe('desktop pet window preferences', () => {
     });
   });
 });
+
+it('preserves explicit empty and selected alerts in standalone windows', () => {
+  expect(readDesktopPetWindowConfig('?alerts=').alerts).toBe('');
+  expect(readDesktopPetWindowConfig('?alerts=running%2Cbudget').alerts).toBe('running,budget');
+});

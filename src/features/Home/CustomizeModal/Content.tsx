@@ -52,6 +52,8 @@ const CustomizeModalContent = memo(() => {
     reset,
     setRecentsCount,
     showPortrait,
+    showExecutionHistory,
+    toggleExecutionHistory,
     togglePortrait,
     toggleWidget,
     usageActive,
@@ -116,6 +118,17 @@ const CustomizeModalContent = memo(() => {
                   />
                 </SettingRow>
               ))}
+            {group.key === 'rail' &&
+              (!isWidgetHidden('autonomy') || !isWidgetHidden('pendingDecisions')) && (
+                <SettingRow title={t('dashboard.customize.executionHistory')}>
+                  <Switch
+                    aria-label={t('dashboard.customize.executionHistory')}
+                    checked={showExecutionHistory}
+                    size="small"
+                    onChange={toggleExecutionHistory}
+                  />
+                </SettingRow>
+              )}
           </Flexbox>
         ))}
 

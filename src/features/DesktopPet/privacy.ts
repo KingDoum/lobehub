@@ -57,3 +57,59 @@ export const sanitizeDesktopPetStatus = (
   }
   return changed ? { ...status, recentDone, topics } : status;
 };
+
+// 旧服务会忽略 alerts 参数。客户端再次屏蔽关闭的类别，尤其是静音中的审批。
+export const filterLegacyPetAlerts = (data: DesktopPetStatus, alerts: string) => {
+  const enabled = new Set(alerts.split(','));
+  const summary = { ...data.summary };
+  const running = enabled.has('running');
+  const review = enabled.has('review');
+  const topics = data.topics.filter(({ item }) => {
+    if (item.activity === 'waitingForHuman') return enabled.has('approval');
+    if (item.reason === 'budget') return enabled.has('budget');
+    if (item.activity === 'failed') return enabled.has('failure');
+    if (item.reason === 'reviewing' || item.reason === 'reworking') return review;
+    return running;
+  });
+  if (!enabled.has('approval')) summary.waitingForHuman = 0;
+  if (!enabled.has('failure') && !enabled.has('budget')) summary.failed = 0;
+  if (!running) {
+    delete summary.channelRunning;
+    if (!review) {
+      summary.running = 0;
+      delete summary.autonomy;
+    }
+  }
+  if (
+    topics.length === data.topics.length &&
+    summary.waitingForHuman === data.summary.waitingForHuman &&
+    summary.failed === data.summary.failed &&
+    summary.running === data.summary.running &&
+    summary.channelRunning === data.summary.channelRunning &&
+    (running || !data.channelAgentNames)
+  )
+    return data;
+  if (!data.truncated) {
+    summary.running = topics.filter(({ item }) => item.activity === 'running').length;
+    summary.failed = topics.filter(({ item }) => item.activity === 'failed').length;
+  }
+  const totalTopics = summary.running + summary.failed + summary.waitingForHuman;
+  const activity = summary.waitingForHuman
+    ? 'waitingForHuman'
+    : summary.failed
+      ? 'failed'
+      : summary.running || summary.channelRunning
+        ? 'running'
+        : data.recentDone.length
+          ? 'completed'
+          : 'idle';
+  return {
+    ...data,
+    activity,
+    channelAgentNames: running ? data.channelAgentNames : undefined,
+    summary,
+    topics,
+    totalTopics,
+    truncated: totalTopics > topics.length,
+  } satisfies DesktopPetStatus;
+};
