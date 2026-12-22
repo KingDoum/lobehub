@@ -61,7 +61,9 @@ describe('chainExpertiseTopicIngestion', () => {
       domains: [{ domainFilter: '比喻写作', id: 'domain-1' }],
     });
 
-    expect(EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION).toBe('v5');
+    expect(EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION).toBe('v6');
+    expect(result.messages[0].content).toContain('self-review');
+    expect(result.messages[0].content).toContain(EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name);
     expect(EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name).toBe('expertise_topic_ingestion');
     expect(result.messages[0].content).toContain('domainFilter and outOfScope');
     expect(result.messages[0].content).toContain('matches=false');

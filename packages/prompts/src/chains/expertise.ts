@@ -388,7 +388,7 @@ export const chainExpertiseRuleGroupDraft = ({
   ],
 });
 
-export const EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION = 'v5';
+export const EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION = 'v6';
 
 export const EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA = {
   name: 'expertise_topic_ingestion',
@@ -452,6 +452,8 @@ export const EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA = {
 } as const satisfies ExpertiseGenerateObjectSchema;
 
 const EXPERTISE_TOPIC_INGESTION_SYSTEM_PROMPT = `You maintain evidence-backed expertise from real conversations.
+Return the result via ${EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name}, including when no observations qualify. Never substitute prose for the structured result.
+Exclude automated self-review, proposal bookkeeping and approval summaries as evidence. A real user correction about that workflow may qualify independently. A new example, renamed entity or narrower wording alone does not change a rule.
 
 First apply each domainFilter and outOfScope literally. If a conversation does not match, return matches=false and no observations.
 
@@ -483,9 +485,15 @@ Use only declared layer keys. Keep evidence short and grounded in the supplied c
 export const chainExpertiseTopicIngestion = (input: {
   context: string;
   domains: readonly unknown[];
+  retryMissingCall?: boolean;
 }): { messages: OpenAIChatMessage[] } => ({
   messages: [
-    { content: EXPERTISE_TOPIC_INGESTION_SYSTEM_PROMPT, role: 'system' },
+    {
+      content: input.retryMissingCall
+        ? `${EXPERTISE_TOPIC_INGESTION_SYSTEM_PROMPT}\nCall ${EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name} exactly once. For an unrelated topic use matches=false and observations=[].`
+        : EXPERTISE_TOPIC_INGESTION_SYSTEM_PROMPT,
+      role: 'system',
+    },
     {
       content: `DOMAINS\n${JSON.stringify(input.domains)}\n\nTOPIC CONTEXT (bounded at this completed turn)\n${input.context}`,
       role: 'user',

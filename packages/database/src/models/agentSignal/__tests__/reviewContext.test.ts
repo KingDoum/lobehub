@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { getTestDB } from '../../../core/getTestDB';
 import {
   agentDocuments,
+  agentOperations,
   agents,
   documents,
   messagePlugins,
@@ -331,6 +332,39 @@ describe('AgentSignalReviewContextModel', () => {
   });
 
   describe('listTopicActivity', () => {
+    it('excludes standalone nightly reviews before the expertise topic limit', async () => {
+      await serverDB.insert(users).values({ id: userId });
+      await serverDB.insert(agents).values(createReviewAgents(agentId, userId));
+      await serverDB.insert(topics).values([
+        { agentId, userId, id: topicId, trigger: 'channel' },
+        { agentId, userId, id: 'review' },
+      ]);
+      await serverDB.insert(messages).values(
+        [topicId, 'review'].map((id, index) => ({
+          agentId,
+          userId,
+          topicId: id,
+          id: `msg-${id}`,
+          role: 'user' as const,
+          createdAt: new Date(1000 + index),
+        })),
+      );
+      await serverDB.insert(agentOperations).values({
+        id: 'nightly-review-context',
+        userId,
+        agentId,
+        topicId: 'review',
+        metadata: { agentSignal: { kind: 'nightly-review' } },
+        status: 'done',
+      });
+      const model = new AgentSignalReviewContextModel(serverDB, userId);
+      const options = { agentId, limit: 1, windowStart: new Date(0), windowEnd: new Date(5000) };
+      expect(await model.listTopicActivity({ ...options, expertiseOnly: true })).toMatchObject([
+        { topicId },
+      ]);
+      expect(await model.listTopicActivity(options)).toMatchObject([{ topicId: 'review' }]);
+    });
+
     it('returns bounded failed tool and message evidence for nightly self-review', async () => {
       await serverDB.insert(users).values({ id: userId });
       await serverDB.insert(agents).values(createReviewAgents(agentId, userId));

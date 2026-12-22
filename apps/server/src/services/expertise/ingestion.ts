@@ -29,7 +29,6 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, max, sql } from 'drizzl
 import pMap from 'p-map';
 import { z } from 'zod';
 
-import { AgentSignalReviewContextModel } from '@/database/models/agentSignal/reviewContext';
 import { ExpertiseModel } from '@/database/models/expertise';
 import { FileModel } from '@/database/models/file';
 import { VerifyEvidenceModel } from '@/database/models/verifyEvidence';
@@ -56,6 +55,7 @@ import {
   resolveHistoricalTopicSelection,
 } from './historicalTopics';
 import { resolveExpertiseModelConfig } from './modelConfig';
+import { ingestNightlyTopics } from './nightlyIngestion';
 import { isProviderAccountError } from './providerAccountError';
 import {
   deliveryStandardsDomainCopy,
@@ -187,6 +187,7 @@ export interface ExpertiseSelfReviewIngestionOptions {
 
 interface ExpertiseCompletionInput {
   agentId: string;
+  claimMissingCallRetry?: () => boolean;
   hadHumanInLoop?: boolean;
   ingestionKey?: string;
   operationId?: string;
@@ -296,50 +297,18 @@ export class ExpertiseIngestionService {
       return { ingested: 0, reason: 'not-review' } as const;
     }
 
-    const reviewContext = new AgentSignalReviewContextModel(this.db, this.userId, this.workspaceId);
-    const topics = await reviewContext.listTopicActivity({
+    return ingestNightlyTopics({
       agentId,
-      limit: 100,
+      claim: options.claimNightlyTopics,
+      db: this.db,
+      ingest: this.ingestCompletion,
+      localDate: marker.localDate,
+      operationId: input.operationId,
+      userId: this.userId,
       windowEnd: new Date(marker.reviewWindowEnd),
       windowStart: new Date(marker.reviewWindowStart),
+      workspaceId: this.workspaceId,
     });
-    let topicIds = topics.flatMap((topic) => (topic.topicId ? [topic.topicId] : []));
-
-    // Topics the night's review already took are admitted again without counting twice.
-    if (options.claimNightlyTopics && marker.localDate && topicIds.length > 0) {
-      const claim = await options.claimNightlyTopics({
-        localDate: marker.localDate,
-        topicIds,
-        userId: this.userId,
-      });
-      if (claim.reason) {
-        log(
-          'nightly expertise ingestion agent=%s date=%s: %d of %d topics refused (%s)',
-          agentId,
-          marker.localDate,
-          topicIds.length - claim.admitted.length,
-          topicIds.length,
-          claim.reason,
-        );
-      }
-      const admitted = new Set(claim.admitted);
-      topicIds = topicIds.filter((topicId) => admitted.has(topicId));
-    }
-
-    const results = [];
-    for (const topicId of topicIds) {
-      results.push(
-        await this.ingestCompletion({
-          agentId,
-          operationId: input.operationId,
-          topicId,
-        }),
-      );
-    }
-    return {
-      ingested: results.reduce((sum, result) => sum + result.ingested, 0),
-      reason: 'nightly-review',
-    } as const;
   };
 
   private get historyScope() {
@@ -459,23 +428,36 @@ export class ExpertiseIngestionService {
     );
 
     const ai = new AiGenerationService(this.db, this.userId, this.workspaceId);
-    const raw = await ai.generateObject(
-      {
-        ...chainExpertiseTopicIngestion({ context, domains }),
-        ...modelConfig,
-        schema: EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA,
-      },
-      {
-        metadata: { trigger: RequestTrigger.Expertise },
-        tracing: {
-          agentId: input.agentId,
-          promptVersion: EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION,
-          scenario: TRACING_SCENARIOS.ExpertiseTopicIngestion,
-          schemaName: EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name,
-          topicId: input.topicId,
+    const generate = (retryMissingCall: boolean) =>
+      ai.generateObject(
+        {
+          ...chainExpertiseTopicIngestion({ context, domains, retryMissingCall }),
+          ...modelConfig,
+          schema: EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA,
         },
-      },
-    );
+        {
+          metadata: { trigger: RequestTrigger.Expertise },
+          tracing: {
+            agentId: input.agentId,
+            promptVersion: EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION,
+            scenario: TRACING_SCENARIOS.ExpertiseTopicIngestion,
+            schemaName: EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name,
+            topicId: input.topicId,
+          },
+        },
+      );
+    // 仅重试缺失工具调用的生成步骤，解析和落库都只执行一次。
+    const raw = await generate(false).catch((error: unknown) => {
+      if (
+        error instanceof Error &&
+        error.name === 'StructuredOutputError' &&
+        error.message === 'Invalid structured output: no tool calls returned' &&
+        !isProviderAccountError(error) &&
+        input.claimMissingCallRetry?.()
+      )
+        return generate(true);
+      throw error;
+    });
     const analysis = AnalysisSchema.parse(raw);
     // Read once for every observation; the self-review path hands over its own serialized
     // context, so the topic's messages are looked up here rather than taken from it. Read even

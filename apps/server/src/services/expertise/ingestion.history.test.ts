@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  agentOperations,
   agents,
   expertiseBindings,
   expertiseDomains,
@@ -104,6 +105,40 @@ describe('ExpertiseIngestionService historical topic resolution', () => {
 
   afterEach(async () => {
     await serverDB.delete(users);
+  });
+
+  it('preserves completed operation metadata when nightly expertise has no bound domains', async () => {
+    const operationId = 'nightly-no-domains';
+    const marker = {
+      agentId: 'hist-agent',
+      kind: 'nightly-review' as const,
+      sourceId: 'review-1',
+      reviewWindowStart: '2026-01-01T00:00:00Z',
+      reviewWindowEnd: '2026-01-05T00:00:00Z',
+    };
+    await serverDB
+      .insert(agentOperations)
+      .values({ id: operationId, userId, status: 'done', metadata: { agentSignal: marker } });
+    try {
+      await new ExpertiseIngestionService(serverDB, userId).ingestSelfReview({
+        agentId: 'builtin',
+        operationId,
+        selfIteration: { marker, userId, artifacts: [], mutations: [] },
+      });
+      const [row] = await serverDB
+        .select()
+        .from(agentOperations)
+        .where(eq(agentOperations.id, operationId));
+      expect(row).toMatchObject({
+        status: 'done',
+        metadata: {
+          agentSignal: marker,
+          nightlyExpertise: { status: 'skipped', noDomains: true, skipped: 2, succeeded: 0 },
+        },
+      });
+    } finally {
+      await serverDB.delete(agentOperations).where(eq(agentOperations.id, operationId));
+    }
   });
 
   it('counts topics reachable through either the message agent or the legacy topic agent', async () => {
