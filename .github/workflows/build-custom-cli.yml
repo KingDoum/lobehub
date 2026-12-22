@@ -43,6 +43,8 @@ jobs:
           pnpm --config.lockfile=true install --frozen-lockfile
           --lockfile-dir "$RUNNER_TEMP/dependency-locks/cli"
         working-directory: apps/cli
+      - name: Install zsh for Agent routing tests
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends zsh
       - name: Test Agent command routing
         run: zsh -f scripts/lh-custom/agent.test.zsh
       - name: Test pack success and failure paths
