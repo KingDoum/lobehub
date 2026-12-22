@@ -9,6 +9,7 @@ import {
   listOwnThreads,
   readOwnHistory,
 } from '../api/channelUser';
+import { cliPackageName } from '../pkg';
 import { outputJson } from '../utils/format';
 import { defaultRequestKey } from '../utils/requestKey';
 import { hasOperationToken, inChannelRun } from './goal/reads';
@@ -404,11 +405,12 @@ export const registerChannelCommand = (program: Command) => {
   configureArchiveThread(thread.command('archive <threadId>'), true);
   configureArchiveThread(thread.command('unarchive <threadId>'), false);
 
-  // Backward-compatible hidden aliases for legacy flat Thread commands.
   configureListThreads(channel.command('threads', { hidden: true }));
-  configureCreateThread(channel.command('create-thread', { hidden: true }));
-  configureArchiveThread(channel.command('archive-thread <threadId>', { hidden: true }), true);
-  configureArchiveThread(channel.command('unarchive-thread <threadId>', { hidden: true }), false);
+  // NAS routing uses the flat names for both execution and manual lookup.
+  const hidden = cliPackageName !== 'lh-custom';
+  configureCreateThread(channel.command('create-thread', { hidden }));
+  configureArchiveThread(channel.command('archive-thread <threadId>', { hidden }), true);
+  configureArchiveThread(channel.command('unarchive-thread <threadId>', { hidden }), false);
   channel
     .command('post')
     .description(

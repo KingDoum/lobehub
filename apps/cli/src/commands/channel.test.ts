@@ -2,7 +2,9 @@ import { TRPCClientError } from '@trpc/client';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as pkg from '../pkg';
 import { registerChannelCommand } from './channel';
+import { registerManCommand } from './man';
 
 const historyMessage = {
   author: { id: 'agent-example', name: 'Coder', type: 'agent' },
@@ -778,6 +780,24 @@ describe('Channel CLI', () => {
     });
     expect(output).toHaveBeenLastCalledWith({ threadId: 'cht_other', title: 'Other Topic' });
   });
+
+  it.each(['create-thread', 'archive-thread', 'unarchive-thread'])(
+    'documents the routed %s command in lh-custom',
+    async (name) => {
+      const packageName = vi.spyOn(pkg, 'cliPackageName', 'get').mockReturnValue('lh-custom');
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const program = new Command().name('lh').exitOverride();
+        registerChannelCommand(program);
+        registerManCommand(program);
+        await program.parseAsync(['man', 'channel', name], { from: 'user' });
+        expect(log).toHaveBeenCalledWith(expect.stringContaining(`lh channel ${name}`));
+      } finally {
+        log.mockRestore();
+        packageName.mockRestore();
+      }
+    },
+  );
 
   it('keeps legacy flat Thread commands as hidden backward-compatible aliases', async () => {
     const program = new Command();
