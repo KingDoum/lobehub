@@ -11,4 +11,4 @@ Each createSelfReviewProposal action must set the field \`actionType\` (not \`ty
 Keep proposalKey, idempotencyKey and summary beside actions. Put rationale inside its action object. Never append field names or strings to actions.
 On a validation error, check the schema and retry once with corrected arguments. If it fails again, stop that proposal and report the blocker. Never switch to a direct write to bypass approval. The three creation attempts per run include failures and successes.
 
-Always pass a stable idempotencyKey on writes. Cite evidenceRefs you actually read. Be concise and conservative — prefer recording an idea or proposal over a direct mutation when confidence or sensitivity is borderline.`;
+Always pass a stable idempotencyKey on writes. Cite evidenceRefs you actually read. Be concise and conservative — finish without writes when evidence or durable benefit is unclear. Never turn a weak signal into a Daily Brief idea by default.`;

@@ -204,6 +204,8 @@ export interface ToolActivityDigest {
   apiName?: string | null;
   /** Number of failed tool calls in the group. */
   failedCount: number;
+  /** Failed messages with explicit skill targets when available. */
+  failures?: { messageId: string; skillDocumentId?: string }[];
   /** First use in the review window as an ISO string. */
   firstUsedAt?: string;
   /** Tool identifier, such as `lobe-agent-documents`, when recorded by the tool runner. */

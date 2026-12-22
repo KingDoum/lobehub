@@ -1034,6 +1034,7 @@ export const createServerSelfReviewPolicyOptions = ({
             const digest = rows.map<ToolActivityDigest>((row) => ({
               apiName: row.apiName,
               failedCount: row.failedCount,
+              failures: row.failures,
               firstUsedAt: row.firstUsedAt?.toISOString(),
               identifier: row.identifier,
               lastUsedAt: row.lastUsedAt?.toISOString(),

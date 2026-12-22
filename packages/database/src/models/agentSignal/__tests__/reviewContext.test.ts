@@ -159,6 +159,15 @@ describe('AgentSignalReviewContextModel', () => {
         },
         {
           agentId,
+          content: 'invalid arguments',
+          createdAt: new Date('2026-05-03T12:30:00.000Z'),
+          id: 'agent-signal-review-context-invalid',
+          role: 'assistant',
+          topicId,
+          userId,
+        },
+        {
+          agentId,
           content: 'document tool failed',
           createdAt: new Date('2026-05-03T13:00:00.000Z'),
           id: 'agent-signal-review-context-tool-2',
@@ -179,7 +188,16 @@ describe('AgentSignalReviewContextModel', () => {
       await serverDB.insert(messagePlugins).values([
         {
           apiName: 'createDocument',
-          arguments: '{"title":"Release Skill"}',
+          arguments: '{"skillDocumentId":"invalid"',
+          error: { message: 'timeout while creating document' },
+          id: 'agent-signal-review-context-invalid',
+          identifier: 'lobe-agent-documents',
+          toolCallId: 'tool-call-review-context-invalid',
+          userId,
+        },
+        {
+          apiName: 'createDocument',
+          arguments: '{"title":"Release Skill","skillDocumentId":"success"}',
           id: 'agent-signal-review-context-tool-1',
           identifier: 'lobe-agent-documents',
           toolCallId: 'tool-call-review-context-1',
@@ -187,7 +205,7 @@ describe('AgentSignalReviewContextModel', () => {
         },
         {
           apiName: 'createDocument',
-          arguments: '{"title":"Release Skill"}',
+          arguments: '{"skillDocumentId":"skill-2"}',
           error: { message: 'timeout while creating document' },
           id: 'agent-signal-review-context-tool-2',
           identifier: 'lobe-agent-documents',
@@ -215,7 +233,11 @@ describe('AgentSignalReviewContextModel', () => {
       expect(result).toEqual([
         expect.objectContaining({
           apiName: 'createDocument',
-          failedCount: 1,
+          failedCount: 2,
+          failures: [
+            { messageId: 'agent-signal-review-context-tool-2', skillDocumentId: 'skill-2' },
+            { messageId: 'agent-signal-review-context-invalid' },
+          ],
           identifier: 'lobe-agent-documents',
           messageIds: expect.arrayContaining([
             'agent-signal-review-context-tool-1',
@@ -224,7 +246,7 @@ describe('AgentSignalReviewContextModel', () => {
           sampleArgs: expect.arrayContaining([expect.stringContaining('Release Skill')]),
           sampleErrors: [expect.stringContaining('timeout while creating document')],
           topicIds: [topicId],
-          totalCount: 2,
+          totalCount: 3,
         }),
       ]);
     });

@@ -30,7 +30,7 @@ const createEmptyReceiptActivityForTest = (): ReceiptActivityDigest => ({
 });
 
 describe('deriveSelfReviewSignals', () => {
-  it('promotes matching review ideas across days into a recurring signal', () => {
+  it('keeps recurring ideas weak without fresh evidence', () => {
     const signals = deriveSelfReviewSignals({
       documentActivity: createEmptyDocumentActivityForTest(),
       feedbackActivity: createEmptyFeedbackActivityForTest(),
@@ -42,8 +42,51 @@ describe('deriveSelfReviewSignals', () => {
     });
 
     expect(signals).toContainEqual(
-      expect.objectContaining({ kind: 'recurring_review_idea', strength: 'strong' }),
+      expect.objectContaining({ kind: 'recurring_review_idea', strength: 'weak' }),
     );
+  });
+
+  it('links only explicit failed targets and keeps document evidence independent', () => {
+    const signals = deriveSelfReviewSignals({
+      documentActivity: {
+        ...createEmptyDocumentActivityForTest(),
+        skillBucket: ['a', 'b'].map((id) => ({
+          agentDocumentId: `agent-${id}`,
+          documentId: `doc-${id}`,
+          hintIsSkill: true,
+          reason: 'skill',
+          updatedAt: '2026-05-09T18:10:00.000Z',
+        })),
+      },
+      feedbackActivity: createEmptyFeedbackActivityForTest(),
+      receiptActivity: createEmptyReceiptActivityForTest(),
+      toolActivity: [
+        {
+          failedCount: 2,
+          failures: [{ messageId: 'failed', skillDocumentId: 'doc-b' }, { messageId: 'other' }],
+          messageIds: ['success', 'failed', 'other'],
+          sampleArgs: ['{"skillDocumentId":"agent-a"}'],
+          sampleErrors: [],
+          topicIds: [],
+          totalCount: 3,
+        },
+      ],
+    });
+    expect(
+      signals.find((s) => s.kind === 'hinted_skill_document_changed')?.evidenceRefs,
+    ).toHaveLength(2);
+    expect(signals.filter((s) => s.kind === 'skill_document_with_tool_failure')).toEqual([
+      expect.objectContaining({
+        strength: 'weak',
+        evidenceRefs: [
+          { id: 'agent-b', type: 'agent_document' },
+          { id: 'failed', type: 'message' },
+        ],
+      }),
+    ]);
+    expect(
+      signals.find((s) => s.kind === 'repeated_tool_failure')?.evidenceRefs.map((r) => r.id),
+    ).toEqual(['failed', 'other']);
   });
 
   /**
@@ -164,7 +207,7 @@ describe('deriveSelfReviewSignals', () => {
     ).toContainEqual(
       expect.objectContaining({
         kind: 'repeated_tool_failure',
-        strength: 'medium',
+        strength: 'weak',
       }),
     );
   });
@@ -319,6 +362,15 @@ describe('deriveSelfReviewSignals', () => {
       neutralCount: 0,
       notSatisfied: [
         {
+          confidence: 0.85,
+          createdAt: '2026-05-09T17:00:00.000Z',
+          evidence: 'Unrelated feedback',
+          messageId: 'other',
+          reason: 'different task',
+          result: 'not_satisfied',
+          topicId: 'other',
+        },
+        {
           confidence: 0.91,
           createdAt: '2026-05-09T18:00:00.000Z',
           evidence: 'User was unhappy with repeated validation failures.',
@@ -340,25 +392,25 @@ describe('deriveSelfReviewSignals', () => {
       }),
     ).toEqual([]);
 
-    expect(
-      deriveSelfReviewSignals({
-        documentActivity: createEmptyDocumentActivityForTest(),
-        feedbackActivity,
-        receiptActivity: createEmptyReceiptActivityForTest(),
-        toolActivity: [
-          {
-            apiName: 'validate',
-            failedCount: 2,
-            identifier: 'release-note',
-            messageIds: ['msg-1', 'msg-2'],
-            sampleArgs: [],
-            sampleErrors: ['timeout'],
-            topicIds: ['topic-1'],
-            totalCount: 2,
-          },
-        ],
-      })[0].features,
-    ).toContainEqual(
+    const features = deriveSelfReviewSignals({
+      documentActivity: createEmptyDocumentActivityForTest(),
+      feedbackActivity,
+      receiptActivity: createEmptyReceiptActivityForTest(),
+      toolActivity: [
+        {
+          apiName: 'validate',
+          failedCount: 2,
+          identifier: 'release-note',
+          messageIds: ['msg-1', 'msg-2'],
+          sampleArgs: [],
+          sampleErrors: ['timeout'],
+          topicIds: ['topic-1'],
+          totalCount: 2,
+        },
+      ],
+    })[0].features;
+    expect(features).not.toContainEqual(expect.objectContaining({ confidence: 0.85 }));
+    expect(features).toContainEqual(
       expect.objectContaining({
         confidence: 0.91,
         result: 'not_satisfied',

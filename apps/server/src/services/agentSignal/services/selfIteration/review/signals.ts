@@ -23,13 +23,15 @@ const pushUniqueRef = (refs: EvidenceRef[], ref: EvidenceRef) => {
   refs.push(ref);
 };
 
-const createFeedbackFeatures = (feedbackActivity: FeedbackActivityDigest) =>
-  [...feedbackActivity.satisfied, ...feedbackActivity.notSatisfied].map((item) => ({
-    confidence: item.confidence,
-    reason: item.reason,
-    result: item.result,
-    type: 'feedback_satisfaction' as const,
-  }));
+const createFeedbackFeatures = (feedbackActivity: FeedbackActivityDigest, topicIds: string[]) =>
+  [...feedbackActivity.satisfied, ...feedbackActivity.notSatisfied]
+    .filter((item) => item.topicId && topicIds.includes(item.topicId))
+    .map((item) => ({
+      confidence: item.confidence,
+      reason: item.reason,
+      result: item.result,
+      type: 'feedback_satisfaction' as const,
+    }));
 
 const isPrimarySkillDocument = (item: SkillDocumentEventDigest) => {
   // Managed skills can surface both the bundle document and the SKILL.md index document in one
@@ -58,9 +60,9 @@ export const deriveSelfReviewSignals = (
   input: DeriveSelfReviewSignalsInput,
 ): SelfReviewSignal[] => {
   const signals: SelfReviewSignal[] = [];
-  const feedbackFeatures = createFeedbackFeatures(input.feedbackActivity);
 
   for (const tool of input.toolActivity) {
+    const feedbackFeatures = createFeedbackFeatures(input.feedbackActivity, tool.topicIds);
     const topicCount = new Set(tool.topicIds).size;
     const toolFeature = {
       apiName: tool.apiName,
@@ -82,10 +84,12 @@ export const deriveSelfReviewSignals = (
 
     if (tool.failedCount >= 2) {
       signals.push({
-        evidenceRefs: tool.messageIds.slice(0, 5).map((id) => ({ id, type: 'message' })),
+        evidenceRefs: (tool.failures ?? [])
+          .slice(0, 5)
+          .map(({ messageId }) => ({ id: messageId, type: 'message' })),
         features: [toolFeature, ...feedbackFeatures],
         kind: 'repeated_tool_failure',
-        strength: feedbackFeatures.length > 0 ? 'strong' : 'medium',
+        strength: 'weak',
       });
     }
   }
@@ -121,7 +125,7 @@ export const deriveSelfReviewSignals = (
         },
       ],
       kind: 'recurring_review_idea',
-      strength: group.count >= 3 ? 'strong' : 'medium',
+      strength: 'weak',
     });
   }
 
@@ -140,41 +144,30 @@ export const deriveSelfReviewSignals = (
           hintIsSkill: input.documentActivity.skillBucket.some((item) => item.hintIsSkill),
           type: 'document_hint',
         },
-        ...feedbackFeatures,
       ],
       kind: 'hinted_skill_document_changed',
-      strength: feedbackFeatures.length > 0 ? 'strong' : 'medium',
+      strength: 'medium',
     });
 
-    const failedToolSignals = input.toolActivity.filter((tool) => tool.failedCount > 0);
-    if (failedToolSignals.length > 0) {
-      for (const tool of failedToolSignals) {
-        for (const id of tool.messageIds.slice(0, 3)) {
-          pushUniqueRef(evidenceRefs, { id, type: 'message' });
+    for (const doc of input.documentActivity.skillBucket) {
+      const refs: EvidenceRef[] = [{ id: doc.agentDocumentId, type: 'agent_document' }];
+      for (const tool of input.toolActivity) {
+        if (!tool.failedCount) continue;
+        for (const failure of tool.failures ?? []) {
+          const target = failure.skillDocumentId;
+          if (target && (target === doc.agentDocumentId || target === doc.documentId)) {
+            pushUniqueRef(refs, { id: failure.messageId, type: 'message' });
+          }
         }
       }
-
+      if (refs.length === 1) continue;
       signals.push({
-        evidenceRefs,
+        evidenceRefs: refs.slice(0, 6),
         features: [
-          {
-            documentCount: input.documentActivity.skillBucket.length,
-            eventCount: input.documentActivity.skillBucket.length,
-            hintIsSkill: input.documentActivity.skillBucket.some((item) => item.hintIsSkill),
-            type: 'document_hint',
-          },
-          ...failedToolSignals.slice(0, 3).map((tool) => ({
-            apiName: tool.apiName,
-            failedCount: tool.failedCount,
-            identifier: tool.identifier,
-            topicCount: new Set(tool.topicIds).size,
-            totalCount: tool.totalCount,
-            type: 'tool_usage' as const,
-          })),
-          ...feedbackFeatures,
+          { documentCount: 1, eventCount: 1, hintIsSkill: doc.hintIsSkill, type: 'document_hint' },
         ],
         kind: 'skill_document_with_tool_failure',
-        strength: feedbackFeatures.length > 0 ? 'strong' : 'medium',
+        strength: 'weak',
       });
     }
   }
