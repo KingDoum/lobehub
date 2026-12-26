@@ -308,6 +308,16 @@ export class HeterogeneousAgentService {
         : redisService.heteroTraceLog.configured()
           ? redisService.heteroTraceLog
           : null,
+      async (operationId) => {
+        try {
+          const operation = await this.agentOperationModel.findById(operationId);
+          return operation?.metadata?.personalMemoryToolsExposed !== false;
+        } catch {
+          // A missing operation or unavailable policy lookup must not make
+          // memory-bearing content persist merely because provenance is unknown.
+          return true;
+        }
+      },
     );
     this.persistenceHandler =
       options.persistenceHandler ??
@@ -315,6 +325,15 @@ export class HeterogeneousAgentService {
         isOperationLiveOnTopic: (operationId, topicId) =>
           this.agentOperationModel.isRunningOnTopic(operationId, topicId),
         messageModel: this.messageModel,
+        shouldPersistHeteroSession: async (operationId) => {
+          try {
+            const operation = await this.agentOperationModel.findById(operationId);
+            return operation?.metadata?.personalMemoryToolsExposed === false;
+          } catch {
+            // Unknown provenance is never a reason to make a session resumable.
+            return false;
+          }
+        },
         threadModel: new ThreadModel(db, userId, workspaceId),
         topicModel: this.topicModel,
         userId,
@@ -691,6 +710,10 @@ export class HeterogeneousAgentService {
     let assistantMessageId = seedAssistantMessageId;
     let isolationThreadId: string | undefined;
     let orchestrationRole: 'member' | 'supervisor' | undefined;
+    // Missing operation metadata is treated as exposed. Older producers may
+    // not have recorded the flag, and retaining a native session is reversible;
+    // leaking its memory context into the next turn is not.
+    let personalMemoryToolsExposed = true;
     let staleActiveOperationId: string | undefined;
     // Where the user's follow-ups queue: unknown (and never drained) until the
     // operation row says this is a top-level run.
@@ -709,6 +732,9 @@ export class HeterogeneousAgentService {
       if (Array.isArray(operationHooks)) serializedHooks = operationHooks as SerializedHook[];
       if (typeof metadata?.assistantMessageId === 'string') {
         assistantMessageId = metadata.assistantMessageId;
+      }
+      if (typeof metadata?.personalMemoryToolsExposed === 'boolean') {
+        personalMemoryToolsExposed = metadata.personalMemoryToolsExposed;
       }
       isolationThreadId = operation?.threadId ?? undefined;
       operationStartedAt = operation?.startedAt ?? operation?.createdAt ?? undefined;
@@ -797,11 +823,13 @@ export class HeterogeneousAgentService {
     }
 
     // A new session id also spends what a machine move left for this run to restore.
-    const resumeBindingUpdate = sessionId
-      ? { heteroSessionCarryover: undefined, heteroSessionId: sessionId }
-      : result === 'error' && resumeSessionInvalidated
-        ? { heteroSessionId: undefined }
-        : undefined;
+    const resumeBindingUpdate = personalMemoryToolsExposed
+      ? { heteroSessionId: undefined }
+      : sessionId
+        ? { heteroSessionCarryover: undefined, heteroSessionId: sessionId }
+        : result === 'error' && resumeSessionInvalidated
+          ? { heteroSessionId: undefined }
+          : undefined;
     // A sub-agent run in an isolation thread keeps its session on that thread:
     // the topic's binding belongs to the conversation's own agent.
     const bindsThreadSession =

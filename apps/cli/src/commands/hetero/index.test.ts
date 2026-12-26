@@ -1360,14 +1360,8 @@ describe('hetero exec command', () => {
     const stderr = new PassThrough();
     stderr.end();
     const kill = vi.fn();
-    mockSpawnAgent.mockResolvedValue({
-      events,
-      exit: Promise.resolve({ code: null, signal: 'SIGINT' }),
-      kill,
-      pid: 12_345,
-      stderr,
-    });
-
+    let bindAgent!: (handle: Awaited<ReturnType<typeof createFakeHandle>>) => void;
+    mockSpawnAgent.mockReturnValue(new Promise((resolve) => (bindAgent = resolve)));
     const callOrder: string[] = [];
     mockHeteroIngestMutate.mockImplementation(async ({ events: batch }) => {
       callOrder.push(...batch.map((event: { type: string }) => event.type));
@@ -1392,11 +1386,17 @@ describe('hetero exec command', () => {
       '--render',
       'none',
     ]);
-    for (let i = 0; i < 20 && !sigintHandler; i += 1) await Promise.resolve();
-
-    sigintHandler?.();
+    await vi.waitFor(() => expect(sigintHandler).toBeTypeOf('function'));
+    sigintHandler!();
     // The signal can land before the async spawn binds `handle`; the remembered
     // cancellation is then replayed through `handle.kill` once it binds.
+    bindAgent({
+      events,
+      exit: Promise.resolve({ code: null, signal: 'SIGINT' }),
+      kill,
+      pid: 12_345,
+      stderr,
+    });
     await vi.waitFor(() => {
       expect(kill).toHaveBeenCalledWith('SIGINT');
     });

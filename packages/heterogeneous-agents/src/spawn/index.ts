@@ -58,8 +58,10 @@ export {
 } from '../adapters/codex/modelResolution';
 export {
   buildCodexLobeHubContextArgs,
+  buildCodexMcpConfigArgs,
   buildCodexShellEnvSetArgs,
   CODEX_LOBEHUB_CONTEXT_ENV_KEYS,
+  CODEX_LOBEHUB_MCP_URL_ENV,
   type CodexJwtFile,
   createCodexJwtFile,
   LOBEHUB_JWT_FILE_ENV,

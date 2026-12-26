@@ -146,7 +146,9 @@ describe('createInitialSystemStatus', () => {
 
     it('turns the portrait back on for an untouched portrait-less Minimal', () => {
       seed({
-        hiddenHomeWidgets: [...HOME_CUSTOMIZE_DEFAULTS.hiddenHomeWidgets],
+        hiddenHomeWidgets: HOME_CUSTOMIZE_DEFAULTS.hiddenHomeWidgets.filter(
+          (key) => !['pendingDecisions', 'autonomy'].includes(key),
+        ),
         homeDefaultsVersion: 1,
         homeRecentsCount: 5,
         showHomePortrait: false,
@@ -161,7 +163,9 @@ describe('createInitialSystemStatus', () => {
 
     it('keeps the portrait off when it was switched off in the customize panel', () => {
       seed({
-        hiddenHomeWidgets: [...HOME_CUSTOMIZE_DEFAULTS.hiddenHomeWidgets],
+        hiddenHomeWidgets: HOME_CUSTOMIZE_DEFAULTS.hiddenHomeWidgets.filter(
+          (key) => !['pendingDecisions', 'autonomy'].includes(key),
+        ),
         homeCustomized: true,
         homeDefaultsVersion: 1,
         homeRecentsCount: 5,

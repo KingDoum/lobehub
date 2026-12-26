@@ -83,6 +83,11 @@ const GroupBlock = memo<GroupBlockProps>(
             style={{ fontSize: 12, overflow: 'hidden' }}
             tabIndex={onCollapsedChange ? 0 : undefined}
             onClick={onCollapsedChange ? () => onCollapsedChange(!collapsed) : undefined}
+            onKeyDown={(event) => {
+              if (!onCollapsedChange || (event.key !== 'Enter' && event.key !== ' ')) return;
+              event.preventDefault();
+              if (!event.repeat) onCollapsedChange(!collapsed);
+            }}
           >
             {icon && <Icon color={cssVar.colorTextDescription} icon={icon} />}
             <Text ellipsis className={homeType.sectionLabel}>

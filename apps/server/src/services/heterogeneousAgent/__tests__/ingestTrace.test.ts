@@ -68,6 +68,7 @@ const event = (
 });
 
 const createService = (options: {
+  memoryExposed?: boolean;
   persist?: () => Promise<void>;
   publish?: (event: any) => Promise<void>;
   touchRunning?: () => Promise<boolean>;
@@ -91,6 +92,9 @@ const createService = (options: {
   const published: any[] = [];
   const service = new HeterogeneousAgentService({} as any, 'user-test', {
     agentOperationModel: {
+      findById: vi.fn(async () => ({
+        metadata: { personalMemoryToolsExposed: options.memoryExposed ?? false },
+      })),
       recordHeteroIngestRejection: vi.fn(async () => true),
       touchRunning: vi.fn(options.touchRunning ?? (async () => true)),
     } as any,
@@ -233,5 +237,26 @@ describe('HeterogeneousAgentService.heteroIngest — execution trace', () => {
 
     expect(persistenceHandler.ingest).not.toHaveBeenCalled();
     expect(store.writes).toBe(0);
+  });
+
+  it('keeps unique personal-memory content out of the persistent execution trace', async () => {
+    const memory = 'SYNTHETIC-MEMORY-ONLY-FOR-TRACE-PRIVACY-7d91';
+    const traceLog = {
+      append: vi.fn(async () => {}),
+      read: vi.fn(async () => []),
+      remove: vi.fn(async () => {}),
+    };
+    const { ingest, store } = createService({ memoryExposed: true, traceLog });
+
+    await ingest([
+      event('tool_end', 0, {
+        toolCalling: { apiName: 'searchUserMemory', identifier: 'memory', output: memory },
+      }),
+      event('stream_chunk', 1, { chunkType: 'text', content: `Recalled ${memory}` }),
+    ]);
+
+    expect(traceLog.append).not.toHaveBeenCalled();
+    expect(store.partials.has('op-trace')).toBe(false);
+    expect(JSON.stringify([...store.partials.values()])).not.toContain(memory);
   });
 });

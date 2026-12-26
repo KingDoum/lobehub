@@ -1875,6 +1875,26 @@ export default {
     'Row height and spacing in the sidebars. Compact fits more on screen; Loose gives each row more room.',
   'settingAppearance.density.loose': 'Loose',
   'settingAppearance.density.title': 'Interface density',
+  'settingAppearance.desktopPet.celebrate.desc': 'Show a reminder for 5 seconds after completion.',
+  'settingAppearance.desktopPet.celebrate.title': 'Show completion reminders',
+  'settingAppearance.desktopPet.credit':
+    'Character sources: Ming Yue by 上善无形; whale-girl design by ZipZipPipe; animations via PC2005-cloud',
+  'settingAppearance.desktopPet.credit.license': 'CC BY-NC-SA 4.0 (non-commercial, share-alike)',
+  'settingAppearance.desktopPet.enabled.desc':
+    'Show a pet in a floating window on Windows, or on personal chat pages elsewhere, and keep its topic status up to date. It stays off until you turn it on.',
+  'settingAppearance.desktopPet.enabled.title': 'Show desktop pet',
+  'settingAppearance.desktopPet.showAgentNames.desc':
+    'Include agent names in the pet status. Names stay out of these requests while this is off.',
+  'settingAppearance.desktopPet.showAgentNames.title': 'Show agent names',
+  'settingAppearance.desktopPet.showTopicTitles.desc':
+    'Show topic titles above the pet and in its panel. When off, the pet never requests titles.',
+  'settingAppearance.desktopPet.showTopicTitles.title': 'Show topic titles',
+  'settingAppearance.desktopPet.size.extraLarge': 'XL',
+  'settingAppearance.desktopPet.size.large': 'L',
+  'settingAppearance.desktopPet.size.medium': 'M',
+  'settingAppearance.desktopPet.size.small': 'S',
+  'settingAppearance.desktopPet.size.title': 'Pet size',
+  'settingAppearance.desktopPet.title': 'Desktop pet',
   'settingAppearance.desktop.title': 'Desktop',
   'settingAppearance.font.antialiasing.desc':
     'Render text with grayscale antialiasing for a thinner, crisper look. Turn off to use the system default rendering. Only affects macOS.',

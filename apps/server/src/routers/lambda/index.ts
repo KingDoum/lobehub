@@ -56,6 +56,7 @@ import { apiKeyRouter } from './apiKey';
 import { artboardRouter } from './artboard';
 import { asrRouter } from './asr';
 import { authRouter } from './auth';
+import { autonomyRouter } from './autonomy';
 import { botMessageRouter } from './botMessage';
 import { briefRouter } from './brief';
 import { canvasRouter } from './canvas';
@@ -66,6 +67,7 @@ import { composioRouter } from './composio';
 import { configRouter } from './config';
 import { connectorRouter } from './connector';
 import { dashboardRouter } from './dashboard';
+import { desktopPetRouter } from './desktopPet';
 import { deviceRouter } from './device';
 import { deviceMetricRouter } from './deviceMetric';
 import { documentRouter } from './document';
@@ -104,6 +106,7 @@ import { notebookRouter } from './notebook';
 import { notificationRouter } from './notification';
 import { oauthAppRouter } from './oauthApp';
 import { oauthDeviceFlowRouter } from './oauthDeviceFlow';
+import { pendingDecisionRouter } from './pendingDecision';
 import { pluginRouter } from './plugin';
 import { projectRouter } from './project';
 import { projectReviewRouter } from './projectReview';
@@ -141,8 +144,10 @@ import { workRouter } from './work';
 import { workspaceUserSettingsRouter } from './workspaceUserSettings';
 
 export const lambdaRouter = router({
+  autonomy: autonomyRouter,
   mcpElicitation: mcpElicitationRouter,
   acceptance: acceptanceRouter,
+  pendingDecision: pendingDecisionRouter,
   acceptanceComment: acceptanceCommentRouter,
   agent: agentRouter,
   agentAccount: agentAccountRouter,
@@ -190,6 +195,7 @@ export const lambdaRouter = router({
   dashboard: dashboardRouter,
   device: deviceRouter,
   deviceMetric: deviceMetricRouter,
+  desktopPet: desktopPetRouter,
   document: documentRouter,
   documentComment: documentCommentRouter,
   documentLike: documentLikeRouter,

@@ -56,7 +56,10 @@ import {
   TOOL_MAX_RETRIES,
   TOOL_PRICING,
 } from '../executorHelpers';
-import { resolveRunActiveDeviceId } from '../executors/resolveRunActiveDeviceId';
+import {
+  resolveRunActiveDeviceId,
+  resolveToolDeviceContext,
+} from '../executors/resolveRunActiveDeviceId';
 import {
   resolveRunAgentFiles,
   resolveRunProjectSkills,
@@ -312,19 +315,20 @@ export class ServerToolTransport implements ToolTransport {
           return this.abortedBeforeLaunch();
 
         log(`[${operationLogId}] Executing tool ${context.toolName} ...`);
+        const { activeDeviceId, activeDeviceScope, workingDirectory } = resolveToolDeviceContext(
+          context.state,
+          chatToolPayload.deviceBinding,
+        );
         execution = await executeToolWithRetry(
           () =>
             toolExecutionService.executeTool(chatToolPayload, {
               abortSignal: context.abortSignal,
               acceptsImageToolErrorCard: context.state.host?.acceptsImageToolErrorCard === true,
               activatedSkills: context.activatedSkills as any,
-              activeDeviceId: resolveRunActiveDeviceId(context.state),
+              activeDeviceId,
               executionBinding: context.state.binding?.executionBinding,
-              agentFiles: resolveRunAgentFiles(
-                context.state,
-                resolveRunActiveDeviceId(context.state),
-              ),
-              activeDeviceScope: context.state.principal?.actor?.deviceScope,
+              agentFiles: resolveRunAgentFiles(context.state, activeDeviceId),
+              activeDeviceScope,
               agentId: context.state.origin?.agentId,
               agentMember: buildServerAgentMemberRunner(
                 this.ctx,
@@ -379,7 +383,7 @@ export class ServerToolTransport implements ToolTransport {
               projectSkills: resolveRunProjectSkills(
                 context.state.plan,
                 context.state.discoveredAgentFiles,
-                resolveRunActiveDeviceId(context.state),
+                activeDeviceId,
               ),
               rootOperationId: operationId,
               runSkillIds: context.state.plan?.skills?.skills?.map((skill) => skill.identifier),
@@ -404,7 +408,7 @@ export class ServerToolTransport implements ToolTransport {
               topicId: this.ctx.topicId,
               userId,
               userInterventionConfig: selectUserInterventionConfig(context.state),
-              workingDirectory: context.state.binding?.device?.systemInfo?.workingDirectory,
+              workingDirectory,
               workspaceId: context.state.origin?.workspaceId ?? this.ctx.workspaceId,
             }),
           {

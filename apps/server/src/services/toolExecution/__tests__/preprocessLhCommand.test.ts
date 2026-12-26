@@ -433,8 +433,23 @@ describe('buildDeviceLhEnv', () => {
     expect(buildDeviceLhEnv({ workspaceId: 'ws-1' })).toEqual({ LOBEHUB_WORKSPACE_ID: 'ws-1' });
   });
 
-  it('never ships the caller JWT onto the device', () => {
+  // Still the default: a workspace device may belong to another member, so no
+  // token travels unless the caller explicitly minted one for a personal device.
+  it('ships no caller JWT unless the caller passes one', () => {
     expect(buildDeviceLhEnv({ workspaceId: 'ws-1' })).not.toHaveProperty('LOBEHUB_JWT');
+    expect(buildDeviceLhEnv({ operationId: 'op-1' })).not.toHaveProperty('LOBEHUB_JWT');
+  });
+
+  // Regression: on a personal device the CLI refuses the device's stored login
+  // and API key inside a run, so every `lh` call there failed with "the run
+  // passed no LobeHub sign-in". The run's own token is the only credential it
+  // accepts.
+  it('carries the run sign-in for a personal device', () => {
+    expect(buildDeviceLhEnv({ jwt: 'jwt-1', operationId: 'op-1' })).toEqual({
+      LOBEHUB_JWT: 'jwt-1',
+      LOBEHUB_OPERATION_ID: 'op-1',
+    });
+    expect(buildDeviceLhEnv({ jwt: 'jwt-1' })).toEqual({ LOBEHUB_JWT: 'jwt-1' });
   });
 
   it('returns undefined when there is neither a workspace nor a run id', () => {
@@ -449,6 +464,29 @@ describe('buildDeviceLhEnv', () => {
     expect(buildDeviceLhEnv({ operationId: 'op-1', workspaceId: 'ws-1' })).toEqual({
       LOBEHUB_OPERATION_ID: 'op-1',
       LOBEHUB_WORKSPACE_ID: 'ws-1',
+    });
+  });
+
+  // Regression: the shell knew the operation but not the conversation, so
+  // `lh topic view` with no argument died on "missing required argument 'id'"
+  // even though the server had the id in hand.
+  it('passes the conversation id, so topic-scoped `lh` commands work bare', () => {
+    expect(buildDeviceLhEnv({ topicId: 'tpc-1' })).toEqual({ LOBEHUB_TOPIC_ID: 'tpc-1' });
+    expect(buildDeviceLhEnv({ operationId: 'op-1', topicId: 'tpc-1' })).toEqual({
+      LOBEHUB_OPERATION_ID: 'op-1',
+      LOBEHUB_TOPIC_ID: 'tpc-1',
+    });
+  });
+
+  // Regression: the CLI guide promises the model that it already knows its
+  // own agent id, but a native device run shipped none — so the model went
+  // looking in `lh agent list` for something it was told it had.
+  it('passes the agent id the guide says the run already knows', () => {
+    expect(buildDeviceLhEnv({ agentId: 'agt-1' })).toEqual({ LOBEHUB_AGENT_ID: 'agt-1' });
+    expect(buildDeviceLhEnv({ agentId: 'agt-1', operationId: 'op-1', topicId: 'tpc-1' })).toEqual({
+      LOBEHUB_AGENT_ID: 'agt-1',
+      LOBEHUB_OPERATION_ID: 'op-1',
+      LOBEHUB_TOPIC_ID: 'tpc-1',
     });
   });
 

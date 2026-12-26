@@ -164,6 +164,8 @@ export interface AgentRunPrincipal {
   policy?: {
     /** Device-access decision; `reason` names the branch that granted or denied it. */
     deviceAccess?: { canUseDevice: boolean; reason: string };
+    /** Whether local-system and AUV tools were disabled when this run started. */
+    disableLocalSystem?: boolean;
     /** Tool-call patterns that always need a human. Unset falls back to the runtime default. */
     securityBlacklist?: SecurityBlacklistConfig;
     /** Approval mode for this run — `headless` for background and sub-agent runs. */

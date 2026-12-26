@@ -12,6 +12,7 @@ describe('resolveDeviceWorkingDirectory', () => {
         deviceDefaultCwd: '/default',
         deviceId: 'device-1',
         initialWorkingDirectory: '/initial',
+        topicDeviceId: 'device-1',
         topicWorkingDirectory: '/topic',
         workingDirByDevice: { 'device-1': '/per-device' },
       }),
@@ -134,7 +135,7 @@ describe('resolveDeviceWorkingDirectory', () => {
       ).toBe('D:\\Sourcecode\\JuLink.W001');
     });
 
-    it('keeps a pin with no recorded device when its path fits the device platform', () => {
+    it('keeps a same-platform pin with no recorded device for hetero Agent compatibility', () => {
       expect(
         resolveDeviceWorkingDirectory({
           deviceId: UBUNTU,
@@ -170,6 +171,7 @@ describe('resolveDeviceWorkingDirectoryConfig', () => {
       resolveDeviceWorkingDirectoryConfig({
         deviceDefaultCwd: '/default',
         deviceId: 'device-1',
+        topicDeviceId: 'device-1',
         topicWorkingDirectory: '/repo-fix',
         topicWorkingDirectoryConfig,
         workingDirByDevice: { 'device-1': '/agent' },

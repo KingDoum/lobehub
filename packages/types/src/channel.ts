@@ -1,4 +1,4 @@
-import type { LobeAgentConfig } from './agent';
+import type { LobeAgentAgencyConfig, LobeAgentConfig } from './agent';
 import {
   EXTERNAL_AGENT_TYPES,
   LocalExecutionHeterogeneousAgentTypeSchema,
@@ -13,11 +13,14 @@ import type {
   ChannelMessageSurface,
 } from './channelMessageCard';
 import type { ChannelPinnedMessage } from './channelPin';
+import type { ChannelReplyError, ChannelReplyFailureKind } from './channelReplyError';
 import type { ChannelMessageVoice } from './channelVoice';
 import type { ContactCard, ContactCardType, ContactUserProfile } from './contact';
 import type { UIChatMessage } from './message/ui/chat';
 import type { BotWakeKind } from './signal';
+import { getWorkingDirEffectivePath } from './workingDir';
 import type { WorkSummaryItem } from './work';
+
 
 /**
  * Channel: a shared conversation where people and Agents talk together.
@@ -82,11 +85,9 @@ export type ChannelMemberStatus = 'active' | 'left' | 'removed';
 
 /** Channel-specific execution environment; Agent settings always come from the Agent. */
 export interface ChannelMemberConfig {
+  codexModel?: string;
   deviceId?: string;
-  /**
-   * User whose device runs this member. Device calls route by this id, never by the channel
-   * creator, so a workspace channel can use another member's device after its owner approves.
-   */
+  /** Route device calls to its owner after their approval, never assume the creator. */
   deviceOwnerId?: string;
   /**
    * The Agent stays quiet here: nothing reaches it unless a person @mentions it, and it cannot
@@ -155,6 +156,8 @@ export type ChannelMemberMetadata = Record<string, unknown> & {
 
 /** Free-form channel state that does not need its own column. */
 export type ChannelMetadata = Record<string, unknown> & {
+  /** The Agent-created proposal this Channel was approved from. */
+  channelProposalId?: string;
   /**
    * The Channel a project starts with. Clients show it under the project's name (see
    * `ChannelListItem.displayTitle`) while its own `title` stays as stored; renaming keeps the mark.
@@ -165,8 +168,125 @@ export type ChannelMetadata = Record<string, unknown> & {
 /** Free-form grant state that does not need its own column. */
 export type ChannelMemberGrantMetadata = Record<string, unknown>;
 
+export type ChannelRoundtableMode = 'debate' | 'discussion' | 'review';
+
+export type ChannelRoundtableStatus =
+  | 'budget_exhausted'
+  | 'completed'
+  | 'discussing'
+  | 'failed'
+  | 'stopped'
+  | 'synthesizing'
+  | 'timed_out';
+
+/** One multi-Agent discussion stored on its Thread; this is public, bounded client state. */
+export interface ChannelRoundtableState {
+  agenda: string;
+  conclusionMessageId: string | null;
+  currentRequestMessageId: string | null;
+  currentRound: number;
+  deadlineAt: string;
+  hostMemberId: string;
+  maxCostUsd: number | null;
+  maxRounds: number;
+  mode: ChannelRoundtableMode;
+  participantMemberIds: string[];
+  requesterMemberId: string;
+  spentCostUsd: number;
+  startedAt: string;
+  status: ChannelRoundtableStatus;
+  workspaceId: string | null;
+}
+
+export interface ChannelProjectTask {
+  auditor: string;
+  engineer: string;
+  hops: number;
+  /**
+   * The request that started this run. Handoffs overwrite `requestId`; learning scope must not
+   * move when the current owner does. Absent only on tasks created before this field existed.
+   */
+  initialRequestId?: string;
+  lead: string;
+  limit: number;
+  owner: string;
+  requestId: string;
+  stage:
+    | 'planning'
+    | 'development'
+    | 'audit'
+    | 'rework'
+    | 'acceptance'
+    | 'done'
+    | 'blocked'
+    | 'failed'
+    | 'limit';
+  updatedAt: string;
+}
+
+export type ChannelProjectTaskRole = 'engineer' | 'auditor' | 'lead';
+
+/**
+ * The project handoff decided while an Agent reply was published. Recovery may retry delivery,
+ * but it must not decide the role, stage or budget again from the roster that happens to exist
+ * later.
+ */
+export type ChannelProjectTaskRouteSnapshot =
+  | { state: 'inapplicable' }
+  | {
+      expected: {
+        hops: number;
+        limit: number;
+        owner: string;
+        ownerAgentId: string;
+        replyHops: number;
+        requestId: string;
+        stage: ChannelProjectTask['stage'];
+        taskLimit: number;
+      };
+      result: {
+        hops: number;
+        limit: number;
+        owner: string;
+        requestId: string;
+        stage: ChannelProjectTask['stage'];
+      };
+      state: 'ready';
+      target: {
+        agentId: string;
+        memberId: string;
+        role: ChannelProjectTaskRole;
+      } | null;
+    };
+
 /** Free-form Thread state that does not need its own column. */
-export type ChannelThreadMetadata = Record<string, unknown>;
+export type ChannelThreadMetadata = Record<string, unknown> & {
+  projectKey?: string;
+  projectTask?: ChannelProjectTask;
+  roundtable?: ChannelRoundtableState;
+  title?: string;
+};
+
+/** Read the typed roundtable projection without trusting free-form Thread metadata. */
+export const channelRoundtableState = (
+  metadata: ChannelThreadMetadata | null | undefined,
+): ChannelRoundtableState | undefined => {
+  const state = metadata?.roundtable;
+  if (!state || typeof state !== 'object') return;
+  if (
+    typeof state.agenda !== 'string' ||
+    typeof state.currentRound !== 'number' ||
+    typeof state.deadlineAt !== 'string' ||
+    typeof state.hostMemberId !== 'string' ||
+    typeof state.maxRounds !== 'number' ||
+    !Array.isArray(state.participantMemberIds) ||
+    typeof state.requesterMemberId !== 'string' ||
+    typeof state.startedAt !== 'string' ||
+    typeof state.status !== 'string'
+  )
+    return;
+  return state;
+};
 
 /**
  * The card an Agent's message carries in its reply slot after the reply failed. Its full shape
@@ -182,6 +302,30 @@ export interface ChannelReplyErrorRef {
 
 /** Free-form public message state that does not need its own column. */
 export type ChannelMessageMetadata = Record<string, unknown> & {
+  /**
+   * Durable post-publish mention delivery state. `pending` lets an opt-in coordinator sweep retry
+   * a failed hand-off; `delivered` and `stopped` permanently close the pending work.
+   */
+  mentionDelivery?: 'delivered' | 'pending' | 'stopped';
+  /** Member ids resolved from the reply text when the pending delivery was recorded. */
+  mentionDeliveryTargets?: string[];
+  /** Project protocol decision frozen at publication, before any delayed delivery is retried. */
+  projectTaskRoute?: ChannelProjectTaskRouteSnapshot;
+  /**
+   * Present on the reminder posted when automatic recovery cannot continue. Its job is not
+   * allowed to notify the commander again after it exhausts, so failures cannot form a wake loop.
+   */
+  recoveryNotice?: {
+    attempt: number;
+    automatic: boolean;
+    jobId: string;
+  };
+  /** Present on the synthetic requests a Channel roundtable posts between participant turns. */
+  roundtable?: {
+    maxRounds?: number;
+    role: 'round' | 'synthesize';
+    round?: number;
+  };
   /** Present while an Agent's reply slot shows why its reply failed. */
   replyError?: ChannelReplyErrorRef;
 };
@@ -254,6 +398,44 @@ export interface ChannelMessagePostedFor {
   userId: string;
 }
 
+/** `metadata.postedFor` of an Agent's post, or undefined for anything else. */
+export const channelMessagePostedFor = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): ChannelMessagePostedFor | undefined => {
+  const postedFor = metadata?.postedFor as Partial<ChannelMessagePostedFor> | undefined;
+  if (typeof postedFor?.userId !== 'string' || typeof postedFor.name !== 'string') return;
+  const source = postedFor.source;
+  return {
+    name: postedFor.name,
+    userId: postedFor.userId,
+    ...(typeof source?.channelId === 'string' &&
+      typeof source.url === 'string' && {
+        source: { channelId: source.channelId, title: source.title ?? '', url: source.url },
+      }),
+  };
+};
+
+/** `metadata.via` of a relayed request, or undefined for anything else. */
+export const channelMessageVia = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): ChannelMessageVia | undefined => {
+  const via = metadata?.via as Partial<ChannelMessageVia> | undefined;
+  return typeof via?.agentId === 'string' && typeof via.name === 'string'
+    ? { agentId: via.agentId, name: via.name }
+    : undefined;
+};
+
+/** Where a relayed request came from, kept separately from the Agent label in `metadata.via`. */
+export const channelRelayOrigin = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): ChannelRelayOrigin | undefined => {
+  const via = metadata?.via as { origin?: Partial<ChannelRelayOrigin> } | undefined;
+  const origin = via?.origin;
+  return typeof origin?.channelId === 'string'
+    ? { channelId: origin.channelId, threadId: origin.threadId ?? null }
+    : undefined;
+};
+
 /** Effective Agent settings and Channel environment, frozen once when a job is claimed. */
 /**
  * Another person's Agent reached through the requester's contact entry and its link share. The
@@ -306,6 +488,28 @@ export type ChannelMessageRoutingSource = 'decision' | 'explicit' | 'fallback';
  */
 export type ChannelJobStatus =
   'cancelled' | 'completed' | 'failed' | 'merged' | 'queued' | 'running' | 'silent';
+
+/** Lifecycle of the bounded automatic recovery of a failed Channel reply. */
+export type ChannelRecoveryState =
+  'active' | 'exhausted' | 'pending' | 'scheduled' | 'stopped' | 'succeeded';
+
+/** Public, persisted recovery state of one Channel reply. */
+export interface ChannelJobRecovery {
+  /** Automatic recovery attempts started or scheduled for this delivery. */
+  attempt: number;
+  /** When the Channel commander was last woken about the exhausted recovery. */
+  commanderNotifiedAt: Date | null;
+  exhaustedAt: Date | null;
+  lastAttemptAt: Date | null;
+  lastErrorMessage: string | null;
+  lastErrorType: string | null;
+  lastFailureKind: ChannelReplyFailureKind | null;
+  maxAttempts: number;
+  /** When the next automatic attempt becomes claimable; null while running or terminal. */
+  nextAttemptAt: Date | null;
+  state: ChannelRecoveryState;
+  stoppedAt: Date | null;
+}
 
 /**
  * Why a job was woken, frozen when it is delivered.
@@ -552,6 +756,8 @@ export interface ChannelThreadSummary {
   messageCount: number;
   /** The root message on the main timeline, excerpted: what the Thread is about. */
   root: string;
+  /** Server-owned roundtable state, when this Thread is a roundtable. */
+  roundtable?: ChannelRoundtableState | null;
   /** Your latest reply in this Thread, if any. */
   run: ChannelThreadRun | null;
   status: ChannelThreadStatus;
@@ -597,6 +803,83 @@ export interface ChannelThreadPage {
   threads: ChannelThreadSummary[];
 }
 
+export interface ChannelStopThreadParams {
+  reason?: string;
+  threadId: string;
+}
+
+export interface ChannelStartRoundtableParams {
+  agenda: string;
+  channelId: string;
+  hostMemberId: string;
+  maxCostUsd?: number;
+  maxDurationMinutes?: number;
+  maxRounds?: number;
+  mode?: ChannelRoundtableMode;
+  participantMemberIds: string[];
+  requestKey: string;
+  title: string;
+}
+
+export interface ChannelStartedRoundtable {
+  messageId: string;
+  rootMessageId: string;
+  threadId: string;
+  title: string;
+}
+
+export interface ChannelStopRoundtableParams {
+  channelId: string;
+  threadId: string;
+}
+
+export interface ChannelStoppedThread {
+  /** Replies that were queued or running and are now stopped. */
+  stopped: number;
+  threadId: string;
+}
+
+/** A correction for your reply in another Thread of the current Channel. */
+export interface ChannelSteerThreadParams {
+  content: string;
+  threadId: string;
+}
+
+export interface ChannelSteeredThread {
+  /**
+   * `steered`: the running reply reads it at its next step. `queued`: nothing was running (or it
+   * could not be reached), so it was posted in the Thread as a new request for you.
+   */
+  delivery: 'queued' | 'steered';
+  messageId?: string;
+  threadId: string;
+}
+
+/** Periodic progress reports on Threads, posted to the main timeline as requests for you. */
+export interface ChannelWatchThreadsParams {
+  /** Minutes between reports, 1–120. */
+  intervalMinutes: number;
+  /** Reports at most this many times (default 12, max 48); stops earlier when all are done. */
+  maxReports?: number;
+  /**
+   * What each report should cover, in your requester's language. It is posted on the main
+   * timeline as their request to you, followed by the watched Threads.
+   */
+  prompt?: string;
+  threadIds: string[];
+}
+
+export interface ChannelWatchedThreads {
+  intervalMinutes: number;
+  maxReports: number;
+  threadIds: string[];
+  watchId: string;
+}
+
+export interface ChannelUnwatchThreadsParams {
+  watchId: string;
+}
+
 export interface ChannelHistoryMessageDetail {
   attachments?: Array<{ fileType: string; id: string; name: string; size: number; url: string }>;
   message: ChannelHistoryMessage;
@@ -616,6 +899,8 @@ export interface ChannelInputManifest {
    * published to the same request, delivered with the request even though it is past the cutoff.
    */
   primaryReplyMessageId?: string;
+  projectStage?: ChannelProjectTask['stage'];
+  projectThread?: boolean;
   /** The member that triggered this run; its user is the execution identity. */
   requesterMemberId: string;
   /** The last request this run answers; with a merged batch, the newest of them. */
@@ -632,6 +917,8 @@ export interface ChannelInputManifest {
    * short continuation prompt and the runtime resumes its session.
    */
   resumed?: boolean;
+  /** Present on synthetic requests created by a Channel roundtable. */
+  roundtable?: ChannelMessageMetadata['roundtable'];
   /** Fixed at claim time. */
   self: { agentId: string; memberId: string; name: string };
   threadId: string | null;
@@ -704,6 +991,11 @@ export interface ChannelListItem {
    * takes part in; set by the Channel list.
    */
   agentIds?: string[];
+  /**
+   * Set on a conversation between two Agents (`channels.agentPairKey`): the Channel list leaves
+   * those out unless the caller asks for them, and the mobile Channel list is the one that does.
+   */
+  agentPairKey?: string | null;
   /**
    * A group Channel's custom picture, an emoji or an image URL, set in its settings. It wins over
    * the derived avatar (project logo, members, "#"); null or absent keeps the derived one.
@@ -827,6 +1119,93 @@ export interface ChannelListItem {
   workspaceId: string | null;
 }
 
+// ---------------------------------------------------------------------------
+// fork: 上游 v2.3.8 起把这些 Channel 契约移出 OSS，而本部署恢复的 Channel 实现仍在用。
+// 按 v2.3.7 原样保留，避免升级后类型与行为一起消失。
+// ---------------------------------------------------------------------------
+export const CHANNEL_LIMITS = {
+  /** Files attached to one message. */
+  attachments: 20,
+  /** Characters in one message. */
+  contentLength: 100_000,
+  /** Characters in a channel name. */
+  titleLength: 100,
+} as const;
+
+export const CHANNEL_DELETED_USER_NAME = 'Deleted user';
+
+export const CHANNEL_DELETED_AGENT_NAME = 'Deleted agent';
+
+export interface ChannelJoinableItem {
+  createdAt: Date;
+  /** What clients show as its name; see `ChannelListItem.displayTitle`. */
+  displayTitle: string;
+  id: string;
+  /** Active people in it, Agents not counted. */
+  memberCount: number;
+  projectId: string | null;
+  title: string;
+}
+
+export interface ChannelAgentExchange {
+  hops: number;
+  origin: ChannelRelayOrigin;
+}
+
+export const channelAgentExchange = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): ChannelAgentExchange | undefined => {
+  const exchange = metadata?.exchange as
+    { hops?: unknown; origin?: Partial<ChannelRelayOrigin> } | undefined;
+  const { hops, origin } = exchange ?? {};
+  if (typeof origin?.channelId !== 'string') return;
+  return {
+    hops: typeof hops === 'number' && Number.isSafeInteger(hops) && hops > 0 ? hops : 1,
+    origin: { channelId: origin.channelId, threadId: origin.threadId ?? null },
+  };
+};
+
+export const isChannelRuntime = (runtime: string): runtime is ChannelRuntime =>
+  (CHANNEL_RUNTIMES as readonly string[]).includes(runtime);
+
+export const isRemoteChannelRuntime = (runtime: string) =>
+  (EXTERNAL_RUNTIMES as readonly string[] as readonly string[]).includes(runtime);
+
+export const defaultChannelAgentDirectory = (
+  agencyConfig: Pick<LobeAgentAgencyConfig, 'workingDirByDevice'> | null | undefined,
+  deviceId: string,
+  deviceDefaultCwd?: string | null,
+): string | undefined =>
+  getWorkingDirEffectivePath(agencyConfig?.workingDirByDevice?.[deviceId]) ||
+  deviceDefaultCwd ||
+  undefined;
+
+// ---------------------------------------------------------------------------
+// fork: 上游 v2.3.8 起把这些 Channel/类型契约移出 OSS，本部署恢复的 Channel 实现仍在用；
+// 按 v2.3.7 原名原样保留。上游若改名，两条并存不影响。
+// ---------------------------------------------------------------------------
+export interface ChannelDeviceGrantItem {
+  agentId: string | null;
+  agentName: string | null;
+  channelId: string;
+  channelTitle: string;
+  createdAt: Date;
+  decidedAt: Date | null;
+  deviceId: string;
+  deviceName: string | null;
+  id: string;
+  memberId: string;
+  requesterName: string | null;
+  requesterUserId: string | null;
+  status: ChannelMemberGrantStatus;
+  workingDirectory: string;
+}
+
+export interface ChannelRelayOrigin {
+  channelId: string;
+  threadId: string | null;
+}
+
 export interface ChannelPublicMessage {
   /** An Agent's card asking its owner (the reader) to let someone use it, with its status. */
   agentAccess?: ChannelAgentAccessCard | null;
@@ -875,6 +1254,8 @@ export interface ChannelPublicMessage {
     'id' | 'author' | 'content' | 'deletedAt' | 'sequence' | 'threadId'
   > | null;
   replyToId: string | null;
+  /** The roundtable request or conclusion this message belongs to; null on ordinary messages. */
+  roundtable?: ChannelMessageMetadata['roundtable'] | null;
   routingStatus: ChannelMessageRoutingStatus;
   sequence: number;
   /** The Agent topic behind a reply, only when the viewer ran it (owns that topic). */
@@ -904,6 +1285,8 @@ export interface ChannelPublicMessage {
 
 export interface ChannelPublicJob {
   blockedCode: ChannelJobBlockCode | null;
+  /** Server-computed for the requester or an admin: may continue, stop, or escalate recovery. */
+  canManageRecovery?: boolean;
   /** Server-computed for the current member: its requester or an admin. */
   canStop: boolean;
   /**
@@ -921,6 +1304,8 @@ export interface ChannelPublicJob {
   /** The acknowledgement the reply posted before its run, so its outcome can show under it. */
   openingMessageId?: string | null;
   publicationRevoked: boolean;
+  /** Bounded automatic recovery state, absent for replies that never entered recovery. */
+  recovery?: ChannelJobRecovery | null;
   /**
    * The request a reply still at work answers, as a bounded quote: who asked and what. Only on
    * queued and running replies; null when that message is gone, absent from older servers.
@@ -969,10 +1354,16 @@ export interface ChannelPublicThread {
    * thread views and in views cached before summaries existed.
    */
   lastReply?: Pick<ChannelPublicMessage, 'author' | 'content' | 'createdAt' | 'id'> | null;
+  /** Project phase key when this Thread belongs to a project task board. */
+  projectKey?: string;
+  /** Project task this Thread tracks, if any. */
+  projectTask?: ChannelProjectTask;
   /** Replies in the thread, under the same conditions as `lastReply`. */
   replyCount?: number;
   rootMessageId: string;
   rootSequence: number;
+  /** Server-owned multi-Agent discussion state, when this Thread is a roundtable. */
+  roundtable?: ChannelRoundtableState | null;
   status: ChannelThreadStatus;
   /** Name an Agent gave the Thread when it moved its reply there; otherwise the root names it. */
   title?: string;
@@ -1108,3 +1499,52 @@ export interface ChannelMessageFavoriteSnapshot {
   sequence: number;
   threadId: string | null;
 }
+
+export type ChannelRoutingMode = 'decision' | 'fallback';
+
+export const channelMessageDeletedAt = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): Date | null => {
+  const deletedAt = metadata?.deletedAt;
+  return typeof deletedAt === 'string' ? new Date(deletedAt) : null;
+};
+
+export const channelMessageEditedAt = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): Date | null => {
+  const editedAt = metadata?.editedAt;
+  return typeof editedAt === 'string' ? new Date(editedAt) : null;
+};
+
+export const channelMessageReceipt = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): ChannelMessageReceipt | undefined => {
+  const receipt = metadata?.receipt as Partial<ChannelMessageReceipt> | undefined;
+  return typeof receipt?.channelId === 'string' &&
+    typeof receipt.channelTitle === 'string' &&
+    typeof receipt.messageId === 'string'
+    ? {
+        ...(typeof receipt.agent?.agentId === 'string' &&
+          typeof receipt.agent.name === 'string' && {
+            agent: { agentId: receipt.agent.agentId, name: receipt.agent.name },
+          }),
+        channelId: receipt.channelId,
+        channelTitle: receipt.channelTitle,
+        messageId: receipt.messageId,
+      }
+    : undefined;
+};
+
+export const channelMessageReplyError = (
+  metadata: ChannelMessageMetadata | null | undefined,
+): ChannelReplyError | undefined => {
+  const error = metadata?.replyError as Partial<ChannelReplyError> | undefined;
+  return typeof error?.jobId === 'string' && typeof error.summary === 'string'
+    ? ({
+        ...error,
+        actions: Array.isArray(error.actions) ? error.actions : [],
+        attempts: typeof error.attempts === 'number' ? error.attempts : 1,
+        occurredAt: typeof error.occurredAt === 'string' ? error.occurredAt : '',
+      } as ChannelReplyError)
+    : undefined;
+};

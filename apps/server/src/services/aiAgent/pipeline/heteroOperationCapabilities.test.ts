@@ -137,3 +137,10 @@ describe('heteroOperationCapabilities for a share visitor', () => {
     ]);
   });
 });
+it('separates delegated reads and posts from channel jobs, visitors and tasks', () => {
+  expect(heteroOperationCapabilities('hello', { userTurn: true })).toContain('channel:delegated');
+  for (const other of [{ channel: true }, { shareVisitor: true }, { taskId: 't' }])
+    expect(heteroOperationCapabilities('hello', { userTurn: true, ...other })).not.toContain(
+      'channel:delegated',
+    );
+});

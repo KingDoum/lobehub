@@ -172,6 +172,50 @@ describe('feedbackSatisfactionJudge', () => {
     );
   });
 
+  it.each(['recover', 'denied', 'invalid', 'missing'] as const)(
+    'bounds missing tool-call recovery and checks the daily budget (%s)',
+    async (scenario) => {
+      const error = Object.assign(new Error('Invalid structured output: no tool calls returned'), {
+        name: 'StructuredOutputError',
+      });
+      const classifierBudget = vi
+        .fn()
+        .mockResolvedValueOnce({ allowed: true })
+        .mockResolvedValue({ allowed: scenario !== 'denied' });
+      const recordMalformedOutput = vi.fn();
+      const valid = { confidence: 0.9, evidence: [], reason: 'approved', result: 'satisfied' };
+      mockGenerateObject.mockReset().mockRejectedValueOnce(error);
+      if (scenario === 'missing') mockGenerateObject.mockRejectedValue(error);
+      else
+        mockGenerateObject.mockResolvedValue(
+          scenario === 'invalid' ? { ...valid, confidence: 2 } : valid,
+        );
+
+      const processor = createFeedbackSatisfactionJudgeProcessor({
+        classifierBudget,
+        classifierDiagnostics: { recordMalformedOutput },
+        db: {} as LobeChatDatabase,
+        userId: 'user_1',
+      });
+      const result = await processor.handle(
+        createUserMessageSource('s1', 'Approved'),
+        createFeedbackTestContext(),
+      );
+      expect(classifierBudget).toHaveBeenCalledTimes(2);
+      expect(mockGenerateObject).toHaveBeenCalledTimes(scenario === 'denied' ? 1 : 2);
+      if (scenario === 'recover') {
+        const [first, second] = mockGenerateObject.mock.calls;
+        expect(second[0].messages[0].content).toContain(first[0].schema.name);
+        expect(second[0].messages[1]).toEqual(first[0].messages[1]);
+        expect(result).toMatchObject({ signals: [{ payload: valid }], status: 'dispatch' });
+        expect(recordMalformedOutput).not.toHaveBeenCalled();
+      } else {
+        expect(result).toMatchObject({ status: 'conclude' });
+        expect(recordMalformedOutput).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
   it('fails fast when no judge or runtime context is configured', () => {
     expect(() => createFeedbackSatisfactionJudgeProcessor()).toThrow(
       'Feedback satisfaction judge requires either an injected judge or both db and userId.',

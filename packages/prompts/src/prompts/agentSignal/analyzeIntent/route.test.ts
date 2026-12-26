@@ -8,6 +8,18 @@ import {
 } from './route';
 
 describe('agent signal analyze-intent route prompt', () => {
+  it.each([
+    ['satisfaction', AGENT_SIGNAL_ANALYZE_INTENT_FEEDBACK_SATISFACTION_SYSTEM_ROLE],
+    ['routing', AGENT_SIGNAL_ANALYZE_INTENT_ROUTE_SYSTEM_ROLE],
+  ])('prefers a structured output function over plain JSON for %s', (_, role) => {
+    expect(role).toContain('If a structured output function is provided, call it exactly once');
+    expect(role).toContain('function arguments');
+    expect(role).toContain('Otherwise, return exactly one valid JSON object');
+    expect(role).not.toMatch(
+      /minified JSON|JSON\.parse|output must start with|Return only the JSON/i,
+    );
+  });
+
   /**
    * @example
    * Existing reusable checklist self-iteration should route to skill, while prompt

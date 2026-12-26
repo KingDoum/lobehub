@@ -45,3 +45,7 @@ describe('resolveInboxBlockState', () => {
     expect(resolveInboxBlockState({ ...failed, hiddenWidgets: ['needsYou', 'news'] })).toBeNull();
   });
 });
+it('keeps approval content visible during brief loading and failure', () => {
+  for (const state of [firstLoad, failed])
+    expect(resolveInboxBlockState({ ...state, hasProposalContent: true })).toBeNull();
+});

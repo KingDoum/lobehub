@@ -193,6 +193,65 @@ describe('memoryRuntime', () => {
     });
   });
 
+  it('falls back to lexical search for long tool queries when embeddings are unavailable', async () => {
+    const longQuery = 'context and constraints '.repeat(20).trim();
+    const lexicalResult = {
+      activities: [],
+      contexts: [{ id: 'ctx-lexical', title: 'Lexical match' }],
+      experiences: [],
+      identities: [],
+      preferences: [],
+    };
+    mocks.embeddings.mockRejectedValueOnce(
+      Object.assign(new Error('Invalid API key provided: sk-secret'), { status: 401 }),
+    );
+    mocks.initModelRuntimeWithUserPayload.mockReturnValueOnce({
+      embeddings: mocks.embeddings,
+    });
+    mocks.searchMemory.mockResolvedValueOnce(lexicalResult);
+    mocks.shouldRunUserMemoryLexicalSearch.mockReturnValueOnce(true);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      const runtime = await memoryRuntime.factory(createContext());
+      const result = await runtime.searchUserMemory({
+        layers: ['context'],
+        queries: [longQuery],
+        topK: { contexts: 2 },
+      });
+
+      expect(result).toMatchObject({ state: lexicalResult, success: true });
+      expect(mocks.searchMemory).toHaveBeenCalledWith(
+        expect.objectContaining({
+          layers: ['context'],
+          queries: [longQuery],
+          topK: expect.objectContaining({ contexts: 2 }),
+        }),
+        [],
+      );
+      expect(mocks.shouldRunUserMemoryLexicalSearch).toHaveBeenCalledWith([longQuery], []);
+      expect(mocks.recordUserMemoryLexicalSearchDecision).toHaveBeenCalledWith(
+        expect.objectContaining({
+          decision: 'executed',
+          source: 'tool',
+        }),
+      );
+
+      const fallbackLog = warn.mock.calls.find(([message]) =>
+        String(message).includes('embedding unavailable'),
+      );
+      expect(fallbackLog?.[1]).toMatchObject({
+        error: { kind: 'http', status: 401 },
+        inputCount: 1,
+        retryable: false,
+        source: 'toolRuntime:userMemory.search',
+      });
+      expect(JSON.stringify(fallbackLog)).not.toContain('sk-secret');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   // A tool call sends only the fields it changes; replace must not clear the rest.
   it('updates only the identity fields the tool call sent, keeping the rest on replace', async () => {
     mocks.embeddings.mockResolvedValueOnce([[0.1, 0.2, 0.3]]);

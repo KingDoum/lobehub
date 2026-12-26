@@ -212,10 +212,10 @@ const taskKanbanHiddenPanelCollapsed = (s: GlobalState): boolean =>
 export const CHANNELS_SECTION_KEY = 'channels';
 
 /**
- * Stored alongside the hidden sections once Channels have been hidden by default. Without it a
- * list saved before that default could not tell "the user showed Channels" from "the list predates
- * the default", so a list lacking it gets Channels hidden once; showing Channels later only drops
- * `channels` and keeps this marker. It names no section, so nothing renders for it.
+ * Stored alongside the hidden sections by upstream builds, which hide Channels by default.
+ * This fork ships the Channel feature, so Channels start visible and nothing is hidden for them;
+ * the marker is kept only so lists written by upstream builds keep their meaning. It names no
+ * section, so nothing renders for it.
  */
 export const CHANNELS_HIDDEN_BY_DEFAULT = 'channels:hidden-by-default';
 
@@ -228,13 +228,10 @@ export const GENERATION_SECTION_KEY = 'image';
  */
 export const GENERATION_IN_MORE_BY_DEFAULT = 'image:in-more-by-default';
 
-/**
- * Channels start hidden; the user turns them on from the sidebar customizer. Generation starts
- * in the "More" menu.
- */
+/** Fork note: upstream hides Channels by default because OSS ships Channels as empty slots.
+ * This fork restores the Channel feature, so Channels stay visible; only Generation starts in
+ * the "More" menu. The user's own visibility choice is the source of truth after that. */
 export const DEFAULT_HIDDEN_SECTIONS: string[] = [
-  CHANNELS_SECTION_KEY,
-  CHANNELS_HIDDEN_BY_DEFAULT,
   GENERATION_SECTION_KEY,
   GENERATION_IN_MORE_BY_DEFAULT,
 ];
@@ -242,9 +239,10 @@ export const DEFAULT_HIDDEN_SECTIONS: string[] = [
 const applyHiddenByDefault = (hidden: string[], key: string, marker: string): string[] =>
   hidden.includes(marker) ? hidden : [...hidden.filter((item) => item !== key), key, marker];
 
-/** Hide Channels in a stored list that predates their hidden-by-default rule. */
-export const applyChannelsHiddenByDefault = (hidden: string[]): string[] =>
-  applyHiddenByDefault(hidden, CHANNELS_SECTION_KEY, CHANNELS_HIDDEN_BY_DEFAULT);
+/** Fork note: upstream hides Channels once in lists that predate its hidden-by-default rule.
+ * With Channels visible by default there is nothing to migrate, so this is a no-op. The call
+ * sites stay so an upstream rebase keeps merging cleanly. */
+export const applyChannelsHiddenByDefault = (hidden: string[]): string[] => hidden;
 
 /** Move Generation into "More" in a stored list that predates that default. */
 export const applyGenerationInMoreByDefault = (hidden: string[]): string[] =>

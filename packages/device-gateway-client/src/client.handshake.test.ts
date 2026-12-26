@@ -56,6 +56,27 @@ describe('GatewayClient handshake', () => {
     vi.restoreAllMocks();
   });
 
+  it('backs off on gateway DNS failures and still reports rejected credentials', async () => {
+    const c = new GatewayClient({ autoReconnect: true, token: 'tok' });
+    const failed = vi.fn();
+    const retry = vi.fn();
+    c.on('auth_failed', failed);
+    c.on('reconnecting', retry);
+    c.connect();
+    const reject = (reason: string) =>
+      c['handleMessage'](JSON.stringify({ reason, type: 'auth_failed' }));
+    for (const delay of [1000, 2000]) {
+      await vi.advanceTimersByTimeAsync(1);
+      reject('dial tcp: lookup app on 127.0.0.11:53: read udp: connection refused');
+      expect(retry).toHaveBeenLastCalledWith(delay);
+      expect(failed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(delay);
+    }
+    reject('invalid token');
+    expect(failed).toHaveBeenCalledWith('invalid token');
+    c.disconnect();
+  });
+
   it('should build correct WebSocket URL with https', () => {
     client.connect();
     const ws = (client as any).ws;

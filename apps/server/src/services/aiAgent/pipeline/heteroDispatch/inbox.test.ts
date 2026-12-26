@@ -40,7 +40,7 @@ const run = {
 const params = {
   channel: true,
   heteroType: 'external',
-  persistOperationMetadata: async () => {},
+  persistOperationMetadata: async () => true,
   prompt: 'hello',
 };
 
@@ -69,6 +69,19 @@ describe('queueToExternalInbox', () => {
     mocks.failHeteroDispatch.mockResolvedValue({ success: false });
 
     expect(await queueToExternalInbox(deps, run, params)).toEqual({ success: false });
+    expect(mocks.notifyInboxReady).not.toHaveBeenCalled();
+  });
+
+  it('stops before initializing the inbox when lifecycle metadata was not persisted', async () => {
+    mocks.failHeteroDispatch.mockResolvedValue({ success: false });
+    const result = await queueToExternalInbox(deps, run, {
+      ...params,
+      persistOperationMetadata: async () => false,
+    });
+
+    expect(result).toEqual({ success: false });
+    expect(deps.messageModel.updateMetadata).not.toHaveBeenCalled();
+    expect(mocks.mergeMetadata).not.toHaveBeenCalled();
     expect(mocks.notifyInboxReady).not.toHaveBeenCalled();
   });
 });

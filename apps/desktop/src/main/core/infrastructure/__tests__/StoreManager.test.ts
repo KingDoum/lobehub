@@ -40,6 +40,7 @@ vi.mock('@/utils/file-system', () => ({
 }));
 
 vi.mock('@/modules/updater/configs', () => ({
+  AUTO_UPDATE_DISABLED: false,
   coerceStoredUpdateChannel: (channel?: string | null) =>
     channel === 'canary' ? 'canary' : 'stable',
 }));

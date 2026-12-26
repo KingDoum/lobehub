@@ -29,7 +29,7 @@ import { syncDebugLogging } from '@/modules/debugLogging';
 import { PermissionGuide } from '@/modules/permissionGuide/PermissionGuide';
 import { applyRemoteDebuggingSwitch } from '@/modules/remoteDebugging';
 import { ScreenCaptureManager } from '@/modules/screenCapture/ScreenCaptureManager';
-import { BUILD_CHANNEL, UPDATE_SERVER_URL } from '@/modules/updater/configs';
+import { AUTO_UPDATE_DISABLED, BUILD_CHANNEL, UPDATE_SERVER_URL } from '@/modules/updater/configs';
 import type { IServiceModule, ServiceLifecycle, ServiceModule } from '@/services';
 import LocalDatabaseService from '@/services/LocalDatabaseSrv';
 import { createLogger } from '@/utils/logger';
@@ -295,7 +295,7 @@ export class App {
     // Reach Electron ready state, then create the main BrowserWindow before
     // native menus, local-file services, tray and updater initialization.
     await this.makeAppReady();
-    if (shellInfo?.startupUpdate) {
+    if (shellInfo?.startupUpdate && !AUTO_UPDATE_DISABLED) {
       const ready = await shellInfo.startupUpdate.run(
         this.coreUpdateManager.checkBeforeFirstLaunch,
       );
@@ -343,7 +343,7 @@ export class App {
     await this.browserManager.waitForMainWindowFirstFrame();
 
     // Security policy IO must never delay the first usable window.
-    if (shellInfo?.startupUpdate) {
+    if (shellInfo?.startupUpdate && !AUTO_UPDATE_DISABLED) {
       void shellInfo.startupUpdate
         .checkSecurity(
           new SecurityUpdatePolicy({

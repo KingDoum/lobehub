@@ -10,10 +10,14 @@ import AgentAvatar from '@/components/AgentAvatar';
 import AsyncError from '@/components/AsyncError';
 import { ICON_SIZE } from '@/const/iconSize';
 import { useAgentDisplayMeta } from '@/features/AgentTasks/shared/useAgentDisplayMeta';
+import { useChannelProposals } from '@/features/Channels/useChannelProposals';
+import { useChannelsEnabled } from '@/features/Channels/useChannelsEnabled';
+import { useDesktopPetStatus } from '@/features/DesktopPet/useDesktopPetStatus';
 // Deep import, not the feature barrel: the inbox renderer loads lazily with
 // HomeInbox, and this surface must not pull it into its own chunk.
 import { EntityLinkHostProvider } from '@/features/EntityLink/host';
 import HomeInbox from '@/features/HomeInbox';
+import { runningWork } from '@/features/HomeInbox/runningWork';
 import { filterMyInboxTopics } from '@/features/HomeInbox/scopeTogglePlacement';
 import { splitBriefs } from '@/features/HomeInbox/splitBriefs';
 import { useHomeInboxTopics } from '@/features/HomeInbox/useHomeInboxTopics';
@@ -284,19 +288,36 @@ const HomeModeContent = memo<HomeModeContentProps>(({ inlineRail, onSuggestionSe
   );
 
   const inboxTopics = useHomeInboxTopics(isLogin);
+  const work = useDesktopPetStatus({
+    alerts: 'running,review',
+    onWorkChange: inboxTopics.reload,
+    allowCelebration: false,
+    enabled: !!isLogin && !hiddenWidgets.includes('running'),
+    includeAgentName: true,
+    includeTopicTitle: true,
+  });
+  const live = work.connection === 'ready' && !work.isStale ? (work.data ?? undefined) : undefined;
   const mineUnreadCount = useMemo(
     () => filterMyInboxTopics(inboxTopics.unread, myId).length,
     [inboxTopics.unread, myId],
   );
   const mineRunningCount = useMemo(
-    () => filterMyInboxTopics(inboxTopics.running, myId).length,
-    [inboxTopics.running, myId],
+    () => runningWork(filterMyInboxTopics(inboxTopics.running, myId), live).count,
+    [inboxTopics.running, myId, live],
   );
   const useFetchBriefs = useBriefStore((s) => s.useFetchBriefs);
   const briefsSWR = useFetchBriefs(isLogin);
   const briefs = useBriefStore(briefListSelectors.briefs);
   const briefsInit = useBriefStore(briefListSelectors.isBriefsInit);
   const needsYouCount = useMemo(() => splitBriefs(briefs).needsYou.length, [briefs]);
+  const channelsEnabled = useChannelsEnabled();
+  const channelProposals = useChannelProposals({
+    enabled: isLogin === true && channelsEnabled,
+  });
+  const channelProposalCount = channelsEnabled ? channelProposals.proposals.length : 0;
+  const channelProposalError = channelsEnabled ? channelProposals.error : undefined;
+  const channelProposalsResolved =
+    !channelsEnabled || channelProposals.data !== undefined || Boolean(channelProposalError);
   const topicRecents = storedTopicRecents ?? EMPTY_RECENTS;
   const recentsInit = isRecentsSnapshotSettled(storedTopicRecents, topicRecentsConfirmed);
 
@@ -309,11 +330,12 @@ const HomeModeContent = memo<HomeModeContentProps>(({ inlineRail, onSuggestionSe
     isLogin: !!isLogin,
     recentsCount: topicRecents.length,
     recentsInit: recentsHidden || recentsInit,
-    activityCount: mineRunningCount + mineUnreadCount + needsYouCount,
-    activityError: Boolean(inboxTopics.error || briefsSWR.error),
+    activityCount: mineRunningCount + mineUnreadCount + needsYouCount + channelProposalCount,
+    activityError: Boolean(inboxTopics.error || briefsSWR.error || channelProposalError),
     activityResolved:
       (inboxTopics.isInit || Boolean(inboxTopics.error)) &&
-      (briefsInit || Boolean(briefsSWR.error)),
+      (briefsInit || Boolean(briefsSWR.error)) &&
+      channelProposalsResolved,
   });
 
   // The empty short-circuit predates the fold-in: with the rail open it only
@@ -332,7 +354,7 @@ const HomeModeContent = memo<HomeModeContentProps>(({ inlineRail, onSuggestionSe
       <Flexbox gap={blockGap}>
         {starters}
         <EntityLinkHostProvider portal={HOME_ENTITY_PORTAL_SCOPE}>
-          <HomeInbox inlineRail variant={'main'} />
+          <HomeInbox inlineRail live={live} variant={'main'} />
         </EntityLinkHostProvider>
         <Recommendations variant={'main'} />
       </Flexbox>
@@ -342,7 +364,7 @@ const HomeModeContent = memo<HomeModeContentProps>(({ inlineRail, onSuggestionSe
   return (
     <Flexbox gap={blockGap}>
       <EntityLinkHostProvider portal={HOME_ENTITY_PORTAL_SCOPE}>
-        <HomeInbox inlineRail={inlineRail} variant={'main'} />
+        <HomeInbox inlineRail={inlineRail} live={live} variant={'main'} />
       </EntityLinkHostProvider>
       {!recentsHidden && (state !== 'ready' || topicRecents.length > 0) && (
         <GroupBlock

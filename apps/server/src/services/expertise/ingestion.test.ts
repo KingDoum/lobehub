@@ -9,6 +9,12 @@ import { ExpertiseIngestionService, normalizeLessonTitle } from './ingestion';
 const { resolveExpertiseModelConfig } = vi.hoisted(() => ({
   resolveExpertiseModelConfig: vi.fn(),
 }));
+const mergeMetadata = vi.fn().mockResolvedValue(true);
+vi.mock('@/database/models/agentOperation', () => ({
+  AgentOperationModel: class {
+    mergeMetadata = mergeMetadata;
+  },
+}));
 const generateObject = vi.fn();
 const dueForConsolidation = vi.fn();
 const consolidate = vi.fn();
@@ -53,7 +59,10 @@ interface ServiceInternals {
   readTopicTurns: (topicId: string) => Promise<unknown[]>;
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  generateObject.mockReset();
+});
 
 describe('ExpertiseIngestionService.ingestSelfReview', () => {
   it('ingests a topic only after its self-reflection run completes', async () => {
@@ -116,6 +125,110 @@ describe('ExpertiseIngestionService.ingestSelfReview nightly topic quota', () =>
       mutations: [],
       userId: 'user_1',
     });
+
+  it('continues after one failed topic and records the partial outcome without raw errors', async () => {
+    const service = new ExpertiseIngestionService({} as never, 'user_1');
+    listTopicActivity.mockResolvedValue([{ topicId: 'bad' }, { topicId: 'good' }]);
+    const ingest = vi
+      .spyOn(service, 'ingestCompletion')
+      .mockRejectedValueOnce(new Error('private content'))
+      .mockResolvedValueOnce({ ingested: 2, reason: 'matched' });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(service.ingestSelfReview(nightlyCompletion())).resolves.toMatchObject({
+      ingested: 2,
+      status: 'partial',
+      failed: 1,
+      succeeded: 1,
+    });
+    expect(ingest).toHaveBeenCalledTimes(2);
+    expect(mergeMetadata).toHaveBeenLastCalledWith('op_review_1', {
+      nightlyExpertise: expect.objectContaining({ status: 'partial', failed: 1, ingested: 2 }),
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private content');
+    expect(JSON.stringify(mergeMetadata.mock.calls)).not.toContain('private content');
+  });
+
+  it('stops on account refusal and distinguishes unattempted topics', async () => {
+    const service = new ExpertiseIngestionService({} as never, 'user_1');
+    listTopicActivity.mockResolvedValue([{ topicId: 'bad' }, { topicId: 'skip' }]);
+    const ingest = vi.spyOn(service, 'ingestCompletion').mockRejectedValue({ status: 403 });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(service.ingestSelfReview(nightlyCompletion())).resolves.toMatchObject({
+      status: 'failed',
+      failed: 1,
+      skipped: 1,
+    });
+    expect(ingest).toHaveBeenCalledOnce();
+  });
+
+  it('records failures before the first topic', async () => {
+    const service = new ExpertiseIngestionService({} as never, 'user_1');
+    listTopicActivity.mockRejectedValueOnce(new Error('lookup failed'));
+    await expect(service.ingestSelfReview(nightlyCompletion())).rejects.toThrow('lookup failed');
+    expect(mergeMetadata).toHaveBeenLastCalledWith('op_review_1', {
+      nightlyExpertise: expect.objectContaining({ status: 'failed', stage: 'selection' }),
+    });
+  });
+
+  it('retries only a missing tool call once per topic and validates the reply', async () => {
+    const service = new ExpertiseIngestionService({} as never, 'user_1');
+    listTopicActivity.mockResolvedValue([
+      { topicId: 'ok' },
+      { topicId: 'missing' },
+      { topicId: 'invalid' },
+      { topicId: 'server' },
+    ]);
+    listDomainsForAgent.mockResolvedValue([{ domain: { id: 'd' } }]);
+    listLessons.mockResolvedValue([]);
+    resolveExpertiseModelConfig.mockResolvedValue({ model: 'model', provider: 'provider' });
+    vi.spyOn(
+      service as unknown as { readTopicContext: (id: string) => Promise<unknown> },
+      'readTopicContext',
+    ).mockResolvedValue({ serializedContext: '[user] hello' });
+    vi.spyOn(service as unknown as ServiceInternals, 'readTopicTurns').mockResolvedValue([]);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const missing = Object.assign(new Error('Invalid structured output: no tool calls returned'), {
+      name: 'StructuredOutputError',
+    });
+    generateObject
+      .mockReset()
+      .mockRejectedValueOnce(missing)
+      .mockResolvedValueOnce({ domains: [] })
+      .mockRejectedValueOnce(missing)
+      .mockRejectedValueOnce(missing)
+      .mockResolvedValueOnce({ domains: 'bad' })
+      .mockRejectedValueOnce(new Error('server'));
+    await expect(service.ingestSelfReview(nightlyCompletion())).resolves.toMatchObject({
+      status: 'partial',
+      failed: 3,
+      succeeded: 1,
+      retries: 2,
+    });
+    expect(generateObject).toHaveBeenCalledTimes(6);
+    expect(generateObject.mock.calls[1][0].messages[0].content).toContain('exactly once');
+    expect(generateObject.mock.calls[1][0].messages[0].content).not.toEqual(
+      generateObject.mock.calls[0][0].messages[0].content,
+    );
+  });
+
+  it('caps extra generation calls across the entire batch', async () => {
+    const service = new ExpertiseIngestionService({} as never, 'user_1');
+    listTopicActivity.mockResolvedValue(
+      Array.from({ length: 5 }, (_, i) => ({ topicId: `t${i}` })),
+    );
+    const ingest = vi
+      .spyOn(service, 'ingestCompletion')
+      .mockImplementation(async ({ claimMissingCallRetry }) => {
+        claimMissingCallRetry?.();
+        return { ingested: 0, reason: 'no-match' };
+      });
+    await expect(service.ingestSelfReview(nightlyCompletion())).resolves.toMatchObject({
+      status: 'done',
+      retries: 3,
+      succeeded: 5,
+    });
+    expect(ingest).toHaveBeenCalledTimes(5);
+  });
 
   /**
    * The nightly expertise pass shares the user's 50-topics-per-night quota with the review:
@@ -284,7 +397,7 @@ describe('ExpertiseIngestionService.ingestCompletion', () => {
       }),
       expect.objectContaining({
         tracing: expect.objectContaining({
-          promptVersion: 'v4',
+          promptVersion: 'v6',
           scenario: 'expertise_topic_ingestion',
         }),
       }),
@@ -304,7 +417,7 @@ describe('ExpertiseIngestionService.ingestCompletion', () => {
         },
       },
     ] as never);
-    listLessons.mockResolvedValue([]);
+    listLessons.mockResolvedValue([{ code: 'P-02', sections: [], title: '成本必须列出运费' }]);
     resolveExpertiseModelConfig.mockResolvedValue({});
     generateObject.mockResolvedValue({
       domains: [{ domainId: 'domain_1', matches: true, observations }],
@@ -332,6 +445,8 @@ describe('ExpertiseIngestionService.ingestCompletion', () => {
 
   const topicObservation = (overrides: Record<string, unknown>) => ({
     attachBasis: '',
+    decision: 'new',
+    novelty: '新增成本核算条件',
     example: 'evidence',
     existingLessonCode: null,
     layer: null,
@@ -366,10 +481,28 @@ describe('ExpertiseIngestionService.ingestCompletion', () => {
     expect(result).toEqual({ ingested: 0, reason: 'no-match' });
   });
 
+  it('skips conflicts, transient facts and unsupported forks while keeping independent evidence', async () => {
+    const { persist } = await gatedTopic([
+      topicObservation({ decision: 'conflict', title: '成本应排除运费' }),
+      topicObservation({ decision: 'transient', title: '当前终端缺少工具' }),
+      topicObservation({ novelty: ' ', title: '运费应计入成本' }),
+      topicObservation({ quote: '这个不存在的引用不应写入', title: '错误经验' }),
+      topicObservation({ decision: 'same', existingLessonCode: 'P-02' }),
+      topicObservation({ decision: 'same', existingLessonCode: 'P-99', attachBasis: '运费' }),
+      topicObservation({ title: '核算成本前确认币种' }),
+    ]);
+    expect(persist).toHaveBeenCalledWith(
+      expect.objectContaining({
+        observations: [expect.objectContaining({ title: '核算成本前确认币种' })],
+      }),
+    );
+  });
+
   it('does not attach to a listed lesson without a stated basis', async () => {
     const { persist } = await gatedTopic([
       topicObservation({ existingLessonCode: 'P-01', quote: '成本 12 元' }),
       topicObservation({
+        decision: 'same',
         attachBasis: '成本必须列出运费',
         existingLessonCode: 'P-02',
         quote: '成本 12 元',
@@ -379,7 +512,9 @@ describe('ExpertiseIngestionService.ingestCompletion', () => {
     const [{ observations }] = persist.mock.calls[0] as unknown as [
       { observations: Record<string, unknown>[] },
     ];
-    expect(observations.map((item) => item.existingLessonCode)).toEqual([null, 'P-02']);
+    expect(observations).toEqual([
+      expect.objectContaining({ existingLessonCode: 'P-02', title: '成本必须列出运费' }),
+    ]);
   });
 });
 
@@ -653,6 +788,57 @@ describe('ExpertiseIngestionService.persistDomainRun', () => {
     expect(fake.inserted.get(expertiseHits)).toHaveLength(3);
     const runUpdate = fake.updates.find((update) => 'newCount' in update);
     expect(runUpdate).toMatchObject({ instanceCount: 1, newCount: 2 });
+  });
+
+  it('ignores an obsolete catalog reference after a concurrent correction', async () => {
+    const fake = createTx([
+      { code: 'P-02', id: 'edited', status: 'active', title: '按历史耗时判断' },
+    ]);
+    await persistRun(fake, [
+      observation({ existingLessonCode: 'P-02', expectedLessonTitle: '超时即异常' }),
+    ]);
+    expect(fake.inserted.has(expertiseHits)).toBe(false);
+    expect(fake.inserted.has(expertiseLessons)).toBe(false);
+  });
+
+  it('keeps explicit references separate when identical titles have different limits', async () => {
+    const fake = createTx([
+      { code: 'P-01', id: 'first', status: 'active', title: '检查日志', limits: '开发环境' },
+      { code: 'P-02', id: 'second', status: 'active', title: '检查日志', limits: '生产环境' },
+    ]);
+    await persistRun(fake, [
+      observation({
+        existingLessonCode: 'P-02',
+        title: '检查日志',
+        expectedLessonTitle: '检查日志',
+      }),
+    ]);
+    expect(fake.inserted.get(expertiseHits)?.[0].lessonId).toBe('second');
+  });
+
+  it('routes equivalent titles to the oldest active lesson despite a different code', async () => {
+    const fake = createTx([
+      { code: 'P-01', id: 'first', status: 'active', title: '先查运行日志。' },
+      { code: 'P-02', id: 'second', status: 'active', title: '先查运行日志' },
+    ]);
+    await persistRun(fake, [observation({ existingLessonCode: 'P-02', title: '先查运行日志' })]);
+    expect(fake.inserted.get(expertiseHits)?.[0].lessonId).toBe('first');
+  });
+
+  it('counts the same message once per rule and keeps the correction over a pass', async () => {
+    const fake = createTx([]);
+    await persistRun(fake, [
+      observation({ sourceMessageId: 'u2', title: '检查日志' }),
+      observation({ sourceMessageId: 'u2', title: '检查日志。', outcome: 'violation' }),
+      observation({ sourceMessageId: 'u3', title: '检查日志' }),
+      observation({ sourceMessageId: 'u2', title: '不要检查日志' }),
+    ]);
+    expect(fake.inserted.get(expertiseLessons)).toHaveLength(2);
+    expect(fake.inserted.get(expertiseHits)?.map((hit) => hit.outcome)).toEqual([
+      'violation',
+      'pass',
+      'pass',
+    ]);
   });
 
   it('collapses observations that restate the same rule inside one run', async () => {

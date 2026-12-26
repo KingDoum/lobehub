@@ -38,6 +38,46 @@ describe('batch tool executors', () => {
     } = createToolExecutorFixture());
   });
 
+  it('stops after a device switch and blocks later calls until the next model step', async () => {
+    const switchCall = {
+      ...createToolCall('switch-call', 'lobe-remote-device'),
+      apiName: 'activateDevice',
+    };
+    const workCall = createToolCall('work-call', 'lobe-local-system');
+    const state = createState({
+      toolManifestMap: {
+        'lobe-local-system': { api: [{ name: 'search' }] },
+        'lobe-remote-device': {
+          api: [{ changesExecutionBinding: true, name: 'activateDevice' }],
+        },
+      },
+    });
+
+    vi.mocked(host.transports.tools!.getCost!).mockReturnValue(7);
+
+    const result = await callToolsBatch(host)(
+      {
+        payload: {
+          parentMessageId: 'assistant-msg-1',
+          toolsCalling: [switchCall, workCall],
+        },
+        type: 'call_tools_batch',
+      },
+      state,
+    );
+
+    expect(runTool).toHaveBeenCalledTimes(1);
+    expect(runTool).toHaveBeenCalledWith(switchCall, expect.anything());
+    expect(host.transports.tools!.getCost).toHaveBeenCalledTimes(1);
+    expect(result.newState.cost.tools.total).toBe(7);
+    expect(createToolMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        content: expect.stringContaining('takes effect on the next model step'),
+        tool_call_id: 'work-call',
+      }),
+    );
+  });
+
   it('collects placeholder ids for every deferred tool in a batch', async () => {
     runTool.mockImplementation(async (tool: { id: string }) => ({
       attempts: 1,

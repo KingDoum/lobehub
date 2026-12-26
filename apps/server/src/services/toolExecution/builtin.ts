@@ -1,4 +1,5 @@
 import { builtinTools } from '@lobechat/builtin-tools';
+import { RemoteDeviceApiName, RemoteDeviceIdentifier } from '@lobechat/builtin-tool-remote-device';
 import { COMPOSIO_APP_TYPES } from '@lobechat/const';
 import { type LobeChatDatabase } from '@lobechat/database';
 import {
@@ -217,6 +218,21 @@ export class BuiltinToolsExecutor implements IToolExecutor {
       source,
       args,
     );
+
+    if (
+      identifier === RemoteDeviceIdentifier &&
+      apiName === RemoteDeviceApiName.activateDevice &&
+      context.executionPlan &&
+      isDeviceLockedPlan(context.executionPlan)
+    ) {
+      const message =
+        'This run is locked to its resolved device or execution target and cannot switch devices. Continue on that target, or ask the user to send a new message with the desired device selected.';
+      return {
+        content: message,
+        error: { code: 'DEVICE_SWITCHING_FORBIDDEN', message },
+        success: false,
+      };
+    }
 
     // Route LobeHub Skills to MarketService
     if (source === 'lobehubSkill') {

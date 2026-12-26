@@ -1,0 +1,169 @@
+name: Build custom CLI
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cli:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-env
+      - name: Verify the pinned package manager
+        run: |
+          node - package.json <<'JS'
+          const fs = require('node:fs');
+          const pkg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          if (!/^pnpm@\d+\.\d+\.\d+\+sha512\.[0-9a-f]+$/.test(pkg.packageManager || '')) {
+            throw new Error('package.json must pin pnpm with an integrity digest');
+          }
+          JS
+      - name: Generate build-local dependency lockfiles
+        run: |
+          set -euo pipefail
+          root_lock="$RUNNER_TEMP/dependency-locks/root"
+          cli_lock="$RUNNER_TEMP/dependency-locks/cli"
+          mkdir -p "$root_lock" "$cli_lock"
+          pnpm --config.lockfile=true install --lockfile-only --ignore-scripts \
+            --lockfile-dir "$root_lock"
+          (cd apps/cli && pnpm --config.lockfile=true install --lockfile-only --ignore-scripts \
+            --lockfile-dir "$cli_lock")
+      - name: Install workspace dependencies from the frozen build lock
+        run: >-
+          pnpm --config.lockfile=true install --frozen-lockfile
+          --lockfile-dir "$RUNNER_TEMP/dependency-locks/root"
+      - name: Install CLI dependencies from the frozen build lock
+        run: >-
+          pnpm --config.lockfile=true install --frozen-lockfile
+          --lockfile-dir "$RUNNER_TEMP/dependency-locks/cli"
+        working-directory: apps/cli
+      - name: Install zsh for Agent routing tests
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends zsh
+      - name: Test Agent command routing
+        run: zsh -f scripts/lh-custom/agent.test.zsh
+      - name: Test pack success and failure paths
+        run: sh scripts/lh-custom/pack.test.sh
+      - name: Test isolated install and rollback paths
+        run: sh scripts/lh-custom/install.test.sh
+      - name: Verify clean build source
+        run: |
+          if [ -n "$(git status --porcelain=v1 --untracked-files=normal)" ]; then
+            git status --short
+            exit 1
+          fi
+      - name: Build publishable CLI bundle
+        run: npm run prepublishOnly
+        working-directory: apps/cli
+      - name: Verify the single-file CLI runs without node_modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          standalone=$(mktemp -d "$RUNNER_TEMP/cli-standalone.XXXXXXXX")
+          mkdir -p "$standalone/dist" "$standalone/home"
+          cp apps/cli/dist/index.js "$standalone/dist/index.js"
+          cp apps/cli/package.json "$standalone/package.json"
+
+          cli="$standalone/dist/index.js"
+          expected_version=$(node -p "require('./apps/cli/package.json').version")
+          run_standalone() {
+            env -i \
+              PATH="$PATH" \
+              HOME="$standalone/home" \
+              LOBEHUB_CLI_HOME="$standalone/home/.lobehub" \
+              node "$cli" "$@"
+          }
+
+          test "$(run_standalone --version)" = "$expected_version"
+          run_standalone channel inspect --help | grep -F "lh channel inspect"
+      - name: Package and verify the archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages="$RUNNER_TEMP/packages"
+          mkdir -p "$packages"
+          generated_man=$(mktemp -d "$RUNNER_TEMP/generated-man.XXXXXXXX")
+          cp -R apps/cli/man/. "$generated_man/"
+          git restore --source=HEAD -- apps/cli/man
+          if [ -n "$(git status --porcelain=v1 --untracked-files=normal)" ]; then
+            git status --short
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/dependency-locks/root/pnpm-lock.yaml" "$packages/pnpm-lock-root.yaml"
+          cp "$RUNNER_TEMP/dependency-locks/cli/pnpm-lock.yaml" "$packages/pnpm-lock-cli.yaml"
+          sh scripts/lh-custom/pack.sh --man-dir "$generated_man" "$packages"
+          set -- "$packages"/*.tgz
+          test "$#" -eq 1
+          tgz=$1
+          (cd "$packages" && sha256sum -c SHA256SUMS)
+      - name: Verify a clean package installation
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages="$RUNNER_TEMP/packages"
+          set -- "$packages"/*.tgz
+          test "$#" -eq 1
+          tgz=$1
+          smoke="$RUNNER_TEMP/smoke"
+          npm install --prefix "$smoke" --ignore-scripts --no-audit --no-fund "$tgz"
+
+          cli="$smoke/node_modules/.bin/lh-custom"
+          test -x "$cli"
+          test ! -e "$smoke/node_modules/.bin/lh"
+          test ! -e "$smoke/node_modules/.bin/lobe"
+          test ! -e "$smoke/node_modules/.bin/lobehub"
+
+          revision=$(git rev-parse HEAD)
+          source_version=$(node -p "require('./apps/cli/package.json').version")
+          expected_version="$source_version-fork.${revision:0:12}"
+          test "$("$cli" --version)" = "$expected_version"
+          info="$packages/BUILD-INFO"
+          {
+            printf 'commit=%s\n' "$revision"
+            printf 'package_version=%s\n' "$expected_version"
+            (cd "$packages" && sha256sum "$(basename -- "$tgz")")
+            (cd "$packages" && sha256sum pnpm-lock-root.yaml pnpm-lock-cli.yaml)
+            printf 'node=%s\n' "$(node --version)"
+            printf 'runtime_version=%s\n' "$("$cli" --version)"
+          } > "$info"
+
+          node - "$smoke/node_modules/lh-custom/package.json" "$expected_version" "$revision" <<'JS'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const pkg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          assert.equal(pkg.name, 'lh-custom');
+          assert.equal(pkg.version, process.argv[3]);
+          assert.equal(pkg.gitHead, process.argv[4]);
+          assert.deepEqual(pkg.bin, { 'lh-custom': 'dist/index.js' });
+          JS
+
+          manifest="$GITHUB_WORKSPACE/scripts/lh-custom/channel-commands"
+          commands=$(sh "$GITHUB_WORKSPACE/scripts/lh-custom/validate-command-list.sh" "$manifest")
+          test -n "$commands" || {
+            echo 'command list validator returned no commands' >&2
+            exit 2
+          }
+          while IFS= read -r cmd; do
+            "$cli" channel "$cmd" --help | grep -F "lh channel $cmd"
+            "$cli" man channel "$cmd" | grep -F "lh channel $cmd"
+            printf 'checked=channel %s help+man\n' "$cmd" >> "$info"
+          done <<EOF
+          $commands
+          EOF
+          printf 'status=passed\n' >> "$info"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lh-custom-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/packages/*.tgz
+            ${{ runner.temp }}/packages/SHA256SUMS
+            ${{ runner.temp }}/packages/BUILD-INFO
+            ${{ runner.temp }}/packages/pnpm-lock-root.yaml
+            ${{ runner.temp }}/packages/pnpm-lock-cli.yaml
+          if-no-files-found: error
+          retention-days: 14

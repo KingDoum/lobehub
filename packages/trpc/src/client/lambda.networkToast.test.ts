@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { lambdaClient } from './lambda';
+import { createWorkspaceLambdaClient, lambdaClient } from './lambda';
 
 /**
  * While the desktop app is offline, background polls (the message cursor read,
@@ -83,5 +83,51 @@ describe('lambdaClient desktop network-error toast', () => {
     await flush();
 
     expect(remoteServerErrorToast).toHaveBeenCalledTimes(2);
+  });
+
+  it('never raises a proxy notification for a quiet personal probe alone', async () => {
+    fetchMock.mockImplementation(async () => proxyNetworkFailure('RemoteServerOffline'));
+    const quietClient = createWorkspaceLambdaClient(null, {
+      suppressProxyErrorNotifications: true,
+    });
+
+    await expect(
+      quietClient.desktopPet.getStatus.query(
+        { includeAgentName: false, includeTopicTitle: false },
+        { context: { showNotification: false } },
+      ),
+    ).rejects.toBeDefined();
+    await flush();
+
+    expect(remoteServerErrorToast).not.toHaveBeenCalled();
+  });
+
+  it('preserves a distinct chat notification during a concurrent quiet pet failure', async () => {
+    const targets: string[] = [];
+    fetchMock.mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const target = `${String(_input)} ${typeof init?.body === 'string' ? init.body : ''}`;
+      targets.push(target);
+      return target.includes('desktopPet.getStatus')
+        ? proxyNetworkFailure('RemoteServerTimeout')
+        : proxyNetworkFailure('RemoteServerOffline');
+    });
+    const quietClient = createWorkspaceLambdaClient(null, {
+      suppressProxyErrorNotifications: true,
+    });
+
+    await Promise.allSettled([
+      lambdaClient.agent.getAgentConfigById.query({ agentId: 'agt_chat' }),
+      quietClient.desktopPet.getStatus.query(
+        { includeAgentName: false, includeTopicTitle: false },
+        { context: { showNotification: false } },
+      ),
+    ]);
+    await flush();
+
+    expect(targets).toHaveLength(2);
+    expect(targets.some((target) => target.includes('desktopPet.getStatus'))).toBe(true);
+    expect(targets.some((target) => target.includes('agent.getAgentConfigById'))).toBe(true);
+    expect(remoteServerErrorToast).toHaveBeenCalledTimes(1);
+    expect(remoteServerErrorToast).toHaveBeenCalledWith('RemoteServerOffline');
   });
 });

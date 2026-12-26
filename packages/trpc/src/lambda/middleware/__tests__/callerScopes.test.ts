@@ -40,6 +40,15 @@ const principal = ({
   userId: ctx.userId ?? null,
 });
 
+const memoryPrincipal = ({
+  ctx,
+}: {
+  ctx: { heteroCallerOperationScope?: string; userId?: string | null };
+}) => ({
+  scope: ctx.heteroCallerOperationScope ?? null,
+  userId: ctx.userId ?? null,
+});
+
 const testRouter = trpc.router({
   acceptance: trpc.router({ accept: authed.mutation(() => 'accepted') }),
   agentNotify: trpc.router({ notify: authed.mutation(principal) }),
@@ -70,6 +79,12 @@ const testRouter = trpc.router({
       .mutation(principal),
   }),
   user: trpc.router({ getUserState: authed.query(principal) }),
+  userMemory: trpc.router({
+    deleteAll: authed.mutation(() => 'deleted'),
+    deletePreference: authed.mutation(() => 'deleted'),
+    getPersona: authed.query(memoryPrincipal),
+    updatePreference: authed.mutation(() => 'updated'),
+  }),
   task: trpc.router({ run: authed.mutation(() => 'started') }),
   verify: trpc.router({
     getVerifyState: authed.query(principal),
@@ -120,6 +135,20 @@ describe('a device run caller token is limited to HETERO_CALLER_SCOPES', () => {
     await expect(caller().document.updateDocument()).resolves.toBe('updated');
     await expect(caller().task.run()).resolves.toBe('started');
     await expect(caller().workspace.getById()).resolves.toBe('workspace');
+  });
+
+  it('reads personal memory but refuses its writes and maintenance', async () => {
+    await expect(caller().userMemory.getPersona()).resolves.toEqual({
+      scope: 'op-1',
+      userId: 'user-initiator',
+    });
+    await expect(caller().userMemory.updatePreference()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(caller().userMemory.deletePreference()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    await expect(caller().userMemory.deleteAll()).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   /**

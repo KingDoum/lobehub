@@ -60,6 +60,9 @@ const RUN_ENV = {
   LOBEHUB_WORKSPACE_ID: 'ws_1',
 };
 
+const MCP_URL = 'http://127.0.0.1:4311/mcp?op=op_1';
+const MCP_PREFIX = 'mcp_servers.lobe_cc.url=';
+
 const configOverrides = (args: string[]) =>
   args.flatMap((arg, index) => (args[index - 1] === '-c' ? [arg] : []));
 
@@ -89,7 +92,11 @@ describe('spawnAgent codex shell environment', () => {
 
     const handle = await spawnAgent({
       agentType: 'codex',
-      env: { ...RUN_ENV, CODEX_HOME: codexHome },
+      env: {
+        ...RUN_ENV,
+        CODEX_HOME: codexHome,
+        LOBEHUB_CODEX_MCP_URL: MCP_URL,
+      },
       extraArgs: ['-c', 'model_reasoning_effort="high"'],
       operationId: 'op_1',
       prompt: 'hello',
@@ -107,6 +114,9 @@ describe('spawnAgent codex shell environment', () => {
       expect(setOverride(args, key)).toBe(RUN_ENV[key]);
     }
     expect(setOverride(args, 'LOBEHUB_JWT')).toBeUndefined();
+    expect(configOverrides(args).find((arg) => arg.startsWith(MCP_PREFIX))).toBe(
+      `${MCP_PREFIX}${JSON.stringify(MCP_URL)}`,
+    );
     expect(args.join('\n')).not.toContain(RUN_ENV.LOBEHUB_JWT);
     // The user's own overrides stay last so they can still win.
     expect(args.at(-1)).toBe('model_reasoning_effort="high"');
@@ -134,7 +144,11 @@ describe('spawnAgent codex shell environment', () => {
 
     const handle = await spawnAgent({
       agentType: 'codex',
-      env: { ...RUN_ENV, CODEX_HOME: codexHome },
+      env: {
+        ...RUN_ENV,
+        CODEX_HOME: codexHome,
+        LOBEHUB_CODEX_MCP_URL: MCP_URL,
+      },
       operationId: 'op_1',
       prompt: 'hello',
       resumeSessionId: 'thread-1',
@@ -144,6 +158,9 @@ describe('spawnAgent codex shell environment', () => {
     expect(args.slice(0, 2)).toEqual(['exec', 'resume']);
     expect(args.slice(-2)).toEqual(['thread-1', '-']);
     expect(setOverride(args, 'LOBEHUB_OPERATION_ID')).toBe('op_1');
+    expect(configOverrides(args).find((arg) => arg.startsWith(MCP_PREFIX))).toBe(
+      `${MCP_PREFIX}${JSON.stringify(MCP_URL)}`,
+    );
 
     held.finish();
     for await (const _ of handle.events) {

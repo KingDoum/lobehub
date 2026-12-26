@@ -51,6 +51,93 @@ describe('Channel request prompt', () => {
   const caller = { id: 'caller', name: 'Mia', type: 'user' } as const;
   const coder = { id: 'coder', name: 'Coder', type: 'agent' } as const;
 
+  it('tells a run whether it closes a discussion or resumes its cut-off questions', () => {
+    const input = [message('current', 'Summarise what we reached', caller)];
+    const wrapup = buildChannelPrompt(manifest, input, {
+      discussion: 'wrapup',
+      mainFirst: true,
+      canInvite: true,
+    });
+    expect(wrapup).toContain('channel_discussion_wrapup');
+    expect(wrapup).toContain('Do not @mention anyone');
+    // The six closing parts, so a summary cannot pass with a bare "it went well".
+    expect(wrapup).toContain('exactly these six parts');
+    expect(wrapup).toContain('no agreement yet');
+    expect(wrapup).toContain('Never invent a consensus');
+    const resume = buildChannelPrompt(manifest, input, {
+      discussion: 'resume',
+      mainFirst: true,
+      canInvite: true,
+    });
+    expect(resume).toContain('channel_discussion_resume');
+    expect(resume).toContain('never answered');
+    for (const prompt of [wrapup, resume]) {
+      expect(prompt).not.toContain('channel_coordinator');
+      expect(prompt).not.toContain('channel_collaboration');
+    }
+    // An ordinary run gets neither block.
+    expect(buildChannelPrompt(manifest, input)).not.toContain('channel_discussion_');
+  });
+
+  it('only guides a designated coordinator on a human main timeline request', () => {
+    const input = [message('current', 'Review with experts', caller)];
+    const options = { canInvite: true };
+    expect(buildChannelPrompt(manifest, input, options)).toContain('inviteAgent');
+    expect(buildChannelPrompt(manifest, input)).not.toContain('inviteAgent');
+    expect(
+      buildChannelPrompt(manifest, [message('current', 'Invite', coder)], options),
+    ).not.toContain('inviteAgent');
+    expect(buildChannelPrompt({ ...manifest, threadId: 'manual' }, input, options)).not.toContain(
+      'inviteAgent',
+    );
+  });
+
+  it('invites focused handoffs only in opted-in main conversations', () => {
+    const input = [message('current', 'Discuss this', caller)];
+    const options = { mainFirst: true, peers: ['CEO'] };
+    const prompt = buildChannelPrompt(manifest, input, options);
+    expect(prompt).toContain('channel_collaboration');
+    expect(prompt).toContain('@Name');
+    expect(prompt).toContain('CEO');
+    expect(buildChannelPrompt(manifest, input)).not.toContain('channel_collaboration');
+    expect(buildChannelPrompt({ ...manifest, threadId: 'manual' }, input, options)).not.toContain(
+      'channel_collaboration',
+    );
+  });
+
+  it('states the hand-off rules: exact names, one answer, no inferred owner, no reopening', () => {
+    const prompt = buildChannelPrompt(manifest, [message('current', 'Discuss this', caller)], {
+      mainFirst: true,
+    });
+    expect(prompt).toContain('exactly matches that member’s Channel display name');
+    expect(prompt).toContain('do not re-ping it while the same task is still running');
+    expect(prompt).toContain('Do not infer an owner from a question mark');
+    expect(prompt).toContain('do not reopen it');
+  });
+
+  it('tells the run who asked and how much of the hop budget is left', () => {
+    const prompt = buildChannelPrompt(manifest, [message('current', 'Review this', coder)], {
+      handoff: {
+        currentHop: 3,
+        discussionMode: 'open',
+        coordinatorName: 'CEO',
+        maxHops: 10,
+        requesterName: 'Coder',
+        requesterType: 'agent',
+      },
+    });
+    expect(prompt).toContain('<channel_handoff ');
+    expect(prompt).toContain('hop="3"');
+    expect(prompt).toContain('max_hops="10"');
+    expect(prompt).toContain('requester_type="agent"');
+    expect(prompt).toContain('coordinator="CEO"');
+    expect(prompt).toContain('hop 3 of at most 10');
+    expect(prompt).toContain('with 7 left');
+    expect(buildChannelPrompt(manifest, [message('current', 'Review this', coder)])).not.toContain(
+      'channel_handoff',
+    );
+  });
+
   it('asks for one answer to requests the same person sent in a row', () => {
     const prompt = buildChannelPrompt(
       { ...manifest, requestMessageIds: ['first', 'current'] },
@@ -338,6 +425,7 @@ describe('Channel request prompt', () => {
       boundary: 'b0',
     });
 
+    expect(prompt).toContain('exact plain-text @Name');
     expect(prompt).toContain('<channel_thread boundary="b0">');
     expect(prompt.indexOf('<channel_thread')).toBeGreaterThan(prompt.indexOf('<channel_request'));
     expect(buildChannelPrompt(manifest, request, { boundary: 'b0' })).not.toContain(

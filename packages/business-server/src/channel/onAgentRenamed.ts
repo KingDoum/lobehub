@@ -1,5 +1,7 @@
 import type { LobeChatDatabase } from '@lobechat/database';
 
+import { followAgentRename } from '@/database/repositories/channel/agentRename';
+
 export interface OnAgentRenamedParams {
   agentId: string;
   db: LobeChatDatabase;
@@ -16,6 +18,8 @@ export interface OnAgentRenamedParams {
  * Follow-up for an Agent whose `name`, `title` or `avatar` changed, called after the change has
  * been committed. An implementation can carry the new name into conversations that still show the
  * old one, and tell their synced copies the avatar changed. A failure is logged and never fails the
- * change. The default does nothing.
+ * change.
  */
-export async function onAgentRenamed(_params: OnAgentRenamedParams): Promise<void> {}
+export async function onAgentRenamed({ agentId, db, previous }: OnAgentRenamedParams) {
+  await followAgentRename(db, agentId, previous);
+}

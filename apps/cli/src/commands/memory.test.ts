@@ -9,6 +9,7 @@ const { mockTrpcClient } = vi.hoisted(() => ({
     userMemory: {
       createIdentity: { mutate: vi.fn() },
       deleteIdentity: { mutate: vi.fn() },
+      deletePreference: { mutate: vi.fn() },
       getActivities: { query: vi.fn() },
       getContexts: { query: vi.fn() },
       getIdentities: { query: vi.fn() },
@@ -17,6 +18,7 @@ const { mockTrpcClient } = vi.hoisted(() => ({
       getPreferences: { query: vi.fn() },
       requestMemoryFromChatTopic: { mutate: vi.fn() },
       updateIdentity: { mutate: vi.fn() },
+      updatePreference: { mutate: vi.fn() },
     },
   },
 }));
@@ -201,6 +203,27 @@ describe('memory command', () => {
         id: 'mem-1',
       });
     });
+
+    it('should update a preference memory through its exact CRUD route', async () => {
+      mockTrpcClient.userMemory.updatePreference.mutate.mockResolvedValue({});
+
+      const program = createProgram();
+      await program.parseAsync([
+        'node',
+        'test',
+        'memory',
+        'edit',
+        'preference',
+        'mem-pref',
+        '--directives',
+        'Keep answers short',
+      ]);
+
+      expect(mockTrpcClient.userMemory.updatePreference.mutate).toHaveBeenCalledWith({
+        data: { conclusionDirectives: 'Keep answers short' },
+        id: 'mem-pref',
+      });
+    });
   });
 
   describe('delete', () => {
@@ -214,7 +237,51 @@ describe('memory command', () => {
         id: 'mem-1',
       });
     });
+
+    it('should delete a preference memory through its exact CRUD route', async () => {
+      mockTrpcClient.userMemory.deletePreference.mutate.mockResolvedValue({});
+
+      const program = createProgram();
+      await program.parseAsync([
+        'node',
+        'test',
+        'memory',
+        'delete',
+        'preference',
+        'mem-pref',
+        '--yes',
+      ]);
+
+      expect(mockTrpcClient.userMemory.deletePreference.mutate).toHaveBeenCalledWith({
+        id: 'mem-pref',
+      });
+    });
   });
+
+  it.each([
+    [
+      'edit',
+      ['memory', 'edit', 'preference', 'mem-pref', '--directives', 'Changed value'],
+      mockTrpcClient.userMemory.updatePreference.mutate,
+    ],
+    [
+      'delete',
+      ['memory', 'delete', 'preference', 'mem-pref', '--yes'],
+      mockTrpcClient.userMemory.deletePreference.mutate,
+    ],
+  ])(
+    'stops after the operation token is refused for %s without trying another identity',
+    async (_, command, mutation) => {
+      mutation.mockRejectedValueOnce(new Error('operation tokens may only read personal memory'));
+
+      await createProgram().parseAsync(['node', 'test', ...command]);
+
+      expect(mockGetTrpcClient).toHaveBeenCalledOnce();
+      expect(mutation).toHaveBeenCalledOnce();
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(consoleSpy).not.toHaveBeenCalledWith(expect.stringContaining('✓'));
+    },
+  );
 
   describe('persona', () => {
     it('should display persona', async () => {

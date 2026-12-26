@@ -126,8 +126,19 @@ export class MessageModel {
   purgeMessages: MessageTrashMutations['purgeMessages'];
 
   listBackgroundSubAgentCalls: MessageBackgroundSubAgentQueries['listBackgroundSubAgentCalls'];
+  listUnconsumedBackgroundSubAgentCallbackIds: MessageBackgroundSubAgentQueries['listUnconsumedBackgroundSubAgentCallbackIds'];
+  consumeBackgroundSubAgentCallbacksForOperation: MessageBackgroundSubAgentQueries['consumeBackgroundSubAgentCallbacksForOperation'];
+  hasPersistedBackgroundSubAgentResult: MessageBackgroundSubAgentQueries['hasPersistedBackgroundSubAgentResult'];
+  awaitBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['awaitBackgroundSubAgentDelivery'];
+  authorizeBackgroundSubAgentDeliveryStart: MessageBackgroundSubAgentQueries['authorizeBackgroundSubAgentDeliveryStart'];
+  authorizeBackgroundSubAgentDeliveryExecution: MessageBackgroundSubAgentQueries['authorizeBackgroundSubAgentDeliveryExecution'];
+  pauseBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['pauseBackgroundSubAgentDelivery'];
+  rejectBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['rejectBackgroundSubAgentDelivery'];
   claimBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['claimBackgroundSubAgentDelivery'];
-  releaseBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['releaseBackgroundSubAgentDelivery'];
+  completeBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['completeBackgroundSubAgentDelivery'];
+  failUnknownBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['failUnknownBackgroundSubAgentDelivery'];
+  retryBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['retryBackgroundSubAgentDelivery'];
+  suppressBackgroundSubAgentDelivery: MessageBackgroundSubAgentQueries['suppressBackgroundSubAgentDelivery'];
   releaseCancelSuppressedDelivery: MessageBackgroundSubAgentQueries['releaseCancelSuppressedDelivery'];
 
   private readonly annotations: MessageAnnotationMutations;
@@ -226,8 +237,27 @@ export class MessageModel {
     this.updateToolMessage = tools.updateToolMessage;
     this.updateToolArguments = tools.updateToolArguments;
     this.listBackgroundSubAgentCalls = backgroundSubAgents.listBackgroundSubAgentCalls;
+    this.listUnconsumedBackgroundSubAgentCallbackIds =
+      backgroundSubAgents.listUnconsumedBackgroundSubAgentCallbackIds;
+    this.consumeBackgroundSubAgentCallbacksForOperation =
+      backgroundSubAgents.consumeBackgroundSubAgentCallbacksForOperation;
+    this.hasPersistedBackgroundSubAgentResult =
+      backgroundSubAgents.hasPersistedBackgroundSubAgentResult;
+    this.awaitBackgroundSubAgentDelivery = backgroundSubAgents.awaitBackgroundSubAgentDelivery;
+    this.authorizeBackgroundSubAgentDeliveryStart =
+      backgroundSubAgents.authorizeBackgroundSubAgentDeliveryStart;
+    this.authorizeBackgroundSubAgentDeliveryExecution =
+      backgroundSubAgents.authorizeBackgroundSubAgentDeliveryExecution;
+    this.pauseBackgroundSubAgentDelivery = backgroundSubAgents.pauseBackgroundSubAgentDelivery;
+    this.rejectBackgroundSubAgentDelivery = backgroundSubAgents.rejectBackgroundSubAgentDelivery;
     this.claimBackgroundSubAgentDelivery = backgroundSubAgents.claimBackgroundSubAgentDelivery;
-    this.releaseBackgroundSubAgentDelivery = backgroundSubAgents.releaseBackgroundSubAgentDelivery;
+    this.completeBackgroundSubAgentDelivery =
+      backgroundSubAgents.completeBackgroundSubAgentDelivery;
+    this.failUnknownBackgroundSubAgentDelivery =
+      backgroundSubAgents.failUnknownBackgroundSubAgentDelivery;
+    this.retryBackgroundSubAgentDelivery = backgroundSubAgents.retryBackgroundSubAgentDelivery;
+    this.suppressBackgroundSubAgentDelivery =
+      backgroundSubAgents.suppressBackgroundSubAgentDelivery;
     this.releaseCancelSuppressedDelivery = backgroundSubAgents.releaseCancelSuppressedDelivery;
     this.getLastMainThreadSpineMessageId = spine.getLastMainThreadSpineMessageId;
     this.isMessageDescendantOf = spine.isMessageDescendantOf;

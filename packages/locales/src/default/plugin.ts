@@ -218,7 +218,6 @@ export default {
   'builtins.lobe-webhook.error.rate_limited':
     'Too many requests. Wait a moment, or delete a webhook you no longer use',
   'builtins.lobe-webhook.error.unknown': "The webhook request didn't finish",
-
   'builtins.lobe-attachments.apiName.readAttachment': 'Read attachment',
   'builtins.lobe-attachments.title': 'Attachments',
   'builtins.lobe-goal-supervisor.apiName.inspectGoal': 'Inspect goal',
@@ -283,6 +282,7 @@ export default {
   'builtins.lobe-agent-management.apiName.duplicateAgent': 'Duplicate agent',
   'builtins.lobe-agent-management.apiName.getAgentDetail': 'Get agent detail',
   'builtins.lobe-agent-management.apiName.installPlugin': 'Install connector',
+  'builtins.lobe-agent-management.apiName.proposeChannel': 'Request channel creation',
   'builtins.lobe-agent-management.apiName.searchAgent': 'Search agents',
   'builtins.lobe-agent-management.apiName.searchMarketTools': 'Search connector market',
   'builtins.lobe-agent-management.apiName.updateAgent': 'Update agent',

@@ -43,6 +43,7 @@ import { preprocessLarkCliCommand } from '@/server/services/toolExecution/prepro
 import {
   buildDeviceLhEnv,
   isLhCommand,
+  mintDeviceRunJwt,
   preprocessLhCommand,
 } from '@/server/services/toolExecution/preprocessLhCommand';
 import { canonicalUserSkillIdentifier } from '@/server/services/userSkill';
@@ -699,7 +700,17 @@ class SkillServerRuntimeService implements SkillRuntimeService {
       // workspace agent routed to the caller's own machine is still editing
       // workspace content.
       const deviceLhEnv = buildDeviceLhEnv({
+        agentId: this.agentId,
+        // Addressing scope, like the local-system runtime: only a personal
+        // device gets the run's sign-in, because only it is certainly the
+        // caller's own machine (see `buildDeviceLhEnv`).
+        // 测试/裁剪环境里该模块可能被 mock 且未提供此函数：缺省即不下发 JWT，与上游行为一致
+        jwt:
+          workspaceId || typeof mintDeviceRunJwt !== 'function'
+            ? undefined
+            : await mintDeviceRunJwt(this.userId),
         operationId: device.operationId,
+        topicId: this.topicId,
         workspaceId: await this.resolveWorkspaceId(),
       });
       const response = await executeAuthorizedDeviceToolCall(

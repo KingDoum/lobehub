@@ -1,3 +1,8 @@
+import {
+  MEMORY_READ_API_NAMES,
+  MemoryIdentifier,
+  MemoryManifest,
+} from '@lobechat/builtin-tool-memory';
 import { builtinTools, getUnavailableBuiltinToolIds } from '@lobechat/builtin-tools';
 import { getFeatureDisabledToolIds } from '@lobechat/builtin-tools/featureGates';
 import {
@@ -32,6 +37,10 @@ import { createToolDispatchFilter } from '@/server/services/contextReplay/toolDi
 import { MarketService } from '@/server/services/market';
 import { mcpService } from '@/server/services/mcp';
 import { isMcpAppsEnabled } from '@/server/services/mcp/featureGate';
+import {
+  resolveHeteroMemoryAccessFromPolicy,
+  resolveHeteroMemoryConversation,
+} from '@/server/services/memory/userMemory/access';
 import { ToolExecutionService } from '@/server/services/toolExecution';
 import { BuiltinToolsExecutor } from '@/server/services/toolExecution/builtin';
 import { hasServerRuntime } from '@/server/services/toolExecution/serverRuntimes';
@@ -65,6 +74,7 @@ const EXCLUDED_BUILTIN_IDS = new Set([
 const DEFAULT_SEARCH_LIMIT = 8;
 const MAX_SEARCH_LIMIT = 20;
 const MAX_CATEGORY_LISTING = 50;
+const MEMORY_READ_API_SET: ReadonlySet<string> = new Set(MEMORY_READ_API_NAMES);
 /**
  * How far up a run tree the bridge looks for the agent the user started. Native runs carry the
  * root down every level, so a shallow cap would leave deep sub-agent chains unbilled; 32 matches
@@ -84,9 +94,18 @@ export interface HeteroToolRun {
   /** The user message the run answers. */
   messageId?: string;
   operationId: string;
+  /**
+   * Read-only memory APIs authorized when the operation started. Absence means
+   * the producer never established that boundary (including unrecorded desktop
+   * runs), so personal memory must stay unavailable for the whole run.
+   */
+  personalMemoryReadApis?: readonly string[];
+  /** True when this run executes under a shared-agent visitor grant. */
+  shareVisitor?: boolean;
   taskId?: string;
   threadId?: string;
   topicId?: string;
+  trigger?: string;
   userId: string;
   workspaceId?: string;
 }
@@ -188,6 +207,7 @@ export class HeteroToolBridge {
         agentId: agentOperations.agentId,
         appContext: agentOperations.appContext,
         groupId: agentOperations.chatGroupId,
+        metadata: agentOperations.metadata,
         parentOperationId: agentOperations.parentOperationId,
         status: agentOperations.status,
         taskId: agentOperations.taskId,
@@ -208,6 +228,7 @@ export class HeteroToolBridge {
       return {
         ...params.unrecordedRun,
         operationId: params.operationId,
+        personalMemoryReadApis: undefined,
         userId: params.userId,
         workspaceId: topicId
           ? await resolveHeteroTopicWorkspace({ db, topicId, userId: params.userId })
@@ -231,6 +252,11 @@ export class HeteroToolBridge {
       throw new HeteroToolBridgeError('LobeHub tools are not available in eval runs', 'FORBIDDEN');
     if (!operation.agentId)
       throw new HeteroToolBridgeError('Operation has no agent to run tools for', 'FORBIDDEN');
+    const personalMemoryReadApis = Array.isArray(operation.metadata?.personalMemoryReadApis)
+      ? operation.metadata.personalMemoryReadApis.filter(
+          (apiName): apiName is string => typeof apiName === 'string',
+        )
+      : undefined;
 
     return {
       agentId: operation.agentId,
@@ -242,11 +268,14 @@ export class HeteroToolBridge {
           })
         : operation.agentId,
       groupId: operation.groupId ?? undefined,
-      messageId: operation.appContext?.sourceMessageId,
+      messageId: operation.appContext?.sourceMessageId ?? undefined,
       operationId: params.operationId,
+      personalMemoryReadApis,
+      shareVisitor: Boolean(operation.metadata?.agentShareVisitor),
       taskId: operation.taskId ?? undefined,
       threadId: operation.threadId ?? undefined,
       topicId: operation.topicId ?? undefined,
+      trigger: operation.trigger ?? undefined,
       userId: params.userId,
       workspaceId: operation.workspaceId ?? undefined,
     };
@@ -257,6 +286,9 @@ export class HeteroToolBridge {
     limit?: number;
     query?: string;
   }): Promise<HeteroToolSearchResult> => {
+    // Tool discovery is authorization input, not a session cache.
+    this.catalog = undefined;
+    this.builtinCatalog = undefined;
     const catalog = await this.loadCatalog();
     const query = input.query?.trim() ?? '';
 
@@ -356,6 +388,17 @@ export class HeteroToolBridge {
     apiName: string,
     args: Record<string, unknown>,
   ): Promise<HeteroToolExecResult> => {
+    if (manifest.identifier === MemoryIdentifier && !MEMORY_READ_API_SET.has(apiName)) {
+      throw new HeteroToolBridgeError(
+        'Personal memory is read-only in this Codex run.',
+        'FORBIDDEN',
+      );
+    }
+    // Settings and the topic policy may change after discovery. Rebuild the
+    // builtin catalog for memory calls and let the normal availability error
+    // path handle any newly denied API.
+    if (manifest.identifier === MemoryIdentifier) this.builtinCatalog = undefined;
+
     const allowed = await this.loadBuiltinCatalog();
     const entry = allowed.find((item) => item.identifier === manifest.identifier);
     if (!entry) {
@@ -523,13 +566,65 @@ export class HeteroToolBridge {
     return this.dispatchFilter;
   };
 
+  /** Memory calls cannot reuse a catalog/settings snapshot after access is narrowed. */
+  private resolveCurrentMemoryAccess = async () => {
+    if (!this.run.personalMemoryReadApis) {
+      return { allowedApis: new Set<string>(), read: false };
+    }
+    const policy = await Promise.all([
+      createToolDispatchFilter({
+        agentId: this.run.agentId,
+        db: this.db,
+        topicId: this.run.topicId,
+        userId: this.run.userId,
+        workspaceId: this.run.workspaceId,
+      }),
+      this.readToolSettings(),
+      this.run.groupId ||
+      this.run.shareVisitor ||
+      (this.run.trigger &&
+        this.run.trigger !== RequestTrigger.Chat &&
+        this.run.trigger !== RequestTrigger.Cli)
+        ? Promise.resolve({ ok: false as const, reason: 'private-chat-only' as const })
+        : resolveHeteroMemoryConversation({
+            agentId: this.run.agentId,
+            db: this.db,
+            operationGroupId: this.run.groupId,
+            operationTrigger: this.run.trigger,
+            shareVisitor: false,
+            topicId: this.run.topicId,
+            userId: this.run.userId,
+            workspaceId: this.run.workspaceId,
+          }),
+    ]).catch(() => undefined);
+    if (!policy) return { allowedApis: new Set<string>(), read: false };
+    const [allowed, { disabledIds }, conversation] = policy;
+    if (!conversation.ok) return { allowedApis: new Set<string>(), read: false };
+    const current = resolveHeteroMemoryAccessFromPolicy({
+      conversation: conversation.conversation,
+      dispatchAllows: (apiName) =>
+        allowed({
+          apiName,
+          identifier: MemoryIdentifier,
+          manifest: MemoryManifest,
+        }),
+      enabled: !disabledIds.has(MemoryIdentifier),
+    });
+    const initiallyAllowed = new Set(this.run.personalMemoryReadApis);
+    const allowedApis = new Set(
+      [...current.allowedApis].filter((apiName) => initiallyAllowed.has(apiName)),
+    );
+    return { allowedApis, read: current.read && allowedApis.size > 0 };
+  };
+
   private builtinCatalog?: Promise<ConnectorCatalogEntry[]>;
 
   private loadBuiltinCatalog = () => {
     this.builtinCatalog ??= (async () => {
-      const [allowed, { disabledIds }] = await Promise.all([
+      const [allowed, { disabledIds }, memoryAccess] = await Promise.all([
         this.getDispatchFilter(),
         this.getToolSettings(),
+        this.resolveCurrentMemoryAccess(),
       ]);
       return builtinTools
         .filter(
@@ -543,6 +638,8 @@ export class HeteroToolBridge {
         )
         .map((tool) => {
           const manifest = tool.manifest as LobeToolManifest;
+          const scopedMemoryAccess =
+            tool.identifier === MemoryIdentifier ? memoryAccess : undefined;
           return {
             connectorIdentifier: tool.identifier,
             description: tool.description ?? manifest.meta?.description ?? '',
@@ -554,7 +651,8 @@ export class HeteroToolBridge {
               .filter(
                 (api) =>
                   !builtinNeedsApproval(manifest, api.name) &&
-                  allowed({ apiName: api.name, identifier: tool.identifier, manifest }),
+                  allowed({ apiName: api.name, identifier: tool.identifier, manifest }) &&
+                  (!scopedMemoryAccess || scopedMemoryAccess.allowedApis.has(api.name)),
               )
               .map((api) => ({
                 description: api.description,

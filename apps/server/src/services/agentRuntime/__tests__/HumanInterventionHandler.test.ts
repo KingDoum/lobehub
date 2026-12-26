@@ -37,6 +37,173 @@ describe('HumanInterventionHandler.process', () => {
   });
 
   describe('approve path', () => {
+    it('blocks dispatch when the stored snapshot cannot be read', async () => {
+      mockDBPluginQuery.mockRejectedValue(new Error('database unavailable'));
+      const state = makeState({
+        binding: { device: { id: 'work' } },
+        pendingToolsCalling: [
+          {
+            apiName: 'runCommand',
+            arguments: '{}',
+            deviceBinding: {
+              deviceId: 'nas',
+              deviceScope: 'personal',
+              workingDirectory: '/vol1/1000/docker',
+            },
+            id: 'tool-call-1',
+            identifier: 'local-system',
+          },
+        ],
+      });
+
+      const result = await handler.process(state, {
+        approvedToolCall: state.pendingToolsCalling[0],
+        toolMessageId: 'tool-msg-1',
+      });
+
+      expect(result.nextContext).toBeUndefined();
+      expect(result.newState).toBe(state);
+      expect(mockMessageModel.updateMessagePlugin).not.toHaveBeenCalled();
+    });
+
+    it('blocks dispatch when the stored snapshot lost its device binding', async () => {
+      mockDBPluginQuery.mockResolvedValue({ toolCallId: 'tool-call-1' });
+      const state = makeState({
+        binding: { device: { id: 'work' } },
+        pendingToolsCalling: [
+          {
+            apiName: 'runCommand',
+            arguments: '{}',
+            deviceBinding: {
+              deviceId: 'nas',
+              deviceScope: 'personal',
+              workingDirectory: '/vol1/1000/docker',
+            },
+            id: 'tool-call-1',
+            identifier: 'local-system',
+          },
+        ],
+      });
+
+      const result = await handler.process(state, {
+        approvedToolCall: state.pendingToolsCalling[0],
+        toolMessageId: 'tool-msg-1',
+      });
+
+      expect(result.nextContext).toBeUndefined();
+      expect(mockMessageModel.updateMessagePlugin).not.toHaveBeenCalled();
+    });
+
+    it('blocks a stored call that belongs to another pending approval', async () => {
+      mockDBPluginQuery.mockResolvedValue({
+        state: {
+          deviceBinding: { deviceId: 'nas', deviceScope: 'personal' },
+        },
+        toolCallId: 'tool-call-2',
+      });
+      const state = makeState({
+        binding: { device: { id: 'work' } },
+        pendingToolsCalling: [
+          { apiName: 'runCommand', arguments: '{}', id: 'tool-call-1', identifier: 'local-system' },
+          { apiName: 'runCommand', arguments: '{}', id: 'tool-call-2', identifier: 'local-system' },
+        ],
+      });
+
+      const result = await handler.process(state, {
+        approvedToolCall: state.pendingToolsCalling[0],
+        toolMessageId: 'tool-msg-1',
+      });
+
+      expect(result.nextContext).toBeUndefined();
+      expect(result.newState).toBe(state);
+      expect(mockMessageModel.updateMessagePlugin).not.toHaveBeenCalled();
+    });
+
+    it('restores the approved call binding by call id after the run has switched devices', async () => {
+      mockDBPluginQuery.mockResolvedValue({
+        state: {
+          deviceBinding: {
+            deviceId: 'nas',
+            deviceScope: 'personal',
+            workingDirectory: '/vol1/1000/docker',
+          },
+        },
+        toolCallId: 'tool-call-1',
+      });
+      const state = makeState({
+        binding: {
+          device: {
+            id: 'work',
+            systemInfo: { workingDirectory: '/srv/work' },
+          },
+        },
+        pendingToolsCalling: [
+          { apiName: 'runCommand', arguments: '{}', id: 'tool-call-1', identifier: 'local-system' },
+          {
+            apiName: 'runCommand',
+            arguments: '{}',
+            deviceBinding: {
+              deviceId: 'work',
+              deviceScope: 'workspace',
+              workingDirectory: '/srv/work',
+            },
+            id: 'tool-call-2',
+            identifier: 'local-system',
+          },
+        ],
+      });
+
+      const result = await handler.process(state, {
+        approvedToolCall: {
+          apiName: 'runCommand',
+          arguments: '{}',
+          id: 'tool-call-1',
+          identifier: 'local-system',
+        },
+        toolMessageId: 'tool-msg-1',
+      });
+
+      expect(result.nextContext?.payload.approvedToolCall.deviceBinding).toEqual({
+        deviceId: 'nas',
+        deviceScope: 'personal',
+        workingDirectory: '/vol1/1000/docker',
+      });
+      expect(result.newState.pendingToolsCalling[0].deviceBinding.deviceId).toBe('work');
+    });
+
+    it('restores each call snapshot across consecutive approvals', async () => {
+      mockDBPluginQuery
+        .mockResolvedValueOnce({
+          state: {
+            deviceBinding: { deviceId: 'nas', deviceScope: 'personal' },
+          },
+        })
+        .mockResolvedValueOnce({
+          state: {
+            deviceBinding: { deviceId: 'work', deviceScope: 'workspace' },
+          },
+        });
+      const state = makeState({
+        binding: { device: { id: 'work' } },
+        pendingToolsCalling: [
+          { apiName: 'runCommand', arguments: '{}', id: 'tool-call-1', identifier: 'local-system' },
+          { apiName: 'runCommand', arguments: '{}', id: 'tool-call-2', identifier: 'local-system' },
+        ],
+      });
+
+      const first = await handler.process(state, {
+        approvedToolCall: state.pendingToolsCalling[0],
+        toolMessageId: 'tool-msg-1',
+      });
+      const second = await handler.process(first.newState, {
+        approvedToolCall: first.newState.pendingToolsCalling[0],
+        toolMessageId: 'tool-msg-2',
+      });
+
+      expect(first.nextContext?.payload.approvedToolCall.deviceBinding.deviceId).toBe('nas');
+      expect(second.nextContext?.payload.approvedToolCall.deviceBinding.deviceId).toBe('work');
+    });
+
     it('persists intervention=approved on the tool message', async () => {
       const state = makeState();
 

@@ -627,7 +627,7 @@ export default class RemoteServerConfigCtr extends ControllerModule {
   /**
    * Setup subscription webview session with OIDC token injection
    * This configures a webRequest interceptor on the given partition session
-   * to automatically inject the Oidc-Auth token header for official domain requests.
+   * to automatically inject the Oidc-Auth token header for the active server.
    * @param params.partition The partition name for the webview session
    */
   @IpcMethod()
@@ -637,9 +637,11 @@ export default class RemoteServerConfigCtr extends ControllerModule {
     logger.info(`Setting up subscription webview session for partition: ${partition}`);
 
     const session = electronSession.fromPartition(partition);
+    const remoteServerUrl = await this.getRemoteServerUrl();
+    const remoteOrigin = new URL(remoteServerUrl || OFFICIAL_CLOUD_SERVER).origin;
 
     session.webRequest.onBeforeSendHeaders(
-      { urls: [`https://lobehub.com/*`, `https://*.lobehub.com/*`] },
+      { urls: [`${remoteOrigin}/*`] },
       async (details, callback) => {
         const requestHeaders = { ...details.requestHeaders };
 

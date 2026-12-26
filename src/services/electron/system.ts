@@ -1,5 +1,7 @@
 import type {
   AppMenuNode,
+  DesktopPetWindowConfig,
+  DesktopPetWindowPlacement,
   ElectronAppState,
   PopupContextMenuParams,
   PopupContextMenuResult,
@@ -84,6 +86,38 @@ class ElectronSystemService {
 
   async setWindowMinimumSize(params: WindowMinimumSizeParams): Promise<void> {
     return this.ipc.windows.setWindowMinimumSize(params);
+  }
+
+  async configureDesktopPetWindow(config: DesktopPetWindowConfig) {
+    return this.ipc.desktopPetWindow.configure(config);
+  }
+
+  async setDesktopPetWindowExpanded(expanded: boolean): Promise<DesktopPetWindowPlacement> {
+    return this.ipc.desktopPetWindow.setExpanded(expanded);
+  }
+
+  async moveDesktopPetWindow(cursor: {
+    offsetX: number;
+    offsetY: number;
+    screenX: number;
+    screenY: number;
+  }): Promise<void> {
+    return this.ipc.desktopPetWindow.move(cursor);
+  }
+
+  async openDesktopPetChannel(params: {
+    channelId: string;
+    threadId: string | null;
+    projectId: string | null;
+  }) {
+    return this.ipc.desktopPetWindow.openChannel(params);
+  }
+
+  async openDesktopPetTopic(params: {
+    agentId: string;
+    topicId: string;
+  }): Promise<{ success: boolean }> {
+    return this.ipc.desktopPetWindow.openTopic(params);
   }
 
   async openExternalLink(url: string): Promise<void> {

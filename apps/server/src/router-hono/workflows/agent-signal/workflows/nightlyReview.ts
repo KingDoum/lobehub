@@ -79,7 +79,7 @@ const serializeUser = (user: {
  *   -> {@link AgentSignalNightlyReviewWorkflow.triggerExecuteUser}
  */
 export const paginateNightlyReviewUsers = async (
-  context: WorkflowContext<PaginateNightlyReviewUsersPayload>,
+  context: Pick<WorkflowContext<PaginateNightlyReviewUsersPayload>, 'requestPayload' | 'run'>,
   dependencies: NightlyReviewWorkflowDependencies = {},
 ) => {
   const payload = context.requestPayload;
@@ -216,7 +216,7 @@ export const paginateNightlyReviewUsers = async (
  *       -> enqueueAgentSignalSourceEvent
  */
 export const executeNightlyReviewUser = async (
-  context: WorkflowContext<ExecuteNightlyReviewUserPayload>,
+  context: Pick<WorkflowContext<ExecuteNightlyReviewUserPayload>, 'requestPayload' | 'run'>,
   dependencies: NightlyReviewWorkflowDependencies = {},
 ) => {
   const payload = context.requestPayload;
@@ -282,7 +282,7 @@ export const executeNightlyReviewUser = async (
  *     -> {@link BotRetroService.runForAgent}
  */
 const executeBotRetroUser = async (
-  context: WorkflowContext<ExecuteNightlyReviewUserPayload>,
+  context: Pick<WorkflowContext<ExecuteNightlyReviewUserPayload>, 'requestPayload' | 'run'>,
   options: {
     createBotRetroService?: NightlyReviewWorkflowDependencies['createBotRetroService'];
     getDb: typeof getServerDB;

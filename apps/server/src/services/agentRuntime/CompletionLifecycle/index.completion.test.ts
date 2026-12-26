@@ -71,6 +71,98 @@ describe('CompletionLifecycle.dispatchHooks — verify plan race', () => {
     expect(runVerifySpy).toHaveBeenCalledTimes(1);
   });
 
+  it('records callback consumption only after successful completion is persisted', async () => {
+    const lifecycle = buildLifecycle();
+    const persist = vi.spyOn(lifecycle as any, 'persistCompletion').mockResolvedValue({});
+    const consume = vi
+      .spyOn((lifecycle as any).messageModel, 'consumeBackgroundSubAgentCallbacksForOperation')
+      .mockResolvedValue(undefined);
+    const persisted = vi
+      .spyOn((lifecycle as any).messageModel, 'hasPersistedBackgroundSubAgentResult')
+      .mockResolvedValue(true);
+    vi.spyOn(lifecycle as any, 'createVerifyMessage').mockResolvedValue(undefined);
+    vi.spyOn(hookDispatcher, 'dispatch').mockResolvedValue(undefined as any);
+    vi.spyOn(hookDispatcher, 'unregister').mockImplementation(function () {});
+
+    await lifecycle.dispatchHooks(
+      'op-consumed',
+      {
+        host: { hooks: [] },
+        messages: [{ content: 'Persisted answer', role: 'assistant' }],
+        origin: { agentId: 'a' },
+        status: 'done',
+      },
+      'done',
+    );
+
+    expect(consume).toHaveBeenCalledWith('op-consumed');
+    expect(persisted).toHaveBeenCalled();
+    expect(persist.mock.invocationCallOrder[0]).toBeLessThan(consume.mock.invocationCallOrder[0]);
+  });
+
+  it('does not consume when only the in-memory completion event contains text', async () => {
+    const lifecycle = buildLifecycle();
+    vi.spyOn(lifecycle as any, 'persistCompletion').mockResolvedValue({});
+    vi.spyOn(
+      (lifecycle as any).messageModel,
+      'consumeBackgroundSubAgentCallbacksForOperation',
+    ).mockResolvedValue(undefined);
+    const persisted = vi
+      .spyOn((lifecycle as any).messageModel, 'hasPersistedBackgroundSubAgentResult')
+      .mockResolvedValue(false);
+    vi.spyOn(lifecycle as any, 'createVerifyMessage').mockResolvedValue(undefined);
+    vi.spyOn(hookDispatcher, 'dispatch').mockResolvedValue(undefined as any);
+    vi.spyOn(hookDispatcher, 'unregister').mockImplementation(function () {});
+
+    await lifecycle.dispatchHooks(
+      'op-unpersisted',
+      {
+        host: { hooks: [] },
+        messages: [{ content: 'Only in memory', role: 'assistant' }],
+        origin: { agentId: 'a' },
+        status: 'done',
+      },
+      'done',
+    );
+
+    expect(persisted).toHaveBeenCalledWith(
+      expect.objectContaining({ operationId: 'op-unpersisted' }),
+    );
+    expect(
+      (lifecycle as any).messageModel.consumeBackgroundSubAgentCallbacksForOperation,
+    ).not.toHaveBeenCalled();
+  });
+
+  it.each(['max_steps', 'cost_limit', 'tool_call_repeat_limit'])(
+    'does not consume a callback when a run stops at %s without a completed result',
+    async (reason) => {
+      const lifecycle = buildLifecycle();
+      vi.spyOn(lifecycle as any, 'persistCompletion').mockResolvedValue({});
+      const consume = vi
+        .spyOn((lifecycle as any).messageModel, 'consumeBackgroundSubAgentCallbacksForOperation')
+        .mockResolvedValue(undefined);
+      vi.spyOn(
+        (lifecycle as any).messageModel,
+        'hasPersistedBackgroundSubAgentResult',
+      ).mockResolvedValue(true);
+      vi.spyOn(hookDispatcher, 'dispatch').mockResolvedValue(undefined as any);
+      vi.spyOn(hookDispatcher, 'unregister').mockImplementation(function () {});
+
+      await lifecycle.dispatchHooks(
+        `op-${reason}`,
+        {
+          host: { hooks: [] },
+          messages: [{ content: '', role: 'assistant' }],
+          origin: { agentId: 'a' },
+          status: 'done',
+        },
+        reason,
+      );
+
+      expect(consume).not.toHaveBeenCalled();
+    },
+  );
+
   it('does not register an instantiation for a repair / verifier sub-op (parentOperationId set)', async () => {
     const lifecycle = buildLifecycle();
     const instantiateSpy = vi

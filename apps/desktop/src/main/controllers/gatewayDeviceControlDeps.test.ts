@@ -18,7 +18,10 @@ vi.mock('electron', () => ({
   },
 }));
 vi.mock('@/modules/terminal/remote', () => ({ getRemoteTerminalDeps: () => ({}) }));
-vi.mock('@/modules/updater/configs', () => ({ updaterConfig: { enableAppUpdate: false } }));
+vi.mock('@/modules/updater/configs', () => ({
+  AUTO_UPDATE_DISABLED: false,
+  updaterConfig: { enableAppUpdate: false },
+}));
 vi.mock('@/modules/updater/remoteUpdate', () => ({ createRemoteAppUpdateDeps: () => ({}) }));
 vi.mock('@/services/gatewayConnectionSrv', () => ({ default: class {} }));
 vi.mock('./HeterogeneousAgentCtr', () => ({ default: class {} }));

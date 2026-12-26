@@ -126,6 +126,19 @@ describe('createCodexAgentHandle', () => {
     await vi.waitFor(() => expect(existsSync(jwtPath)).toBe(false));
   });
 
+  it('mounts the operation-scoped lobe_cc endpoint in native thread config', async () => {
+    const mcpUrl = 'http://127.0.0.1:4311/mcp?op=op-device';
+    const handle = await createCodexAgentHandle({
+      ...options,
+      env: { ...options.env, LOBEHUB_CODEX_MCP_URL: mcpUrl },
+    });
+
+    expect(mocks.options[0].threadParams.config).toMatchObject({
+      'mcp_servers.lobe_cc.url': mcpUrl,
+    });
+    await handle.exit;
+  });
+
   it('surfaces a missing ordinary session so the CLI can retry fresh', async () => {
     mocks.run.mockRejectedValue(
       new Error('thread/resume failed: no rollout found for thread id stale'),

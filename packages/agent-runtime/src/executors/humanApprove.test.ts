@@ -115,6 +115,40 @@ describe('requestHumanApprove', () => {
     });
   });
 
+  it('stores the selected device and directory on each pending approval row', async () => {
+    const instruction: Extract<AgentInstruction, { type: 'request_human_approve' }> = {
+      parentMessageId: 'assistant-current',
+      pendingToolsCalling: [pendingTool, { ...pendingTool, id: 'call_ask_2' }],
+      type: 'request_human_approve',
+    };
+    createToolMessage
+      .mockResolvedValueOnce({ id: 'tool-msg-1' })
+      .mockResolvedValueOnce({ id: 'tool-msg-2' });
+
+    const result = await requestHumanApprove(host)(
+      instruction,
+      createState({
+        binding: {
+          device: { id: 'nas', systemInfo: { workingDirectory: '/vol1/1000/docker' } },
+        },
+        principal: { actor: { deviceScope: 'personal' } },
+      }),
+    );
+
+    const binding = {
+      deviceId: 'nas',
+      deviceScope: 'personal',
+      workingDirectory: '/vol1/1000/docker',
+    };
+    expect(createToolMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ pluginState: { deviceBinding: binding } }),
+    );
+    expect(result.newState.pendingToolsCalling?.map((tool) => tool.deviceBinding)).toEqual([
+      binding,
+      binding,
+    ]);
+  });
+
   it('reads groupId off the rehydrated assistantGroup when the operation carries none', async () => {
     const instruction: Extract<AgentInstruction, { type: 'request_human_approve' }> = {
       parentMessageId: 'assistant-current',

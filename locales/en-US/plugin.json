@@ -244,6 +244,7 @@
   "builtins.lobe-agent-management.apiName.duplicateAgent": "Duplicate agent",
   "builtins.lobe-agent-management.apiName.getAgentDetail": "Get agent detail",
   "builtins.lobe-agent-management.apiName.installPlugin": "Install connector",
+  "builtins.lobe-agent-management.apiName.proposeChannel": "Request channel creation",
   "builtins.lobe-agent-management.apiName.searchAgent": "Search agents",
   "builtins.lobe-agent-management.apiName.searchMarketTools": "Search connector market",
   "builtins.lobe-agent-management.apiName.updateAgent": "Update agent",

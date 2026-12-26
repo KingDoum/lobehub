@@ -127,6 +127,8 @@ const dispatchHeteroAgentImpl = async (
   const completionLifecycle = new CompletionLifecycle(deps.db, deps.userId, deps.workspaceId, {
     includeShareVisitor: deps.includeShareVisitor,
   });
+  const backgroundSubAgentCallbackIds =
+    (await deps.messageModel.listUnconsumedBackgroundSubAgentCallbackIds?.(topicId)) ?? [];
   const operationPersisted = await traceHeteroStage('record_start', () =>
     completionLifecycle.recordStart({
       requireReservation: !!input.reservedOperationId,
@@ -136,6 +138,9 @@ const dispatchHeteroAgentImpl = async (
       maxSteps,
       metadata: {
         _hooks: serializedHooks,
+        ...(backgroundSubAgentCallbackIds.length > 0 && {
+          backgroundSubAgentCallbackIds,
+        }),
         // Read back by heteroIngest / heteroFinish, which run in other
         // requests and must scope to (and settle) the visitor's rows.
         ...(shareGate && {
@@ -351,17 +356,25 @@ const dispatchHeteroAgentImpl = async (
   // watchdog abandons it).
   const persistOperationMetadata = async (): Promise<boolean> => {
     try {
-      await traceHeteroStage('operation_metadata', () =>
-        createAgentStateManager().createOperationMetadata(operationId, {
-          ...(topicStartOwnerOperationId && {
-            mirrorToOperationId: topicStartOwnerOperationId,
+      const [statePersisted, durablePersisted] = await traceHeteroStage('operation_metadata', () =>
+        Promise.all([
+          createAgentStateManager()
+            .createOperationMetadata(operationId, {
+              ...(topicStartOwnerOperationId && {
+                mirrorToOperationId: topicStartOwnerOperationId,
+              }),
+              ...shareStream,
+              userId: deps.userId,
+              workspaceId: deps.workspaceId,
+            })
+            .then(() => true),
+          completionLifecycle.mergeMetadata(operationId, {
+            personalMemoryReadApis: prepared.personalMemoryReadApis,
+            personalMemoryToolsExposed: prepared.personalMemoryToolsExposed,
           }),
-          ...shareStream,
-          userId: deps.userId,
-          workspaceId: deps.workspaceId,
-        }),
+        ]),
       );
-      return true;
+      return statePersisted && durablePersisted;
     } catch (err) {
       log('execAgent: failed to persist hetero operation metadata: %O', err);
       return false;
@@ -408,9 +421,7 @@ const dispatchHeteroAgentImpl = async (
       queueToExternalInbox(deps, run, {
         channel: ctx.trigger === 'channel' && input.reservedOperationId === run.operationId,
         heteroType,
-        persistOperationMetadata: async () => {
-          await persistOperationMetadata();
-        },
+        persistOperationMetadata,
         prompt,
         topicStartOwnerOperationId,
       }),
@@ -424,9 +435,7 @@ const dispatchHeteroAgentImpl = async (
         channel: ctx.trigger === 'channel' && input.reservedOperationId === run.operationId,
         deviceAccessReason,
         heteroType,
-        persistOperationMetadata: async () => {
-          await persistOperationMetadata();
-        },
+        persistOperationMetadata,
         prompt,
         remoteDeviceId,
         remoteDeviceUserId,
@@ -473,8 +482,12 @@ const dispatchHeteroAgentImpl = async (
     // publish the creator's unredacted stream. So a share run that cannot
     // persist them does not dispatch.
     const metadataPersisted = await persistOperationMetadata();
-    if (shareGate && !metadataPersisted) {
-      const message = 'Share run metadata could not be persisted';
+    if (!metadataPersisted) {
+      const message = prepared.personalMemoryToolsExposed
+        ? 'Personal-memory run metadata could not be persisted'
+        : shareGate
+          ? 'Share run metadata could not be persisted'
+          : 'Run lifecycle metadata could not be persisted';
       return failHeteroDispatch(
         deps,
         run,

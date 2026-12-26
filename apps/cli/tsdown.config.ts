@@ -5,10 +5,10 @@ export default defineConfig({
   clean: true,
   deps: {
     // The desktop app executes this bundle directly from Resources/bin, where
-    // the published package's node_modules tree does not exist. Keep the only
-    // production dependency inside the bundle so the embedded CLI is truly
-    // self-contained instead of failing at startup with ERR_MODULE_NOT_FOUND.
-    alwaysBundle: ['ws'],
+    // the published package's node_modules tree does not exist. Keep every
+    // JavaScript production dependency inside the bundle so the embedded CLI
+    // is self-contained instead of failing at startup with ERR_MODULE_NOT_FOUND.
+    alwaysBundle: ['shell-quote', 'ws'],
     // `@lydell/node-pty` is deliberately NOT bundled: it loads a prebuilt
     // native binary per platform, which bundling would break. It stays a real
     // runtime dependency and is imported lazily (see `src/device/terminal.ts`),

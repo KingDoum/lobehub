@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import path from 'node:path';
 
+import { HETERO_PERSONAL_MEMORY_TOOLS_TAG } from '@lobechat/const';
 import { trackAgentCredentialRun } from '@lobechat/device-control/agent-credentials';
 import {
   HETEROGENEOUS_AGENT_CONFIGS,
@@ -10,6 +11,7 @@ import {
   type LocalHeterogeneousAgentType,
   usesHeterogeneousSessionInitialModel,
 } from '@lobechat/heterogeneous-agents';
+import { AskUserBridge } from '@lobechat/heterogeneous-agents/askUser';
 import { HETERO_EXEC_INHERIT_PROCESS_GROUP_ENV } from '@lobechat/heterogeneous-agents/protocol';
 import { resolveHeteroSpawnCommand } from '@lobechat/heterogeneous-agents/resolveCliCommand';
 import {
@@ -20,6 +22,7 @@ import {
 import type { UploadHeterogeneousImage } from '@lobechat/heterogeneous-agents/spawn';
 import {
   classifyHeteroProcessFailure,
+  CODEX_LOBEHUB_MCP_URL_ENV,
   createCodexAgentHandle,
   createFileStoreImageUploader,
   isHeteroStatusGuideErrorData,
@@ -41,9 +44,18 @@ import { createLocalTraceStore } from '../../utils/traceStore';
 import { createServerIngester, errorTail, TrpcIngestSink } from '../../utils/TrpcIngestSink';
 import type { HeteroCliArgumentOptions } from './buildExtraArgs';
 import { buildExtraArgs } from './buildExtraArgs';
-import { callerToolSpawnArgs, callerToolSpawnEnv } from './callerTools';
+import type { CallerToolBridge } from '@lobechat/heterogeneous-agents/builtinMcp';
+import type { AskUserMcpLifecycle } from './builtinMcp';
+import {
+  callerToolSpawnArgs,
+  callerToolSpawnEnv,
+  type CallerToolResponseData,
+  resolveCallerToolResponse,
+  supportsCallerTools,
+} from './callerTools';
 import { dispatchedModeSpawnOptions } from './dispatchedModes';
-import { startInterventionRelay } from './interventionRelay';
+import { exitIfStartupCancelled, withHeteroMcpLifecycle } from './execLifecycle';
+import { buildAgentProcessEnv } from './processEnv';
 import { type ResolvedPrompt, resolvePrompt } from './prompt';
 import { RawStreamDump } from './rawStreamDump';
 import { isMissingGrokResumeSession, looksLikeNeedsRetryWithoutResume } from './resumeRetry';
@@ -56,32 +68,6 @@ export const SUPPORTED_AGENT_TYPES = new Set<string>([
   DSH_AGENT_TYPE,
 ]);
 
-/**
- * Extra env for the spawned agent process.
- *
- * In server-ingest mode the run's operation and conversation arrive as CLI
- * arguments, not env, so the agent's own shell could not name them. Commands it
- * runs on behalf of this conversation — `lh goal create --conversation` for
- * `/goal`, evidence ingests — read `LOBEHUB_OPERATION_ID` / `LOBEHUB_TOPIC_ID`,
- * so they are echoed into the child. A standalone run has no server identity
- * and passes none.
- */
-export const buildAgentProcessEnv = ({
-  operationId,
-  pathEnv,
-  topicId,
-}: {
-  operationId?: string;
-  pathEnv?: string;
-  topicId?: string;
-}): Record<string, string> | undefined => {
-  const env: Record<string, string> = {
-    ...(pathEnv ? { PATH: pathEnv } : {}),
-    ...(operationId ? { LOBEHUB_OPERATION_ID: operationId } : {}),
-    ...(topicId ? { LOBEHUB_TOPIC_ID: topicId } : {}),
-  };
-  return Object.keys(env).length > 0 ? env : undefined;
-};
 const SUPPORTED_AGENT_TITLES = [
   ...HETEROGENEOUS_AGENT_CONFIGS.map(({ title }) => title),
   'DeepSeek Harness',
@@ -191,7 +177,7 @@ interface ExecOptions extends HeteroCliArgumentOptions {
 const collectImage = (value: string, previous: string[] = []): string[] => [...previous, value];
 const collectAgentArg = (value: string, previous: string[] = []): string[] => [...previous, value];
 
-const exec = async (options: ExecOptions): Promise<void> => {
+const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle): Promise<void> => {
   if (!SUPPORTED_AGENT_TYPES.has(options.type)) {
     log.error(
       `Unsupported --type "${options.type}". Supported: ${[...SUPPORTED_AGENT_TYPES].join(', ')}`,
@@ -227,14 +213,19 @@ const exec = async (options: ExecOptions): Promise<void> => {
   }
 
   const operationId = options.operationId || randomUUID();
+  const protectLocalTraceContent = resolved.describe().includes(HETERO_PERSONAL_MEMORY_TOOLS_TAG);
+  // A resumed native thread may already contain memory text. Never carry one
+  // into a turn that offers personal-memory tools, even if an old caller
+  // supplied a resume id before the server-side policy was tightened.
+  const resume = protectLocalTraceContent ? undefined : options.resume;
 
   // Optional raw stream dump (pre-adapter stdout/stderr) for debugging.
   let rawDump: RawStreamDump | undefined;
-  if (options.rawDump) {
+  if (options.rawDump && !protectLocalTraceContent) {
     rawDump = await RawStreamDump.create(options.rawDump, operationId, {
       agentType: options.type,
       cwd: options.cwd || process.cwd(),
-      resume: options.resume ?? null,
+      resume: resume ?? null,
       topicId: options.topic ?? null,
     });
   }
@@ -247,6 +238,7 @@ const exec = async (options: ExecOptions): Promise<void> => {
     agentType: options.type,
     operationId,
     onError: (message) => log.warn(`Trace: ${message}`),
+    redactContent: protectLocalTraceContent,
     store: createLocalTraceStore(),
     topicId: options.topic,
   });
@@ -373,7 +365,7 @@ const exec = async (options: ExecOptions): Promise<void> => {
         model: options.model,
         operationId,
         // `--resume` continues the persisted harness session.
-        resumeSessionId: options.resume,
+        resumeSessionId: resume,
       });
       // The loss may have landed (via the heartbeat) before the turn started.
       if (ingestLoss) throw ingestLoss;
@@ -427,7 +419,7 @@ const exec = async (options: ExecOptions): Promise<void> => {
           .finish({
             error: { message, type: 'AgentRuntimeError' },
             result: 'error',
-            sessionId: session?.sessionId ?? options.resume,
+            sessionId: session?.sessionId ?? resume,
           })
           .catch(() => {});
       }
@@ -446,17 +438,132 @@ const exec = async (options: ExecOptions): Promise<void> => {
     throw new TypeError(`Unsupported CLI-backed heterogeneous agent type: ${agentType}`);
   }
 
-  const {
-    askBridge,
-    askMcpConfigPath,
-    dispose: disposeInterventionRelay,
-  } = await startInterventionRelay({
-    agentType,
-    codexAppServer: options.codexAppServer,
-    operationId,
-    resolved,
-    serverIngester: serverIngest ? serverIngester : undefined,
-  });
+  if (!supportsCallerTools(agentType, resolved)) {
+    throw new Error(
+      `Caller tools and builtinTools 'none' are not supported on ${agentType} agents yet`,
+    );
+  }
+
+  // ─── AskUserQuestion MCP — remote Human-in-the-loop ────────────────────────
+  //
+  // MCP-delegated asks use the desktop's AskUserBridge. Requests flow through
+  // durable ingest to the question card; long-poll returns browser answers from
+  // the server's Redis stream to the blocked agent callback. The bridge timeout
+  // bounds the wait.
+  const sleep = (ms: number) => askMcpLifecycle.waitForPolling(ms);
+  let askBridge: AskUserBridge | undefined;
+  let askMcpConfigPath: string | undefined;
+  let callerToolBridge: CallerToolBridge | undefined;
+  let codexMcpUrl: string | undefined;
+  let startupCancellation: NodeJS.Signals | undefined;
+  const mcpAskUserProvider =
+    agentType === 'claude-code' || agentType === 'codex' || agentType === 'qoder'
+      ? agentType
+      : undefined;
+  const nativeAskUserProvider =
+    agentType === 'antigravity' ||
+    agentType === 'copilot' ||
+    agentType === 'cursor' ||
+    agentType === 'devin' ||
+    agentType === 'droid'
+      ? agentType
+      : undefined;
+  if (serverIngest && serverIngester && (mcpAskUserProvider || nativeAskUserProvider)) {
+    if (nativeAskUserProvider) {
+      askBridge = new AskUserBridge(operationId, {
+        identifier: nativeAskUserProvider === 'cursor' ? 'claude-code' : nativeAskUserProvider,
+        provider: nativeAskUserProvider,
+      });
+    } else if (mcpAskUserProvider) {
+      askMcpLifecycle.listenForSignals((signal) => {
+        startupCancellation = signal;
+      });
+      const started = await askMcpLifecycle.start(operationId, mcpAskUserProvider, {
+        builtinTools: resolved.builtinTools,
+        callerTools: resolved.callerTools,
+        emit: (event) => serverIngester!.push(event),
+      });
+      await exitIfStartupCancelled(askMcpLifecycle, startupCancellation);
+      askBridge = started.bridge;
+      askMcpConfigPath = started.configPath;
+      callerToolBridge = started.callerToolBridge;
+      if (mcpAskUserProvider === 'codex') codexMcpUrl = started.mcpUrl;
+    }
+
+    // (i) Forward every bridge event into the same ordered durable ingest path
+    // as CC's. Browser submit already XADDed a response for producer delivery,
+    // but that is only transport acceptance. The bridge echo after resolve is
+    // the producer ACK (producerAck=true + resolutionRequestId) that transitions
+    // Cloud from `resolving` to terminal. Persistence de-dupes transitions by
+    // (operationId, toolCallId, transition).
+    void (async () => {
+      for await (const event of askBridge!.events()) {
+        serverIngester!.push(event as AgentStreamEvent);
+      }
+    })();
+
+    // (ii) Long-poll the server for the user's answer — only while a question is
+    // actually pending, so an idle run holds no server invocation.
+    void askMcpLifecycle.trackBackgroundTask(
+      (async () => {
+        const client = await getTrpcClient();
+        // Start at the beginning of this operation stream. A response can be
+        // published after `pendingCount` flips but before the first XREAD; `$`
+        // would skip that already-present response and strand the CLI until the
+        // bridge timeout. Unknown/stale tool ids are harmless (`resolve` no-ops).
+        let lastEventId = '0-0';
+        while (!askMcpLifecycle.pollingSignal.aborted) {
+          if (askBridge!.pendingCount + (callerToolBridge?.pendingCount ?? 0) === 0) {
+            await sleep(200);
+            continue;
+          }
+          try {
+            const res = await client.aiAgent.waitInterventionResponse.query(
+              {
+                lastEventId,
+                operationId,
+                ...(callerToolBridge && {
+                  types: ['agent_intervention_response', 'caller_tool_response'],
+                }),
+              },
+              { signal: askMcpLifecycle.pollingSignal },
+            );
+            lastEventId = res.lastEventId;
+            for (const event of res.events) {
+              if (event.type === 'caller_tool_response') {
+                if (callerToolBridge) {
+                  await resolveCallerToolResponse(
+                    callerToolBridge,
+                    event.data as CallerToolResponseData,
+                  );
+                }
+                continue;
+              }
+              const data = event.data as {
+                cancelReason?: 'session_ended' | 'timeout' | 'user_cancelled';
+                cancelled?: boolean;
+                result?: unknown;
+                resolutionRequestId?: string;
+                toolCallId: string;
+              };
+              // Idempotent: resolve() no-ops on an unknown / already-settled id.
+              askBridge!.resolve(data.toolCallId, {
+                cancelReason: data.cancelReason,
+                cancelled: data.cancelled,
+                result: data.result,
+                resolutionRequestId: data.resolutionRequestId,
+              });
+            }
+          } catch (err) {
+            if (askMcpLifecycle.pollingSignal.aborted) break;
+            // Transient (server hiccup / token refresh) — back off and retry.
+            // The bridge's 10-min timeout still bounds the overall wait.
+            await sleep(1000);
+          }
+        }
+      })(),
+    );
+  }
 
   /**
    * Build the `finish` error payload. Process-level failures the agent CLI
@@ -692,6 +799,7 @@ const exec = async (options: ExecOptions): Promise<void> => {
           // best-effort; process is exiting anyway
         }
       }
+      await askMcpLifecycle.dispose();
       process.exit(1);
     }
 
@@ -800,6 +908,7 @@ const exec = async (options: ExecOptions): Promise<void> => {
       } finally {
         removeSignalListeners();
       }
+      await askMcpLifecycle.dispose();
       process.exit(1);
     }
 
@@ -844,7 +953,7 @@ const exec = async (options: ExecOptions): Promise<void> => {
 
   // ─── First run (with --resume if provided) ───────────────────────────────
 
-  const interceptResume = !!options.resume;
+  const interceptResume = !!resume;
   const extraArgs = [
     ...(buildExtraArgs(options) ?? []),
     // Point the supported CLI at the lobe_cc AskUserQuestion MCP server we just mounted.
@@ -863,7 +972,12 @@ const exec = async (options: ExecOptions): Promise<void> => {
     topicId: options.topic,
   });
   const toolEnv = callerToolSpawnEnv(options.type, resolved);
-  const commandEnv = Object.keys(toolEnv).length > 0 ? { ...processEnv, ...toolEnv } : processEnv;
+  const commandEnv = {
+    ...processEnv,
+    ...(codexMcpUrl ? { [CODEX_LOBEHUB_MCP_URL_ENV]: codexMcpUrl } : {}),
+    ...toolEnv,
+  };
+  const commandEnvOrUndefined = Object.keys(commandEnv).length > 0 ? commandEnv : undefined;
   const spawnOptions = {
     agentType: options.type,
     askUserBridge: askBridge,
@@ -871,7 +985,7 @@ const exec = async (options: ExecOptions): Promise<void> => {
     commandVersion: resolvedCommand.version,
     cwd: options.cwd || process.cwd(),
     detached: process.env[HETERO_EXEC_INHERIT_PROCESS_GROUP_ENV] !== '1',
-    env: commandEnv,
+    env: commandEnvOrUndefined,
     extraArgs,
     // Device and sandbox executions are observed through the same gateway stream as native
     // server agents. Ask Claude Code for content-block deltas so the current conversation
@@ -905,130 +1019,138 @@ const exec = async (options: ExecOptions): Promise<void> => {
     log.error('Failed to start agent:', admissionError.message);
     await traceRecorder.finalize({ error: admissionError, result: 'error' });
     await sink?.finish({ error: admissionError, result: 'error' }).catch(() => {});
+    await askMcpLifecycle.dispose();
     process.exit(1);
   }
-  const first = await runOneAgent(
-    { ...spawnOptions, prompt: resolved.prompt, resumeSessionId: options.resume },
-    interceptResume,
-    'attempt-1',
-  );
-
-  // ─── Auto-retry without --resume when the session cannot be used ─────────
-  //
-  // Two classes of failure detected via `RESUME_RETRY_PATTERNS`:
-  //   A. Sandbox recycled: container is ephemeral (~1 h idle TTL); new sandbox
-  //      has no CC session files so `--resume <staleId>` is rejected with a
-  //      "no conversation found" error.
-  //   B. Context overflow: the resumed session carries accumulated history that
-  //      pushes the combined token count past the model limit; the API rejects
-  //      the call with a "prompt is too long" error.
-  //
-  // In both cases we transparently restart CC without `--resume` so it starts a
-  // fresh session.  The server's `heteroSessionId` is updated with the new id,
-  // breaking the stale-session loop.
-  let result = first;
-  if (!first.cancelled && !first.ingestError && !credentialStopReason && first.resumeNotFound) {
-    log.info('Resume failed (session not found or context overflow) — retrying without --resume');
-    result = await runOneAgent(
-      // No resumeSessionId — start fresh
-      { ...spawnOptions, prompt: resolved.resumeFallbackPrompt ?? resolved.prompt },
-      false, // no need to intercept resume errors on a fresh run
-      'attempt-2-noresume',
+  try {
+    await exitIfStartupCancelled(askMcpLifecycle, startupCancellation);
+    const first = await runOneAgent(
+      { ...spawnOptions, prompt: resolved.prompt, resumeSessionId: resume },
+      interceptResume,
+      'attempt-1',
     );
-  }
 
-  // ─── Drain + finish ───────────────────────────────────────────────────────
-  // The agent has exited; hold the lease until its app-server group has too.
-  await credentialRun.releaseAfterProcessGroups();
-
-  const { code, signal, sessionId } = result;
-
-  // Why the run failed to upload, when it did. `sawTerminalError`/stderr stay
-  // ahead of it: those explain a failing agent, while this explains an agent
-  // that worked and lost its output — the least obvious of the three, and the
-  // only one with no other trace in the conversation.
-  let ingestErrorMessage: string | undefined;
-
-  if (serverIngester && sink) {
-    operationHeartbeat?.stop();
-    try {
-      await serverIngester.drain();
-    } catch (err) {
-      ingestErrorMessage = err instanceof Error ? err.message : String(err);
-      log.error('Failed to flush events to server:', ingestErrorMessage);
-      result = { ...result, ingestError: true };
+    // ─── Auto-retry without --resume when the session cannot be used ─────────
+    //
+    // Two classes of failure detected via `RESUME_RETRY_PATTERNS`:
+    //   A. Sandbox recycled: container is ephemeral (~1 h idle TTL); new sandbox
+    //      has no CC session files so `--resume <staleId>` is rejected with a
+    //      "no conversation found" error.
+    //   B. Context overflow: the resumed session carries accumulated history that
+    //      pushes the combined token count past the model limit; the API rejects
+    //      the call with a "prompt is too long" error.
+    //
+    // In both cases we transparently restart CC without `--resume` so it starts a
+    // fresh session.  The server's `heteroSessionId` is updated with the new id,
+    // breaking the stale-session loop.
+    let result = first;
+    if (!first.cancelled && !first.ingestError && !credentialStopReason && first.resumeNotFound) {
+      log.info('Resume failed (session not found or context overflow) — retrying without --resume');
+      result = await runOneAgent(
+        // No resumeSessionId — start fresh
+        { ...spawnOptions, prompt: resolved.resumeFallbackPrompt ?? resolved.prompt },
+        false, // no need to intercept resume errors on a fresh run
+        'attempt-2-noresume',
+      );
     }
-  }
 
-  const outcome = resolveRunOutcome({ ...result, credentialStopped: !!credentialStopReason });
-  const { exitedClean, result: runResult, selfInterrupted } = outcome;
+    // ─── Drain + finish ───────────────────────────────────────────────────────
+    // The agent has exited; hold the lease until its app-server group has too.
+    await credentialRun.releaseAfterProcessGroups();
 
-  // When the run failed, pass an error detail so the server surfaces a useful
-  // message instead of the generic "Agent execution failed" fallback. Prefer
-  // the in-stream terminal error (CC relays API/rate-limit errors here while
-  // exiting 0, so stderr is empty), then the upload failure (a clean agent whose
-  // output never landed leaves nothing on stderr either), then the stderr tail.
-  // Trim to the last 1 KB — the tail is most informative and keeps the tRPC
-  // payload small.
-  const stderrTail = result.stderrContent.trim();
-  const errorDetail =
-    credentialStopReason || result.terminalErrorMessage || ingestErrorMessage || stderrTail;
-  // The adapter's in-stream classification (overloaded / rate_limit) already
-  // carries the structured status-guide body — forward it verbatim instead of
-  // re-deriving from the flattened message via the process-only classifier,
-  // which would drop `agentType`/`code` and demote the client UI to the
-  // generic error card.
-  const finishError =
-    result.cancelled || exitedClean || selfInterrupted
-      ? undefined
-      : result.terminalErrorData && !credentialStopReason
-        ? {
-            body: { ...result.terminalErrorData },
-            message: String(result.terminalErrorData.message ?? errorDetail ?? ''),
-            type: 'AgentRuntimeError',
-          }
-        : errorDetail
-          ? buildFinishError(errorTail(sink, errorDetail), 'AgentRuntimeError')
-          : undefined;
+    const { code, signal, sessionId } = result;
 
-  // Close the local trace for EVERY run — the outcome is derived above from the
-  // same signals the server finish uses, so a standalone run records the same
-  // completion reason a server-ingest one does. Runs before the sink so a
-  // failing server call still leaves a complete snapshot on disk.
-  await traceRecorder.finalize({ error: finishError, result: runResult });
-  let finishDeliveryFailed = false;
+    // Why the run failed to upload, when it did. `sawTerminalError`/stderr stay
+    // ahead of it: those explain a failing agent, while this explains an agent
+    // that worked and lost its output — the least obvious of the three, and the
+    // only one with no other trace in the conversation.
+    let ingestErrorMessage: string | undefined;
 
-  if (serverIngester && sink) {
-    try {
-      await sink.finish({
-        error: finishError,
-        resumeSessionInvalidated: first.resumeNotFound || undefined,
-        result: runResult,
-        sessionId,
-      });
-    } catch (err) {
-      finishDeliveryFailed = true;
-      log.error('Failed to send heteroFinish:', err instanceof Error ? err.message : String(err));
+    if (serverIngester && sink) {
+      operationHeartbeat?.stop();
+      try {
+        await serverIngester.drain();
+      } catch (err) {
+        ingestErrorMessage = err instanceof Error ? err.message : String(err);
+        log.error('Failed to flush events to server:', ingestErrorMessage);
+        result = { ...result, ingestError: true };
+      }
     }
-  }
-  // Only now: the drain and the finish receipt above both authenticate with the
-  // operation token, and either can sit in retries long enough for it to expire.
-  operationTokenRenewal?.stop();
 
-  await disposeInterventionRelay();
+    const outcome = resolveRunOutcome({ ...result, credentialStopped: !!credentialStopReason });
+    const { exitedClean, result: runResult, selfInterrupted } = outcome;
 
-  if (code !== null) {
-    const hasRunError =
-      finishDeliveryFailed ||
-      result.ingestError ||
-      !!credentialStopReason ||
-      (!result.cancelled && result.sawTerminalError);
-    process.exit(hasRunError ? 1 : selfInterrupted ? 0 : code);
+    // When the run failed, pass an error detail so the server surfaces a useful
+    // message instead of the generic "Agent execution failed" fallback. Prefer
+    // the in-stream terminal error (CC relays API/rate-limit errors here while
+    // exiting 0, so stderr is empty), then the upload failure (a clean agent whose
+    // output never landed leaves nothing on stderr either), then the stderr tail.
+    // Trim to the last 1 KB — the tail is most informative and keeps the tRPC
+    // payload small.
+    const stderrTail = result.stderrContent.trim();
+    const errorDetail =
+      credentialStopReason || result.terminalErrorMessage || ingestErrorMessage || stderrTail;
+    // The adapter's in-stream classification (overloaded / rate_limit) already
+    // carries the structured status-guide body — forward it verbatim instead of
+    // re-deriving from the flattened message via the process-only classifier,
+    // which would drop `agentType`/`code` and demote the client UI to the
+    // generic error card.
+    const finishError =
+      result.cancelled || exitedClean || selfInterrupted
+        ? undefined
+        : result.terminalErrorData && !credentialStopReason
+          ? {
+              body: { ...result.terminalErrorData },
+              message: String(result.terminalErrorData.message ?? errorDetail ?? ''),
+              type: 'AgentRuntimeError',
+            }
+          : errorDetail
+            ? buildFinishError(errorTail(sink, errorDetail), 'AgentRuntimeError')
+            : undefined;
+
+    // Close the local trace for EVERY run — the outcome is derived above from the
+    // same signals the server finish uses, so a standalone run records the same
+    // completion reason a server-ingest one does. Runs before the sink so a
+    // failing server call still leaves a complete snapshot on disk.
+    await traceRecorder.finalize({ error: finishError, result: runResult });
+    let finishDeliveryFailed = false;
+
+    if (serverIngester && sink) {
+      try {
+        await sink.finish({
+          error: finishError,
+          resumeSessionInvalidated: first.resumeNotFound || undefined,
+          result: runResult,
+          sessionId,
+        });
+      } catch (err) {
+        finishDeliveryFailed = true;
+        log.error('Failed to send heteroFinish:', err instanceof Error ? err.message : String(err));
+      }
+    }
+    // Only now: the drain and the finish receipt above both authenticate with the
+    // operation token, and either can sit in retries long enough for it to expire.
+    operationTokenRenewal?.stop();
+
+    // Tear down the AskUserQuestion MCP before reporting the terminal code.
+    await askMcpLifecycle.dispose();
+
+    if (code !== null) {
+      const hasRunError =
+        finishDeliveryFailed ||
+        result.ingestError ||
+        !!credentialStopReason ||
+        (!result.cancelled && result.sawTerminalError);
+      process.exit(hasRunError ? 1 : selfInterrupted ? 0 : code);
+    }
+    if (signal === 'SIGINT') process.exit(130);
+    if (signal === 'SIGTERM') process.exit(143);
+    if (signal === 'SIGKILL') process.exit(137);
+    process.exit(1);
+  } catch (error) {
+    await askMcpLifecycle.dispose();
+    throw error;
   }
-  if (signal === 'SIGINT') process.exit(130);
-  if (signal === 'SIGTERM') process.exit(143);
-  if (signal === 'SIGKILL') process.exit(137);
-  process.exit(1);
 };
 
 export function registerHeteroCommand(program: Command) {
@@ -1089,5 +1211,7 @@ export function registerHeteroCommand(program: Command) {
       '--raw-dump <dir>',
       'Persist the agent process RAW stdout/stderr (pre-adapter stream-json) under <dir>/<timestamp>-<operationId>/ for debugging. Each spawn attempt writes its own .stdout.jsonl / .stderr.log. Best-effort; never affects the run.',
     )
-    .action(exec);
+    .action((options: ExecOptions) =>
+      withHeteroMcpLifecycle((lifecycle) => exec(options, lifecycle)),
+    );
 }

@@ -1,9 +1,10 @@
 import { INBOX_SESSION_ID } from '@lobechat/const';
-import { and, count, desc, eq, gte, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, isNull, lte, notExists, or, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
 import {
   agentDocuments,
+  agentOperations,
   agents,
   documents,
   messagePlugins,
@@ -22,6 +23,7 @@ const parseAggregateTimestamp = (value: Date | string) =>
 
 export interface ListAgentSignalTopicActivityOptions {
   agentId: string;
+  expertiseOnly?: boolean;
   limit: number;
   windowEnd: Date;
   windowStart: Date;
@@ -77,9 +79,24 @@ export interface AgentSignalRelevantMemoryRow {
   updatedAt: Date;
 }
 
+// Keep each failed call paired with its own target. Grouped sampleArgs can include successes.
+const parseFailedCalls = (rows: { args: string | null; messageId: string }[] | null) =>
+  (rows ?? []).map(({ args, messageId }) => {
+    try {
+      const target: unknown = args && JSON.parse(args)?.skillDocumentId;
+      if (typeof target === 'string' && target.length > 0 && target.length <= 256) {
+        return { messageId, skillDocumentId: target };
+      }
+    } catch {
+      // Truncated or invalid arguments cannot establish a skill link.
+    }
+    return { messageId };
+  });
+
 export interface AgentSignalToolActivityRow {
   apiName: string | null;
   failedCount: number;
+  failures: ReturnType<typeof parseFailedCalls>;
   firstUsedAt: Date | null;
   identifier: string | null;
   lastUsedAt: Date | null;
@@ -166,6 +183,10 @@ export class AgentSignalReviewContextModel {
           sql<number>`COUNT(${messagePlugins.id}) FILTER (WHERE ${messagePlugins.error} IS NOT NULL)`.mapWith(
             Number,
           ),
+        failures: sql`to_jsonb((array_agg(
+          jsonb_build_object('messageId', ${messages.id}, 'args', left(${messagePlugins.arguments}, 32768))
+          ORDER BY ${messages.createdAt} DESC, ${messages.id}
+        ) FILTER (WHERE ${messagePlugins.error} IS NOT NULL))[1:10])`.mapWith(parseFailedCalls),
         firstUsedAt: sql<Date>`MIN(${messages.createdAt})`.mapWith(parseAggregateTimestamp),
         identifier: messagePlugins.identifier,
         lastUsedAt: sql<Date>`MAX(${messages.createdAt})`.mapWith(parseAggregateTimestamp),
@@ -299,6 +320,26 @@ export class AgentSignalReviewContextModel {
       .where(
         and(
           this.ws(messages),
+          // 专业经验只读取主线。排除独立夜审话题，避免系统提示被当作用户反馈。
+          options.expertiseOnly
+            ? and(
+                isNull(messages.threadId),
+                notTrashed(messages.isDeleted),
+                notExists(
+                  this.db
+                    .select({ id: agentOperations.id })
+                    .from(agentOperations)
+                    .where(
+                      and(
+                        this.ws(agentOperations),
+                        eq(agentOperations.topicId, topics.id),
+                        isNull(agentOperations.threadId),
+                        sql`${agentOperations.metadata} #>> '{agentSignal,kind}' = 'nightly-review'`,
+                      ),
+                    ),
+                ),
+              )
+            : undefined,
           eq(effectiveAgentId, options.agentId),
           gte(messages.createdAt, options.windowStart),
           lte(messages.createdAt, options.windowEnd),

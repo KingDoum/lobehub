@@ -392,9 +392,14 @@ describe('CodexThreadSession', () => {
     LOBEHUB_OPERATION_ID: operationId,
     LOBEHUB_TOPIC_ID: 'topic',
   });
-  const runWithProvenance = (session: CodexThreadSession, operationId: string) =>
+  const runWithProvenance = (
+    session: CodexThreadSession,
+    operationId: string,
+    mcpServerUrl?: string,
+  ) =>
     session.run({
       input: [{ text: 'hello', text_elements: [], type: 'text' }],
+      ...(mcpServerUrl === undefined ? {} : { mcpServerUrl }),
       onRawMessage: () => {},
       operationId,
       provenance: provenance(operationId),
@@ -446,6 +451,27 @@ describe('CodexThreadSession', () => {
       });
       expect(harness.registeredResumeParams()).toMatchObject({
         config: { shell_environment_policy: { set: { LOBEHUB_OPERATION_ID: 'new' } } },
+      });
+    } finally {
+      session.close();
+    }
+  });
+
+  it('rotates the operation-scoped lobe_cc MCP endpoint on resumed threads', async () => {
+    const harness = createClientHarness();
+    const { session } = createSession(harness);
+
+    try {
+      await runWithProvenance(session, 'op-a', 'http://127.0.0.1:1/mcp?op=op-a');
+      await runWithProvenance(session, 'op-b', 'http://127.0.0.1:1/mcp?op=op-b');
+
+      const start = harness.requests.find(({ method }) => method === 'thread/start');
+      const resume = harness.requests.findLast(({ method }) => method === 'thread/resume');
+      expect(start?.params).toMatchObject({
+        config: { 'mcp_servers.lobe_cc.url': 'http://127.0.0.1:1/mcp?op=op-a' },
+      });
+      expect(resume?.params).toMatchObject({
+        config: { 'mcp_servers.lobe_cc.url': 'http://127.0.0.1:1/mcp?op=op-b' },
       });
     } finally {
       session.close();

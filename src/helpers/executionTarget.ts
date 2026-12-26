@@ -569,6 +569,13 @@ export const executionPlanToManifestExecutionEnv = (
 export interface ResolveExecutionPlanParams {
   agencyConfig: LobeAgentAgencyConfig | undefined;
   /**
+   * Whether the caller is a first-party native Agent allowed to choose a new
+   * device at a later model step. Only an unpinned `auto` run uses this:
+   * explicit device picks, fixed workspace policies, visitors and bots keep
+   * their existing locked semantics.
+   */
+  allowDeviceSwitching?: boolean;
+  /**
    * Verdict of `resolveDeviceAccessPolicy` — `false` (e.g. an external bot
    * sender) kills device routing entirely but does NOT block the sandbox.
    * Defaults to `true` (first-party callers).
@@ -685,6 +692,7 @@ export interface ResolveExecutionPlanParams {
 export const resolveExecutionPlan = (params: ResolveExecutionPlanParams): ExecutionPlan => {
   const {
     agencyConfig,
+    allowDeviceSwitching,
     canUseDevice = true,
     chatConfig,
     clientExecutionAvailable,
@@ -788,23 +796,56 @@ export const resolveExecutionPlan = (params: ResolveExecutionPlanParams): Execut
   // requestedDeviceId may force device routing over a non-device stored target;
   // keep `auto` / `local` distinct, everything else collapses to `device`.
   const effectiveTarget = target === 'local' ? 'local' : target === 'auto' ? 'auto' : 'device';
+  const deviceSwitching =
+    allowDeviceSwitching &&
+    effectiveTarget === 'auto' &&
+    !effectiveRequestedDeviceId &&
+    !isFixedSelection
+      ? ({ deviceSwitching: 'allowed' } as const)
+      : {};
 
   const isOnline = (deviceId: string) => !!onlineDeviceIds?.includes(deviceId);
   if (boundDeviceId && !isOnline(boundDeviceId) && wakeableDeviceIds?.includes(boundDeviceId)) {
-    return { deviceId: boundDeviceId, kind: 'device-wakeable', target: effectiveTarget };
+    return {
+      deviceId: boundDeviceId,
+      kind: 'device-wakeable',
+      target: effectiveTarget,
+      ...deviceSwitching,
+    };
   }
 
   // No online info: trust the binding (the gateway errors on dispatch if the
   // device is offline). No auto-activation without visibility.
   if (!onlineDeviceIds) {
-    if (boundDeviceId) return { deviceId: boundDeviceId, kind: 'device', target: effectiveTarget };
-    return { kind: 'device-unrouted', reason: 'no-bound-device', target: effectiveTarget };
+    if (boundDeviceId)
+      return {
+        deviceId: boundDeviceId,
+        kind: 'device',
+        target: effectiveTarget,
+        ...deviceSwitching,
+      };
+    return {
+      kind: 'device-unrouted',
+      reason: 'no-bound-device',
+      target: effectiveTarget,
+      ...deviceSwitching,
+    };
   }
 
   if (boundDeviceId) {
     return onlineDeviceIds.includes(boundDeviceId)
-      ? { deviceId: boundDeviceId, kind: 'device', target: effectiveTarget }
-      : { kind: 'device-unrouted', reason: 'bound-device-offline', target: effectiveTarget };
+      ? {
+          deviceId: boundDeviceId,
+          kind: 'device',
+          target: effectiveTarget,
+          ...deviceSwitching,
+        }
+      : {
+          kind: 'device-unrouted',
+          reason: 'bound-device-offline',
+          target: effectiveTarget,
+          ...deviceSwitching,
+        };
   }
 
   // Unbound. Auto-activation — picking a device the user never selected — is
@@ -814,19 +855,35 @@ export const resolveExecutionPlan = (params: ResolveExecutionPlanParams): Execut
   // remote-device tool.
   if (target === 'auto') {
     if (sourceDeviceId && onlineDeviceIds.includes(sourceDeviceId)) {
-      return { deviceId: sourceDeviceId, kind: 'device', target: effectiveTarget };
+      return {
+        deviceId: sourceDeviceId,
+        kind: 'device',
+        target: effectiveTarget,
+        ...deviceSwitching,
+      };
     }
     if (onlineDeviceIds.length === 1) {
-      return { deviceId: onlineDeviceIds[0], kind: 'device', target: effectiveTarget };
+      return {
+        deviceId: onlineDeviceIds[0],
+        kind: 'device',
+        target: effectiveTarget,
+        ...deviceSwitching,
+      };
     }
     return {
       kind: 'device-unrouted',
       reason: onlineDeviceIds.length === 0 ? 'no-online-device' : 'ambiguous-online-devices',
       target: effectiveTarget,
+      ...deviceSwitching,
     };
   }
 
   // `local` / `device` with nothing bound: never auto-grab a device — stay
   // unrouted until the user binds/requests one (or switches to `auto`).
-  return { kind: 'device-unrouted', reason: 'no-bound-device', target: effectiveTarget };
+  return {
+    kind: 'device-unrouted',
+    reason: 'no-bound-device',
+    target: effectiveTarget,
+    ...deviceSwitching,
+  };
 };

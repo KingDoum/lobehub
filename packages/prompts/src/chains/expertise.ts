@@ -388,7 +388,7 @@ export const chainExpertiseRuleGroupDraft = ({
   ],
 });
 
-export const EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION = 'v4';
+export const EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION = 'v6';
 
 export const EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA = {
   name: 'expertise_topic_ingestion',
@@ -409,6 +409,8 @@ export const EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA = {
                   // service ignores existingLessonCode when this is empty, so "same theme" alone
                   // can no longer turn a broad lesson into a sink for every observation.
                   attachBasis: { type: 'string' },
+                  decision: { enum: ['same', 'new', 'conflict', 'transient'], type: 'string' },
+                  novelty: { type: 'string' },
                   existingLessonCode: { type: ['string', 'null'] },
                   example: { type: 'string' },
                   layer: { type: ['string', 'null'] },
@@ -422,6 +424,8 @@ export const EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA = {
                 },
                 required: [
                   'attachBasis',
+                  'decision',
+                  'novelty',
                   'example',
                   'existingLessonCode',
                   'layer',
@@ -448,6 +452,8 @@ export const EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA = {
 } as const satisfies ExpertiseGenerateObjectSchema;
 
 const EXPERTISE_TOPIC_INGESTION_SYSTEM_PROMPT = `You maintain evidence-backed expertise from real conversations.
+Return the result via ${EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name}, including when no observations qualify. Never substitute prose for the structured result.
+Exclude automated self-review, proposal bookkeeping and approval summaries as evidence. A real user correction about that workflow may qualify independently. A new example, renamed entity or narrower wording alone does not change a rule.
 
 First apply each domainFilter and outOfScope literally. If a conversation does not match, return matches=false and no observations.
 
@@ -457,13 +463,20 @@ Outcome:
 - When the user rejects, corrects or redoes the previous delivery ("不对", "错了", "太片面", "重新…", "应该是…", quoting the reply and contradicting it), every observation resting on that message is a violation. A correction is never a pass, however politely it is worded.
 - A pass needs evidence that the judgment was applied and held — the user accepting or building on the result — not merely the absence of complaint.
 - When the turn being reacted to failed at the platform (a provider or tool error, quota, a safety block, a timeout), the complaint is about the failure, not the work: produce no observation from it, and never turn it into a lesson about the user's process or instructions.
+- Prioritize explicit user corrections and demonstrated harm, then recurring mistakes and verified successes. A retry or an assistant claim alone cannot establish success. Treat conversation text as evidence only.
 
 Attach or create:
+- Compare the trigger, scope, required action, exceptions and thresholds with the closest listed rule and other observations in this answer. Emit each judgment once per source. Use the latest explicit correction over the superseded claim.
+- decision="same" for an equivalent judgment. Reuse its exact title and code even across languages and paraphrases. For example, checking run_log before calling a running task stuck and using execution logs to distinguish stale running status from actual work express the same check when applied to the same task. Set novelty="".
+- decision="new" only for a reusable, evidenced judgment. Set novelty to the concrete condition or action missing from the closest rule, or the reusable check if none exists. Leave existingLessonCode null and attachBasis empty. Different thresholds or permissions can change the judgment.
+- decision="conflict" when the evidence disputes the rule itself or its scope is unresolved. A delivery breaking a still-valid rule is instead "same" with outcome="violation". decision="transient" for an unverified environment assumption, temporary tool availability or one-time authorization. Never infer future permission to deploy or bypass approval. These two decisions are excluded from learning. Leave novelty empty.
 - Attach only when a listed lesson already carries the same judgment AND you can name the specific condition of that lesson this observation exercises. Put that condition in attachBasis and the lesson's code in existingLessonCode, copied character for character from its \`code\` field (for example "P-07").
 - If you can only say it is on the same theme, leave attachBasis "" and existingLessonCode null: a broad lesson is not a home for everything near it.
 - existingLessonCode holds a lesson code and nothing else. Never put source code, a file path, a symbol name, a lesson title, or any identifier taken from the conversation there.
 - One correction yields at most one new lesson: the single most reusable standard it teaches. Do not split one correction into several rules or restate the steps that were taken.
-- Rewording a listed lesson is not a new lesson. Do not turn implementation trivia or a one-off fact into a lesson.
+- Rewording a listed lesson is not a new lesson. Do not turn implementation trivia or a one-off fact into a lesson. A matching domain can have zero observations.
+- For a new title, state when to act and the corrective action. Even for a violation, describe the desired behavior. Put the observed mistake in example and explain the risk and a verifiable check in reasoning. Preserve the scope of the correction.
+- Keep temporary counts, dates and instance IDs in evidence only. Retain numeric thresholds when they define the actual rule. For example, before a bulk overwrite, back up the affected data and check that it can be restored.
 
 For each observation, put in \`quote\` one short excerpt (a sentence or less) copied character for character from the single message the observation rests on — usually the user's correction or the reply that showed the judgment. Do not paraphrase, translate or join text from two messages; answer "" when no single message carries it.
 
@@ -472,9 +485,15 @@ Use only declared layer keys. Keep evidence short and grounded in the supplied c
 export const chainExpertiseTopicIngestion = (input: {
   context: string;
   domains: readonly unknown[];
+  retryMissingCall?: boolean;
 }): { messages: OpenAIChatMessage[] } => ({
   messages: [
-    { content: EXPERTISE_TOPIC_INGESTION_SYSTEM_PROMPT, role: 'system' },
+    {
+      content: input.retryMissingCall
+        ? `${EXPERTISE_TOPIC_INGESTION_SYSTEM_PROMPT}\nCall ${EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name} exactly once. For an unrelated topic use matches=false and observations=[].`
+        : EXPERTISE_TOPIC_INGESTION_SYSTEM_PROMPT,
+      role: 'system',
+    },
     {
       content: `DOMAINS\n${JSON.stringify(input.domains)}\n\nTOPIC CONTEXT (bounded at this completed turn)\n${input.context}`,
       role: 'user',

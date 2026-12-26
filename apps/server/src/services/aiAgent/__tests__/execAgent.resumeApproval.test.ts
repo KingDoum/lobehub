@@ -260,6 +260,13 @@ describe('AiAgentService.execAgent - resumeApproval', () => {
     arguments: '{"command":"echo"}',
     identifier: 'lobe-local-system',
     intervention: { status: 'pending' },
+    state: {
+      deviceBinding: {
+        deviceId: 'nas',
+        deviceScope: 'personal' as const,
+        workingDirectory: '/vol1/1000/docker',
+      },
+    },
     toolCallId: 'call_xyz',
     type: 'builtin',
   };
@@ -334,6 +341,17 @@ describe('AiAgentService.execAgent - resumeApproval', () => {
     );
 
     it('persists intervention=approved and seeds initialContext for human_approved_tool', async () => {
+      mockFindMessagePlugin.mockResolvedValue({
+        ...pendingToolPlugin,
+        state: {
+          deviceBinding: {
+            deviceId: 'nas',
+            deviceScope: 'personal',
+            workingDirectory: '/vol1/1000/docker',
+          },
+        },
+      });
+
       await service.execAgent({
         ...baseParams,
         resumeApproval: approvedResumeInput(),
@@ -362,6 +380,11 @@ describe('AiAgentService.execAgent - resumeApproval', () => {
               approvedToolCall: expect.objectContaining({
                 apiName: 'runCommand',
                 arguments: '{"command":"echo"}',
+                deviceBinding: {
+                  deviceId: 'nas',
+                  deviceScope: 'personal',
+                  workingDirectory: '/vol1/1000/docker',
+                },
                 id: 'call_xyz',
                 identifier: 'lobe-local-system',
               }),
@@ -396,14 +419,28 @@ describe('AiAgentService.execAgent - resumeApproval', () => {
     });
 
     it('retires the authoritative parked operation only after scheduling its continuation', async () => {
-      mockFindMessagePlugin.mockResolvedValue({
+      mockFindMessagePlugin.mockImplementation(async (messageId: string) => ({
         ...pendingToolPlugin,
         intervention: {
           batchId: 'batch-parked',
           operationId: 'op-parked',
           status: 'pending',
         },
-      });
+        state: {
+          deviceBinding:
+            messageId === 'tool-msg-1'
+              ? {
+                  deviceId: 'nas',
+                  deviceScope: 'personal',
+                  workingDirectory: '/vol1/1000/docker',
+                }
+              : {
+                  deviceId: 'work',
+                  deviceScope: 'workspace',
+                  workingDirectory: '/srv/work',
+                },
+        },
+      }));
       mockFindOperationById.mockResolvedValue({
         id: 'op-parked',
         status: 'waiting_for_human',
@@ -569,7 +606,13 @@ describe('AiAgentService.execAgent - resumeApproval', () => {
         id: 'tool-msg-1',
         intervention: { status: 'pending' },
         pluginError: null,
-        pluginState: null,
+        pluginState: {
+          deviceBinding: {
+            deviceId: 'nas',
+            deviceScope: 'personal',
+            workingDirectory: '/vol1/1000/docker',
+          },
+        },
         replacePluginState: true,
       },
     ]);
@@ -1010,6 +1053,55 @@ describe('AiAgentService.execAgent - resumeApproval', () => {
         }),
       ).rejects.toThrow(/toolCallId mismatch/);
     });
+
+    it.each([
+      [
+        'single',
+        {
+          resumeApproval: approvedResumeInput(),
+        },
+      ],
+      [
+        'batch',
+        {
+          resumeApprovals: [
+            {
+              decision: 'approved' as const,
+              parentMessageId: 'tool-msg-1',
+              toolCallId: 'call_xyz',
+            },
+            {
+              decision: 'approved' as const,
+              parentMessageId: 'tool-msg-2',
+              toolCallId: 'call_xyz',
+            },
+          ],
+        },
+      ],
+    ])(
+      'blocks %s approval recovery when a device call has no trusted binding',
+      async (format, request) => {
+        mockFindById.mockImplementation(async (id: string) => ({
+          ...pendingToolMessage,
+          id,
+          parentId: 'assistant-1',
+        }));
+        mockFindMessagePlugin.mockResolvedValue({
+          ...pendingToolPlugin,
+          state: undefined,
+        });
+
+        await expect(
+          service.execAgent({
+            ...baseParams,
+            ...request,
+          }),
+        ).rejects.toThrow(/trusted device binding/);
+
+        expect(mockResolveHumanApproval).not.toHaveBeenCalled();
+        expect(mockCreateOperation).not.toHaveBeenCalled();
+      },
+    );
 
     it('throws when no plugin row exists for the target message', async () => {
       mockFindMessagePlugin.mockResolvedValue(undefined);

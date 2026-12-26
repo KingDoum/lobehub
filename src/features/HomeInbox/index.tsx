@@ -1,4 +1,5 @@
-import { ActionIcon, createStaticStyles, cx, Flexbox } from '@lobehub/ui';
+import type { DesktopPetStatus } from '@lobechat/types';
+import { ActionIcon, Button, createStaticStyles, cx, Flexbox, Text } from '@lobehub/ui';
 import dayjs from 'dayjs';
 import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
 import { Fragment, memo, type ReactNode, useLayoutEffect, useMemo, useState } from 'react';
@@ -9,15 +10,30 @@ import {
   useHomeUsageWidgetActive,
 } from '@/business/client/features/HomeUsageWidget';
 import AsyncError from '@/components/AsyncError';
+import { ExecutionListView, ExecutionMetrics } from '@/features/Autonomy';
+import {
+  distinctApprovals,
+  executionSection,
+  executionTitle,
+} from '@/features/Autonomy/presentation';
+import { ReminderMute } from '@/features/Autonomy/ReminderMute';
+import { useActivityMute } from '@/features/Autonomy/useActivityMute';
+import { useExecutions } from '@/features/Autonomy/useExecutions';
+import { useReminderMute } from '@/features/Autonomy/useReminderMute';
+import { ChannelProposalCard } from '@/features/Channels/ChannelProposalCard';
+import { useChannelProposals } from '@/features/Channels/useChannelProposals';
+import { useChannelsEnabled } from '@/features/Channels/useChannelsEnabled';
 import { BriefCardSkeleton } from '@/features/DailyBrief/BriefCardSkeleton';
 import GroupBlock from '@/features/Home/components/GroupBlock';
 import { homeType } from '@/features/Home/components/homeType';
 import RailCard from '@/features/Home/components/RailCard';
 import { useHomeSpacing } from '@/features/Home/homeDensity';
 import Recommendations, { useRecommendationsVisible } from '@/features/Recommendations';
+import { useClientDataSWR } from '@/libs/swr';
 // Direct module import, not the feature barrel: home must not pull the whole
 // acceptance workspace into its chunk for one hook.
 import { useCacheScope } from '@/libs/swr/useCacheScope';
+import { channelService } from '@/services/channel';
 import { useBriefStore } from '@/store/brief';
 import { briefListSelectors, briefNewsSelectors } from '@/store/brief/selectors';
 import { useGlobalStore } from '@/store/global';
@@ -36,13 +52,16 @@ import MarkAllReadButton from './MarkAllReadButton';
 import NeedsYouRailCard from './NeedsYouRailCard';
 import { resolveShownNewsOffset, shouldShowNewsItemTime } from './newsDayOffset';
 import NewsList from './NewsList';
+import PendingDecisionRailCard from './PendingDecisionRailCard';
 import { type RailContentState, resolveRailContentState } from './railContentState';
 import { ownsRailSections } from './railSectionPlacement';
 import RunningTasksCard from './RunningTasksCard';
 import { filterMyInboxTopics } from './scopeTogglePlacement';
 import { arrangeDayNews, splitBriefs } from './splitBriefs';
+import { ThreadInboxCard } from './ThreadInboxCard';
 import UnreadTopicList from './UnreadTopicList';
 import { useHomeInboxTopics } from './useHomeInboxTopics';
+import { usePendingDecisionList } from './usePendingDecisionList';
 
 const styles = createStaticStyles(({ css }) => ({
   subtitle: css`
@@ -122,6 +141,7 @@ interface HomeInboxProps {
    * news) fold into this column instead of disappearing with it.
    */
   inlineRail?: boolean;
+  live?: DesktopPetStatus;
   /**
    * Rail only: told whether the rail is still loading, settled empty, or shows a
    * card, so the page can hand its space to the main column without guessing
@@ -144,6 +164,7 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   const isMain = variant === 'main';
   const showRailSections = ownsRailSections({ inlineRail, variant });
   const { t } = useTranslation('home');
+  const { t: tChannel } = useTranslation('channel');
   const { contentGap } = useDensityTokens();
   const { blockGap } = useHomeSpacing();
   const { t: tCommon } = useTranslation('common');
@@ -213,8 +234,49 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   const updateSystemStatus = useGlobalStore((s) => s.updateSystemStatus);
 
   const topics = useHomeInboxTopics(isLogin);
+  const channelsEnabled = useChannelsEnabled();
+  const channelProposals = useChannelProposals({
+    enabled: isLogin === true && channelsEnabled && !hideNeedsYou && !isRail,
+  });
+  const threadInbox = useClientDataSWR<Awaited<ReturnType<typeof channelService.threadInbox>>>(
+    isLogin && myId && channelsEnabled && !hideNeedsYou && !isRail
+      ? ['channel/threadInbox', myId, channelProposals.workspaceId]
+      : null,
+    channelService.threadInbox,
+    { refreshInterval: 15000, revalidateOnFocus: true, revalidateOnReconnect: true },
+  );
+  const notices = threadInbox.data ?? [];
+
   const recommendationsVisible = useRecommendationsVisible();
   const hiddenWidgets = useGlobalStore(systemStatusSelectors.hiddenHomeWidgets);
+
+  const showHistory = useGlobalStore((s) => s.status.homeShowExecutionHistory === true);
+  const showPendingDecisions =
+    isLogin === true && showRailSections && !hiddenWidgets.includes('pendingDecisions');
+  const showAutonomy = isLogin === true && showRailSections && !hiddenWidgets.includes('autonomy');
+  const showExecutions = showPendingDecisions || showAutonomy;
+  const executions = useExecutions(showExecutions);
+  const items = showExecutions ? (executions.data?.items ?? []) : [];
+  const [autonomyCollapsed, setAutonomyCollapsed] = useState(true);
+  const [decisionsCollapsed, setDecisionsCollapsed] = useState(true);
+  const decisions = showPendingDecisions ? distinctApprovals(items) : [];
+  const {
+    visible: activity,
+    hidden: ignored,
+    update: muteActivity,
+  } = useActivityMute(
+    cacheScope,
+    showAutonomy
+      ? items.filter(({ state }) => executionSection(state, showHistory) === 'autonomy')
+      : [],
+  );
+  const executionError = showExecutions && executions.error;
+  const refreshExecutions = () => void executions.mutate();
+  const pendingDecisionList = usePendingDecisionList(showPendingDecisions, cacheScope, showHistory);
+  const reminders = useReminderMute(cacheScope);
+  const pending = pendingDecisionList.data;
+  const actionableCount = (pending?.actionableCount ?? 0) + decisions.length;
+  const hasDecisions = showPendingDecisions && Boolean(pendingDecisionList.defaultView);
 
   // Business-slot widget: `enabled` false while it's toggled off or its column
   // isn't on the page, so the slot implementation can skip its fetches.
@@ -247,6 +309,19 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
 
   const blockState = resolveInboxBlockState({
     hasError: Boolean(briefsSWR.error),
+    hasProposalContent:
+      Boolean(executionError) ||
+      decisions.length > 0 ||
+      activity.length + ignored.length > 0 ||
+      hasDecisions ||
+      Boolean(showPendingDecisions && pendingDecisionList.error) ||
+      (channelsEnabled &&
+        Boolean(
+          notices.length ||
+          threadInbox.error ||
+          channelProposals.proposals.length ||
+          channelProposals.error,
+        )),
     hiddenWidgets,
     hideNeedsYou,
     isBriefsInit,
@@ -254,6 +329,15 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
     isMain,
   });
 
+  const channelProposalError = channelsEnabled ? channelProposals.error : undefined;
+  const needsYouCount = needsYou.length + channelProposals.proposals.length + notices.length;
+  const proposalCards = channelProposals.proposals.map((proposal) => (
+    <ChannelProposalCard
+      key={proposal.id}
+      proposal={proposal}
+      workspaceId={channelProposals.workspaceId}
+    />
+  ));
   // The brief feed is the primary content; a first-load failure blocks the whole
   // surface. No fabricated section heading — we don't know what's under it yet.
   if (blockState === 'error') {
@@ -281,6 +365,64 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   }
 
   const sections: InboxSection[] = [];
+  const needsYouNode = (
+    <Flexbox gap={contentGap}>
+      {channelProposalError && (
+        <AsyncError
+          error={channelProposalError}
+          variant={'inline'}
+          onRetry={() => void channelProposals.mutate()}
+        />
+      )}
+      {threadInbox.error && (
+        <AsyncError
+          error={threadInbox.error}
+          variant="inline"
+          onRetry={() => void threadInbox.mutate()}
+        />
+      )}
+      {notices.map((item) => (
+        <ThreadInboxCard
+          item={item}
+          key={item.id}
+          onHandled={() =>
+            void threadInbox.mutate((current) => current?.filter((row) => row.id !== item.id))
+          }
+        />
+      ))}
+      {proposalCards}
+      {channelProposals.loadMoreError && (
+        <AsyncError
+          error={channelProposals.loadMoreError}
+          variant={'inline'}
+          onRetry={() => void channelProposals.loadMore()}
+        />
+      )}
+      {channelProposals.hasMore && (
+        <Button
+          loading={channelProposals.isLoadingMore}
+          size={'small'}
+          onClick={() => void channelProposals.loadMore()}
+        >
+          {tChannel('proposal.loadMore')}
+        </Button>
+      )}
+      {!isBriefsInit && briefsSWR.error && !briefsSWR.isLoading && (
+        <AsyncError
+          error={briefsSWR.error}
+          variant="inline"
+          onRetry={() => void briefsSWR.mutate()}
+        />
+      )}
+      {!isBriefsInit && !briefsSWR.error && <BriefCardSkeleton />}
+
+      {needsYou.map((brief) => (
+        <InboxBriefCard brief={brief} key={brief.id} />
+      ))}
+    </Flexbox>
+  );
+  const needsYouRefreshing = briefsRefreshing || channelProposals.isValidating;
+  const hasNeedsYou = needsYouCount > 0 || Boolean(channelProposalError || threadInbox.error);
 
   // A goal feed failure must not be silent: without this the card just vanishes,
   // which is indistinguishable from having no open goals — the one reading a
@@ -298,6 +440,102 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
       ),
     });
 
+  // Pending decisions come before goals: they expire and block execution.
+  if (showPendingDecisions) {
+    if (pendingDecisionList.error) {
+      sections.push({
+        key: 'pendingDecisions-error',
+        label: t('inbox.pendingDecision.title'),
+        node: (
+          <AsyncError
+            error={pendingDecisionList.error}
+            variant={'inline'}
+            onRetry={() => void pendingDecisionList.mutate()}
+          />
+        ),
+      });
+    }
+    if (hasDecisions || decisions.length) {
+      sections.push({
+        collapsed: decisionsCollapsed,
+        onCollapsedChange: setDecisionsCollapsed,
+        count: reminders.until ? undefined : actionableCount || undefined,
+        key: 'pendingDecisions',
+        label: reminders.until
+          ? t('autonomy.later')
+          : actionableCount
+            ? t('inbox.pendingDecision.title')
+            : pending?.unresolvedCount
+              ? t('inbox.pendingDecision.tabs.unresolved')
+              : t('inbox.pendingDecision.tabs.results'),
+        node: (
+          <Flexbox gap={8}>
+            <ReminderMute {...reminders} />
+            <ExecutionListView
+              bulk={!executionError}
+              items={decisions}
+              refresh={refreshExecutions}
+            />
+            {hasDecisions && (
+              <PendingDecisionRailCard
+                key={cacheScope}
+                list={pendingDecisionList}
+                scope={cacheScope}
+              />
+            )}
+          </Flexbox>
+        ),
+      });
+    }
+  }
+
+  if (executionError)
+    sections.push({
+      key: showAutonomy ? 'autonomy-error' : 'pendingDecisions-execution-error',
+      label: showAutonomy ? t('autonomy.title') : t('inbox.pendingDecision.title'),
+      node: <AsyncError error={executionError} variant={'inline'} onRetry={refreshExecutions} />,
+    });
+  if (activity.length || ignored.length)
+    sections.push({
+      collapsed: autonomyCollapsed,
+      count: activity.length || undefined,
+      onCollapsedChange: setAutonomyCollapsed,
+      key: 'autonomy',
+      label: activity.length
+        ? t('autonomy.title')
+        : t('autonomy.ignored', { count: ignored.length }),
+      node: (
+        <Flexbox gap={6}>
+          {!!activity.length && (
+            <Button size="small" type="text" onClick={() => muteActivity(activity, 'ignore')}>
+              {t('autonomy.readAll')}
+            </Button>
+          )}
+          <ExecutionListView
+            items={activity}
+            refresh={refreshExecutions}
+            onMute={(item, period) => muteActivity([item], period)}
+          />
+          {!!ignored.length && (
+            <details>
+              <summary>{t('autonomy.ignored', { count: ignored.length })}</summary>
+              {ignored.map((item) => (
+                <Flexbox horizontal align="center" gap={4} key={item.id}>
+                  <Text ellipsis style={{ flex: 1 }}>
+                    {executionTitle(item.state.goal) || t('autonomy.task')}
+                  </Text>
+                  <Button size="small" onClick={() => muteActivity([item], 'resume')}>
+                    {t('autonomy.unmute')}
+                  </Button>
+                </Flexbox>
+              ))}
+            </details>
+          )}
+          <ExecutionMetrics items={items} />
+        </Flexbox>
+      ),
+    });
+
   // First: a goal is the longest-lived thing on the page, and the only one whose
   // absence from the rail leaves it with no home at all.
   if (goalEntries.length > 0)
@@ -311,30 +549,23 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
         updateSystemStatus({ homeGoalsCollapsed: next }, 'toggleHomeGoals'),
     });
 
-  if (!isMain && !hideNeedsYou && needsYou.length > 0)
-    sections.push(
-      // The rail paginates instead of stacking and owns its header. Keep the
-      // page-level scope control in that header alongside the pager.
-      isRail
-        ? {
-            key: 'needsYou',
-            node: <NeedsYouRailCard briefs={needsYou} />,
-            selfShelled: true,
-          }
-        : {
-            count: needsYou.length,
-            key: 'needsYou',
-            label: t('inbox.needsYou.title'),
-            loading: briefsRefreshing,
-            node: (
-              <Flexbox gap={contentGap}>
-                {needsYou.map((brief) => (
-                  <InboxBriefCard brief={brief} key={brief.id} />
-                ))}
-              </Flexbox>
-            ),
-          },
-    );
+  if (!isMain && !hideNeedsYou) {
+    if (isRail && needsYou.length > 0) {
+      sections.push({
+        key: 'needsYou',
+        node: <NeedsYouRailCard briefs={needsYou} />,
+        selfShelled: true,
+      });
+    } else if (!isRail && hasNeedsYou) {
+      sections.push({
+        count: needsYouCount || undefined,
+        key: 'needsYou',
+        label: t('inbox.needsYou.title'),
+        loading: needsYouRefreshing,
+        node: needsYouNode,
+      });
+    }
+  }
 
   // A topic-feed failure must not be silent: without this the unread / running
   // sections would just vanish and the inbox would look empty-but-fine.
@@ -360,34 +591,17 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
       ),
     });
 
-  if (isMain) {
-    if (briefsSWR.error && !isBriefsInit && !briefsSWR.isLoading) {
-      sections.push({
-        key: 'needsYou-error',
-        label: t('inbox.needsYou.title'),
-        node: (
-          <AsyncError
-            error={briefsSWR.error}
-            variant={'inline'}
-            onRetry={() => void briefsSWR.mutate()}
-          />
-        ),
-      });
-    } else if (!isBriefsInit) {
+  if (isMain && !hideNeedsYou) {
+    const waitingForProposals = channelsEnabled && !channelProposals.data && !channelProposalError;
+    if (!hasNeedsYou && (!isBriefsInit || waitingForProposals) && !briefsSWR.error) {
       sections.push({ key: 'needsYou-loading', node: <BriefCardSkeleton /> });
-    } else if (!hideNeedsYou && needsYou.length > 0) {
+    } else if (hasNeedsYou || (!isBriefsInit && briefsSWR.error)) {
       sections.push({
-        count: needsYou.length,
+        count: needsYouCount || undefined,
         key: 'needsYou',
         label: t('inbox.needsYou.title'),
-        loading: briefsRefreshing,
-        node: (
-          <Flexbox gap={contentGap}>
-            {needsYou.map((brief) => (
-              <InboxBriefCard brief={brief} key={brief.id} />
-            ))}
-          </Flexbox>
-        ),
+        loading: needsYouRefreshing,
+        node: needsYouNode,
       });
     }
   }
@@ -395,10 +609,14 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   // No title: the card already says "3 tasks running" on its own head. Keep
   // this in the main flow immediately before Recent topics; the rail is for
   // glanceable reports, not live work the user may want to open.
-  if (!hideRunning && !isRail && runningTopics.length > 0)
+  if (
+    !hideRunning &&
+    !isRail &&
+    (runningTopics.length || props.live?.topics.length || props.live?.channels?.length)
+  )
     sections.push({
       key: 'running',
-      node: <RunningTasksCard bare={isRail} running={runningTopics} />,
+      node: <RunningTasksCard bare={isRail} live={props.live} running={runningTopics} />,
     });
 
   // A first-load failure of the day feed must not make the whole section
@@ -496,6 +714,8 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
   // loading skeleton rather than collapse it and slide the page back when the
   // cards land.
   const railFeedsSettled =
+    (!showExecutions || Boolean(executions.data || executions.error)) &&
+    (!showPendingDecisions || Boolean(pendingDecisionList.data || pendingDecisionList.error)) &&
     (!showGoals || goals !== undefined || Boolean(goalsSWR.error)) &&
     (!showRailSections || Boolean(dayNews) || Boolean(newsSync.error));
   const railState = resolveRailContentState({
@@ -567,7 +787,7 @@ const HomeInbox = memo<HomeInboxProps>((props) => {
         }) => {
           if (selfShelled) return <Fragment key={key}>{node}</Fragment>;
 
-          if (isRail)
+          if (isRail || key === 'autonomy' || key === 'pendingDecisions')
             return (
               <RailCard
                 action={action}

@@ -181,3 +181,33 @@ describe('AgentSignalNightlyReviewWorkflow', () => {
     });
   });
 });
+
+describe('Downstash nightly delivery', () => {
+  it('uses plain JSON for every hop because Downstash cannot replay workflow steps', async () => {
+    vi.stubEnv('QSTASH_URL', 'http://downstash:8080/downstash');
+    try {
+      const page = {
+        job: 'bot-retro' as const,
+        pageSize: 50,
+        requestedAt: '2026-05-03T20:30:00.000Z',
+        targetLimit: 5,
+      };
+      const user = { createdAt: '2026-01-01T00:00:00.000Z', id: 'user-1' };
+      const batch = { ...page, users: [user] };
+      const execution = { ...page, user };
+
+      await AgentSignalNightlyReviewWorkflow.publishPaginateUsersEntry(page);
+      await AgentSignalNightlyReviewWorkflow.triggerPaginateUsers(batch);
+      await AgentSignalNightlyReviewWorkflow.triggerExecuteUser(execution);
+
+      expect(mocks.trigger).not.toHaveBeenCalled();
+      expect(mocks.publishJSON.mock.calls.map(([request]) => request.body)).toEqual([
+        page,
+        batch,
+        execution,
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});

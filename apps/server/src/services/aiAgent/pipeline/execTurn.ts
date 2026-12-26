@@ -30,6 +30,7 @@ import type { AgentDocumentsService } from '@/server/services/agentDocuments';
 import type { AgentRuntimeService } from '@/server/services/agentRuntime';
 import { getAbortError, throwIfAborted } from '@/server/services/agentRuntime/abort';
 import { scheduleAgentSpaceMigration } from '@/server/services/agentSpace';
+import { eligibleTrigger } from '@/server/services/autonomy/supervision/policy';
 import type { ComposioService } from '@/server/services/composio';
 import { DocumentService } from '@/server/services/document';
 import {
@@ -511,6 +512,26 @@ export const execAgentTurn = async (
       !(await deps.agentOperationModel.mergeMetadata(id, { mcpInvocationSources: sources }))
     )
       throw new Error('Could not persist MCP continuation identity');
+    if (process.env.AUTONOMY_ENABLED === '1' && approvalSourceOperationId && !shareGate) {
+      const sourceId = approvalSourceOperationId;
+      await import('@/server/services/autonomy/records')
+        .then(({ trackApproval }) =>
+          trackApproval(
+            deps.db,
+            { userId: deps.userId, workspaceId: deps.workspaceId },
+            topicId,
+            resolvedAgentId,
+            sourceId,
+            id,
+          ),
+        )
+        .catch(() => log('Autonomy approval tracking deferred'));
+    }
+    if (autonomy?.reconsider && turn.userMessageId)
+      await deps.agentOperationModel
+        .mergeMetadata(id, { autonomyCandidate: turn.userMessageId })
+        .catch(() => log('Autonomy candidate tracking skipped'));
+    await autonomy?.bind(id).catch(() => log('Unable to register autonomy execution'));
     await params.onOperationCreated?.(id);
   };
 
@@ -724,6 +745,61 @@ export const execAgentTurn = async (
     shareGate
   );
 
+  const source =
+    trigger === 'channel'
+      ? 'channel'
+      : trigger === 'task'
+        ? 'task'
+        : turn.projectId
+          ? 'project'
+          : 'chat';
+  const autonomy =
+    process.env.AUTONOMY_ENABLED === '1' &&
+    (turn.userMessageId || trigger === 'channel') &&
+    !shareGate &&
+    !effectiveResume &&
+    !apiKeyId &&
+    !externalOrigin &&
+    !webhookRouteGrant &&
+    !cronJobId &&
+    eligibleTrigger(trigger, hasOrchestration, taskId ?? appContext?.taskId)
+      ? await import('@/server/services/autonomy')
+          .then(({ prepare }) =>
+            prepare(
+              deps.db,
+              {
+                userId: deps.userId,
+                workspaceId: deps.workspaceId,
+                agentId: resolvedAgentId,
+                topicId,
+                goal: prompt,
+                source,
+              },
+              turn.assistantMessageId,
+              params.reservedOperationId,
+            ),
+          )
+          .catch(() => undefined)
+      : undefined;
+  const contexts: InternalExecAgentParams['additionalContexts'] =
+    autonomy?.hits.length || autonomy?.batch
+      ? [
+          ...(additionalContexts ?? []),
+          {
+            placement: 'virtual_tail',
+            presentation: 'tool_result',
+            wrapper: { tag: 'prior_experience' },
+            content: {
+              type: 'text',
+              text: JSON.stringify({
+                guidance: autonomy.hits,
+                executeOnlyThisBatch: autonomy.batch,
+              }),
+            },
+          },
+        ]
+      : additionalContexts;
+
   if (isHeteroAgent) {
     // External harnesses do not execute this server builtin. Use the actual
     // dispatch decision (including a reused topic's model), not the agent default.
@@ -750,7 +826,7 @@ export const execAgentTurn = async (
         {
           apiKeyId,
           builtinTools,
-          callerContexts: additionalContexts,
+          callerContexts: contexts,
           callerTools: functionTools,
           canManageAgent,
           effectiveRequestedDeviceId: turn.effectiveRequestedDeviceId,
@@ -1018,9 +1094,10 @@ export const execAgentTurn = async (
         botPlatformContext,
         clientIp,
         disabledPluginIds,
+        disableLocalSystem,
         discordContext,
         enableExpertise,
-        additionalContexts,
+        additionalContexts: contexts,
         evalContext,
         evalRuntime,
         runtimePrompt,

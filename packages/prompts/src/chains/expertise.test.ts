@@ -50,7 +50,9 @@ describe('chainExpertiseTopicIngestion', () => {
     expect(Object.keys(observation.properties)).not.toContain('existingCode');
     expect(observation.required).toContain('existingLessonCode');
     expect(observation.required).toContain('quote');
-    expect(observation.required).toContain('attachBasis');
+    expect(observation.required).toEqual(
+      expect.arrayContaining(['attachBasis', 'decision', 'novelty']),
+    );
   });
 
   it('keeps filtering policy, input serialization, schema, and version together', () => {
@@ -59,13 +61,18 @@ describe('chainExpertiseTopicIngestion', () => {
       domains: [{ domainFilter: '比喻写作', id: 'domain-1' }],
     });
 
-    expect(EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION).toBe('v4');
+    expect(EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION).toBe('v6');
+    expect(result.messages[0].content).toContain('self-review');
+    expect(result.messages[0].content).toContain(EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name);
     expect(EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name).toBe('expertise_topic_ingestion');
     expect(result.messages[0].content).toContain('domainFilter and outOfScope');
     expect(result.messages[0].content).toContain('matches=false');
     expect(result.messages[0].content).toContain('one-off fact');
     // v4: attaching needs a named basis, a correction is never a pass, and a platform failure
-    // is not the user's fault.
+    // is not the user's fault. Fork hardening: corrections, thresholds and corrective actions.
+    expect(result.messages[0].content).toContain('explicit user corrections');
+    expect(result.messages[0].content).toContain('temporary counts');
+    expect(result.messages[0].content).toContain('corrective action');
     expect(result.messages[0].content).not.toContain(
       'Attaching to an existing lesson is the default',
     );

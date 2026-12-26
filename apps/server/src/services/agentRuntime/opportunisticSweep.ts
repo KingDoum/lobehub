@@ -161,9 +161,12 @@ export const scheduleOpportunisticStaleSweep = (): void => {
     OPPORTUNISTIC_SWEEP_INTERVAL_MS,
     async () => {
       const db = await getServerDB();
+      const { recoverBackgroundSubAgentDeliveries } =
+        await import('@/server/services/aiAgent/backgroundSubAgentRecovery');
       const [result] = await Promise.all([
         new StaleOperationReaper(db).sweep(),
         recoverChannels(db),
+        recoverBackgroundSubAgentDeliveries(db),
       ]);
       log('sweep: %O', result);
     },

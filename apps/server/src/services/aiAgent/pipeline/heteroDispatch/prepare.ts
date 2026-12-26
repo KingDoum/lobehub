@@ -34,6 +34,11 @@ import { buildCloudHeteroContext } from '@/server/services/heterogeneousAgent/cl
 import { expectPermissionModeReport } from '@/server/services/heterogeneousAgent/permissionModeReport';
 import type { UnansweredUserTurn } from '@/server/services/heterogeneousAgent/unansweredUserTurns';
 import { collectUnansweredUserTurns } from '@/server/services/heterogeneousAgent/unansweredUserTurns';
+import { resolveHeteroMemoryAccess } from '@/server/services/memory/userMemory/access';
+import {
+  buildHeteroMemoryToolGuidance,
+  loadHeteroMemoryContext,
+} from '@/server/services/memory/userMemory/heteroContext';
 import { resolveSandboxSessionConfig } from '@/server/services/sandbox/session';
 import { recordTopicRunCredentials } from '@/server/services/topicCredential';
 
@@ -46,6 +51,7 @@ import { buildViewedGoalContextPrompt } from '../viewedGoalContext';
 import { buildViewedTaskContextPrompt, joinSystemContext } from '../viewedTaskContext';
 import { planHeteroCallerTools } from './callerTools';
 import { resolveDispatchCollaborationMode } from './codexCollaboration';
+import { buildCodexSkillContext } from './codexSkills';
 import { buildHeteroExpertiseContext } from './expertiseContext';
 import { resolveDispatchPermissionMode } from './permissionMode';
 import { formatSourceDeviceContext } from './sourceDeviceContext';
@@ -215,7 +221,48 @@ export const prepareHeteroRun = async (
   // waits until these required reads have succeeded, as before.
   const githubTokenPromise = traceHeteroStage('github_token', resolveGithubToken);
   const recentMessagesPromise = traceHeteroStage('history', loadRecentMessages);
-  const [resumeSessionId, operationJwt, topic] = await settleInOrder([
+  const memoryAccessPromise = shareGate
+    ? Promise.resolve({
+        allowedApis: new Set<string>(),
+        read: false,
+        reason: 'private-chat-only' as const,
+      })
+    : traceHeteroStage('memory_access', async () => {
+        try {
+          return await resolveHeteroMemoryAccess({
+            agentId: agentConfig.id,
+            db: deps.db,
+            operationGroupId: appContext?.groupId,
+            operationTrigger: ctx.trigger ?? '',
+            shareVisitor: false,
+            topicId,
+            userId: deps.userId,
+            workspaceId: deps.workspaceId,
+          });
+        } catch {
+          return {
+            allowedApis: new Set<string>(),
+            read: false,
+            reason: 'unavailable' as const,
+          };
+        }
+      });
+  const memoryContextPromise =
+    heteroType === 'codex'
+      ? traceHeteroStage('memory_context', async () => {
+          const access = await memoryAccessPromise;
+          if (!access.read) return undefined;
+          return loadHeteroMemoryContext({
+            access,
+            db: deps.db,
+            prompt,
+            userId: deps.userId,
+            workspaceId: deps.workspaceId,
+          });
+        }).catch(() => undefined)
+      : Promise.resolve(undefined);
+  const memoryAccess = await memoryAccessPromise;
+  const [storedResumeSessionId, operationJwt, topic] = await settleInOrder([
     // A sub-agent resumes its own session, never the topic's: the topic's
     // belongs to the conversation's agent or to another sub-agent. The thread
     // decides, not `isolationThread`: that flag is only set when the sub-agent
@@ -229,6 +276,9 @@ export const prepareHeteroRun = async (
     // Read repos from topic metadata for sandbox setup (web/cloud only).
     traceHeteroStage('topic', () => deps.topicModel.findById(topicId)),
   ]);
+  // A thread that exposed personal-memory context is never reused. Its native
+  // transcript can contain memory text after the current turn's policy changes.
+  const resumeSessionId = memoryAccess.read ? undefined : storedResumeSessionId;
   const topicRepos: string[] = topic?.metadata?.repos ?? [];
   // The keys the person allowed this agent on a credential card here go into this run's
   // environment: recorded on the operation before a device dispatch issues its credential
@@ -333,7 +383,14 @@ export const prepareHeteroRun = async (
     githubToken,
     { conversationHistory, unansweredUserTurns },
     sandbox,
-    [viewedTaskContext, viewedGoalContext, projectContext, expertiseContext],
+    [
+      viewedTaskContext,
+      viewedGoalContext,
+      projectContext,
+      skillContext,
+      memoryContext,
+      expertiseContext,
+    ],
     inlineImages,
   ] = await settleInOrder([
     githubTokenPromise,
@@ -355,6 +412,10 @@ export const prepareHeteroRun = async (
         // A share visitor must not read the owner's goal graph.
         ctx.shareGate ? undefined : buildViewedGoalContextPrompt(deps, appContext),
         buildHeteroProjectContext(deps, appContext?.projectId, agentConfig.id),
+        heteroType === 'codex' && !shareGate
+          ? buildCodexSkillContext(deps, agentConfig.plugins, userMessageMetadata?.selectedSkillIds)
+          : undefined,
+        memoryContextPromise,
         // The agent's learned expertise, which an in-app run gets from the
         // context engine; a hetero run is dispatched before that is built.
         // Learned expertise is the agent's memory, which `runtimePrompt: 'none'` leaves out.
@@ -408,6 +469,9 @@ export const prepareHeteroRun = async (
     : joinSystemContext(
         shareGate ? shareVisitorContextPrompt : undefined,
         providerContext,
+        skillContext,
+        memoryContext,
+        buildHeteroMemoryToolGuidance(memoryAccess),
         projectContext,
         viewedTaskContext,
         viewedGoalContext,
@@ -544,6 +608,8 @@ export const prepareHeteroRun = async (
     expertiseContext,
     heteroExecArgs,
     heteroParams,
+    personalMemoryReadApis: [...memoryAccess.allowedApis],
+    personalMemoryToolsExposed: memoryAccess.read,
     resumeSessionId,
     sandbox,
     topic,

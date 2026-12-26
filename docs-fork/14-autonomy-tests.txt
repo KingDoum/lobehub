@@ -1,0 +1,104 @@
+## 修复前两项失败
+FAIL  |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T24 blocks replay even if a provider returns done with an uncertain result
+AssertionError: expected true to be false // Object.is equality
+FAIL  |server| apps/server/src/services/autonomy/review/index.db.test.ts > T10 refuses tool evidence explicitly attributed to another operation
+AssertionError: expected 'passed' to be 'rework' // Object.is equality
+Test Files  2 failed (2)
+Tests  2 failed | 26 skipped (28)
+Start at  06:38:25
+Duration  29.15s (import 40%, tests 33%, transform 26%, setup 1%)
+
+## 服务端定向测试
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T01 T02 T03 T04 creates a record only for execution and schedules unfinished work 2948ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T05 T06 T23 recovers persisted wait and dispatches only once under competing events and scans 156ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T13 T14 T18 T19 rejects foreign, stale and stopped approvals 176ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T21 T22 T24 disabled, exhausted or uncertain execution cannot dispatch 132ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T07 T08 two persisted child operations gate dispatch and a failed child requires intervention 245ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T14 ignores unrelated chat and delayed duplicate registrations 128ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T13 resumes observation only and refuses work for deleted topics 67ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T18 T19 T20 home, chat and pet read one decision and approval dispatches once 79ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T05 accepts only configured GitHub Actions repositories 23ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T17 failed learning preserves a completed delivery with a bounded retry lease 57ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T11 advances explicit batches only after review and persists each step 139ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T15 real learning after completion can be recalled and revoked 105ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T22 reviewer usage counts toward the next dispatch budget 101ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T15 applies explicit feedback once to the matched experience ID 111ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T19 a manual review decision cannot silently replay work 66ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T18 T19 T22 accounts for an approval segment once and follows the real continuation 99ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T12 T19 manual acceptance requires every criterion in the current review 64ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T03 T25 only promotes flagged plain chat after tool activity, excluding Goal and Cron 96ms
+✓ |server| apps/server/src/services/autonomy/__tests__/execution.db.test.ts > T24 blocks replay even if a provider returns done with an uncertain result 55ms
+✓ |server| apps/server/src/services/autonomy/review/index.db.test.ts > autonomy review evidence (PGlite) > T09 rejects a report claim when the linked artifact is absent 2995ms
+✓ |server| apps/server/src/services/autonomy/review/index.db.test.ts > autonomy review evidence (PGlite) > T10 rejects a self-reported pass when there is no persisted verification result 217ms
+✓ |server| apps/server/src/services/autonomy/review/index.db.test.ts > autonomy review evidence (PGlite) > does not treat file metadata as an artifact when the stored object is missing 158ms
+✓ |server| apps/server/src/services/autonomy/review/index.db.test.ts > autonomy review evidence (PGlite) > T11 passes only when the version-matched run has a linked artifact and successful tool result 162ms
+✓ |server| apps/server/src/services/autonomy/review/index.db.test.ts > autonomy review evidence (PGlite) > routes disabled judging to a human without consuming the rework budget 166ms
+✓ |server| apps/server/src/services/autonomy/review/index.db.test.ts > autonomy review evidence (PGlite) > does not allow an invalidated version to review an older delivery 138ms
+✓ |server| apps/server/src/services/autonomy/review/index.db.test.ts > T11 accepts a persisted verification command only with an explicit successful exit 103ms
+✓ |server| apps/server/src/services/autonomy/review/index.db.test.ts > T12 escalates repeated missing evidence at the configured rework limit 81ms
+✓ |server| apps/server/src/services/autonomy/review/index.db.test.ts > T10 refuses tool evidence explicitly attributed to another operation 81ms
+✓ |server| apps/server/src/services/channel/projectLearning/ProjectLearningService.db.test.ts > ProjectLearningService authorization > does not query while retrieval is disabled 2766ms
+✓ |server| apps/server/src/services/channel/projectLearning/ProjectLearningService.db.test.ts > ProjectLearningService authorization > redacts the query and drops results when the task scope changes during the search 574ms
+✓ |server| apps/server/src/services/channel/projectLearning/ProjectLearningService.db.test.ts > ProjectLearningService authorization > retrieves verified autonomy experience through its default adapter 528ms
+✓ |server| apps/server/src/services/autonomy/learning/index.db.test.ts > autonomy learning storage and isolation > reuses a verified experience across topics while isolating user, workspace and Agent 5204ms
+✓ |server| apps/server/src/services/autonomy/learning/index.db.test.ts > autonomy learning storage and isolation > does not read or write when the feature flag is off 362ms
+✓ |server| apps/server/src/services/autonomy/learning/index.db.test.ts > autonomy learning storage and isolation > requires both autonomy feature flags 310ms
+✓ |server| apps/server/src/services/autonomy/learning/index.db.test.ts > autonomy learning storage and isolation > keeps pending channel experience invisible until review and confines it to its channel 167ms
+✓ |server| apps/server/src/services/autonomy/supervision/policy.test.ts > supervision policy > T25 excludes headless Goal, Cron and orchestrated composer calls 4ms
+✓ |server| apps/server/src/services/autonomy/supervision/policy.test.ts > supervision policy > recognizes assigned work and concrete execution requests 5ms
+✓ |server| apps/server/src/services/autonomy/supervision/policy.test.ts > supervision policy > keeps discussion and ordinary questions out of execution 1ms
+✓ |server| apps/server/src/services/autonomy/supervision/policy.test.ts > supervision policy > routes uncertain results and authorization blockers to a decision 1ms
+✓ |server| apps/server/src/services/autonomy/supervision/policy.test.ts > supervision policy > waits with bounded backoff for transient errors and fails after the retry limit 2ms
+✓ |server| apps/server/src/services/autonomy/supervision/policy.test.ts > supervision policy > reviews completion claims and bounds automatic continuations 4ms
+✓ |server| apps/server/src/services/autonomy/supervision/policy.test.ts > T02 avoids common consultation requests and prioritizes unfinished work 1ms
+✓ |server| apps/server/src/services/autonomy/supervision/resources.test.ts > checkResource > waits for a referenced device to reconnect in the caller scope 11ms
+✓ |server| apps/server/src/services/autonomy/supervision/resources.test.ts > checkResource > returns undefined when no resources or approval records are referenced 2ms
+✓ |server| apps/server/src/services/autonomy/supervision/resources.test.ts > checkResource > waits for an owned file parsing task and reports its failure 4ms
+✓ |server| apps/server/src/services/autonomy/supervision/resources.test.ts > checkResource > fails closed for missing files and malformed task IDs 3ms
+✓ |server| apps/server/src/services/autonomy/supervision/resources.test.ts > fails closed when only one of multiple required files exists 1ms
+✓ |server| apps/server/src/services/autonomy/supervision/dispatch.test.ts > dispatch > continues via the standard runtime using the reserved operation identity 7ms
+✓ |server| apps/server/src/services/autonomy/supervision/dispatch.test.ts > dispatch > surfaces a refused dispatch and rejects a mismatched operation id 4ms
+✓ |server| apps/server/src/services/autonomy/supervision/dispatch.test.ts > dispatch > does not dispatch when the reserved operation belongs to a different execution 2ms
+✓ |server| apps/server/src/services/autonomy/supervision/dispatch.test.ts > dispatch > does not reserve or start a stale execution claim 2ms
+✓ |server| apps/server/src/services/autonomy/supervision/waitCondition.test.ts > reduceWaitCondition > wakes only on the matching event 7ms
+✓ |server| apps/server/src/services/autonomy/supervision/waitCondition.test.ts > reduceWaitCondition > wakes on the deadline and preserves an existing wake receipt 2ms
+✓ |server| apps/server/src/services/autonomy/supervision/waitCondition.test.ts > reduceWaitCondition > honors cancellation and expiry before event delivery 1ms
+✓ |server| apps/server/src/services/autonomy/supervision/childTasks.test.ts > reduceChildTaskEvents > wakes only when every required child has completed 5ms
+✓ |server| apps/server/src/services/autonomy/supervision/childTasks.test.ts > reduceChildTaskEvents > deduplicates event IDs and prevents stale events from replacing newer state 1ms
+✓ |server| apps/server/src/services/autonomy/supervision/childTasks.test.ts > reduceChildTaskEvents > propagates failure or cancellation instead of waiting forever 1ms
+✓ |server| apps/server/src/services/autonomy/review/index.test.ts > autonomy review criteria > creates task-specific, versionable criteria 6ms
+Test Files  10 passed (10)
+Tests  58 passed (58)
+Start at  06:39:17
+Duration  62.22s (import 43%, tests 41%, transform 15%, setup 1%)
+
+## 数据库频道 replyMentions
+Test Files  1 passed (1)
+Tests  37 passed (37)
+Start at  06:11:53
+Duration  79.10s (tests 57%, transform 30%, import 13%, setup 1%)
+
+## 临时 PostgreSQL 写入、重启与恢复
+server started
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+ALTER TABLE
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+CREATE INDEX
+Test Files  1 passed (1)
+Tests  1 passed (1)
+Start at  06:36:16
+Duration  21.71s (import 53%, transform 45%, tests 1%, setup 1%)
+server stopped
+server started
+Test Files  1 passed (1)
+Tests  1 passed (1)
+Start at  06:36:39
+Duration  21.16s (import 55%, transform 44%, tests 1%, setup 1%)
+server stopped

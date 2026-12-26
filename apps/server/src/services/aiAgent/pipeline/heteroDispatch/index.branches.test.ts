@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   createOperationMetadata: vi.fn(),
   dispatchAgentRun: vi.fn(),
   executeToolCall: vi.fn(),
+  lifecycleMergeMetadata: vi.fn(),
   mergeOperationMetadata: vi.fn(),
   finalizeHeteroDispatchError: vi.fn(),
   planDeviceRun: vi.fn(),
@@ -36,6 +37,7 @@ vi.mock('@/server/services/agentRuntime/CompletionLifecycle', () => ({
   CompletionLifecycle: vi.fn().mockImplementation(function () {
     return {
       completeOperation: mocks.completeOperation,
+      mergeMetadata: mocks.lifecycleMergeMetadata,
       recordStart: mocks.recordStart,
       waitForVerifyPlan: mocks.waitForVerifyPlan,
     };
@@ -144,6 +146,7 @@ const createDeps = (overrides: Partial<HeteroDispatchDeps> = {}) => {
     db: {} as any,
     getMarketService: vi.fn().mockRejectedValue(new Error('market unavailable')),
     messageModel: {
+      listUnconsumedBackgroundSubAgentCallbackIds: vi.fn().mockResolvedValue([]),
       query: vi.fn().mockResolvedValue([]),
       updateMetadata: vi.fn().mockResolvedValue(undefined),
     } as any,
@@ -215,6 +218,7 @@ const finalizeParams = (fields: Record<string, unknown>) => ({
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.recordStart.mockResolvedValue(true);
+  mocks.lifecycleMergeMetadata.mockResolvedValue(true);
   mocks.waitForVerifyPlan.mockResolvedValue(undefined);
   mocks.signHeteroOperationJWT.mockResolvedValue('op-jwt');
   mocks.signUserJWT.mockResolvedValue('user-jwt');
@@ -462,6 +466,9 @@ describe('dispatchHeteroAgent — external agents', () => {
 
   it('dispatches runHeteroTask to the bound device under the author principal', async () => {
     const { deps, topicModel } = createDeps({ workspaceId: 'ws-1' });
+    deps.messageModel.listUnconsumedBackgroundSubAgentCallbackIds.mockResolvedValue([
+      'subagent-cb-1',
+    ]);
 
     const result = await dispatchHeteroAgent(
       deps,
@@ -494,6 +501,13 @@ describe('dispatchHeteroAgent — external agents', () => {
         capabilities: ['agent:notify'],
         deviceId: 'dev-1',
         operationId: result.operationId,
+      }),
+    );
+    expect(mocks.recordStart).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          backgroundSubAgentCallbackIds: ['subagent-cb-1'],
+        }),
       }),
     );
     expect(topicModel.updateMetadata).toHaveBeenCalledWith(

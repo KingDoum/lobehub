@@ -73,12 +73,14 @@ export const resolveDevicePlan = async (
   >,
   input: Pick<
     ToolDiscoveryInput,
+    | 'botContext'
     | 'disableLocalSystem'
     | 'isFixedDeviceTarget'
     | 'localDeviceId'
     | 'requestedDeviceId'
     | 'requestTrigger'
     | 'requireDevice'
+    | 'topicBoundDeviceId'
   >,
   devices: {
     boundDeviceId?: string | null;
@@ -90,12 +92,14 @@ export const resolveDevicePlan = async (
 ) => {
   const { agentConfig, assistantMessageId, canUseDevice, shareGate, topicId } = ctx;
   const {
+    botContext,
     disableLocalSystem,
     isFixedDeviceTarget,
     localDeviceId,
     requestTrigger,
     requestedDeviceId,
     requireDevice,
+    topicBoundDeviceId,
   } = input;
   const { boundDeviceId, gatewayConfigured, onlineDevices, soleOwnDeviceId } = devices;
   const onlineDeviceIds = onlineDevices.map((device) => device.deviceId);
@@ -118,6 +122,15 @@ export const resolveDevicePlan = async (
 
   const executionPlan = resolveExecutionPlan({
     agencyConfig: agentConfig.agencyConfig,
+    // This is the native Agent path. A first-party `auto` run may keep
+    // choosing devices; fixed policies, an explicit request, share visitors
+    // and bot senders stay on the locked path.
+    allowDeviceSwitching:
+      !shareGate &&
+      !botContext &&
+      !isFixedDeviceTarget &&
+      requestTrigger !== 'bot' &&
+      !topicBoundDeviceId,
     canUseDevice,
     chatConfig: agentConfig.chatConfig ?? undefined,
     clientExecutionAvailable: gatewayConfigured,

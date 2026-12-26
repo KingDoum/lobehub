@@ -2,6 +2,7 @@
 
 import type { RouteObject } from 'react-router';
 
+import DesktopPetWindow from '@/features/DesktopPet/DesktopPetWindow';
 import PopupLayout from '@/routes/(popup)/_layout';
 import PopupAgentQuickPage from '@/routes/(popup)/agent/[aid]';
 import PopupAgentTopicPage from '@/routes/(popup)/agent/[aid]/[tid]';
@@ -12,6 +13,11 @@ import { ErrorBoundary, redirectElement } from '@/utils/router';
 // Popup router configuration — dedicated SPA entry for single-topic windows.
 // Desktop-only; no sidebar, no portal, hosts a single conversation per window.
 export const popupRoutes: RouteObject[] = [
+  {
+    element: <DesktopPetWindow />,
+    errorElement: <ErrorBoundary resetPath="/popup/desktop-pet" />,
+    path: '/popup/desktop-pet',
+  },
   {
     element: <ProcessExplorerPage />,
     errorElement: <ErrorBoundary resetPath="/popup/processes" />,

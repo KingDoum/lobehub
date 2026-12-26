@@ -19,6 +19,68 @@ const SEARCH_PROVIDERS_FAILED =
   'Web search failed because all configured providers returned errors';
 const log = debug('lobe-oom:web-browsing:search-service');
 
+/** Max attempts for a single provider call: the original request plus 2 retries. */
+const SEARCH_IMPL_MAX_ATTEMPTS = 3;
+/** Base backoff between provider retries; grows linearly (400ms, 800ms). */
+const SEARCH_IMPL_RETRY_BASE_DELAY = 400;
+
+/**
+ * Network-level failures (proxy resets, interrupted TLS handshakes, DNS hiccups)
+ * are transient: the identical request usually succeeds when replayed. Provider
+ * business errors (401/403, malformed payloads) are not retried — the next
+ * attempt fails the same way and only burns quota.
+ */
+const RETRYABLE_SEARCH_ERROR_CODES = new Set([
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE',
+  'ETIMEDOUT',
+  'UND_ERR_CLOSED',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+const RETRYABLE_SEARCH_ERROR_PATTERN =
+  /ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|Client network socket disconnected|other side closed|fetch failed|TLS connection/i;
+
+const isRetryableSearchError = (error: unknown): boolean => {
+  let current = error as
+    | {
+        cause?: unknown;
+        code?: unknown;
+        data?: { httpStatus?: unknown };
+        message?: unknown;
+        response?: { status?: unknown };
+        status?: unknown;
+      }
+    | undefined;
+
+  for (let depth = 0; current && depth < 5; depth++) {
+    if (typeof current.code === 'string' && RETRYABLE_SEARCH_ERROR_CODES.has(current.code)) {
+      return true;
+    }
+
+    // 429 / 5xx are transient upstream conditions worth one more attempt.
+    const status = current.status ?? current.response?.status ?? current.data?.httpStatus;
+    if (typeof status === 'number' && (status === 429 || status >= 500)) return true;
+
+    if (
+      typeof current.message === 'string' &&
+      RETRYABLE_SEARCH_ERROR_PATTERN.test(current.message)
+    ) {
+      return true;
+    }
+
+    current = current.cause as typeof current;
+  }
+
+  return false;
+};
+
 /**
  * Built-in crawler impl order applied when `CRAWLER_IMPLS` is not configured.
  *
@@ -294,20 +356,33 @@ export class SearchService {
    * Query for search results using the specified impl
    */
   private async queryWithImpl(impl: SearchServiceImpl, query: string, params?: SearchParams) {
-    try {
-      return await impl.query(query, params);
-    } catch (e) {
-      console.error('[SearchService] query failed', {
-        provider: impl.constructor.name || 'UnknownSearchImpl',
-      });
-      return {
-        costTime: 0,
-        errorDetail: (e as Error).message,
-        query,
-        resultNumbers: 0,
-        results: [],
-      };
+    const providerName = impl.constructor.name || 'UnknownSearchImpl';
+    let lastError: unknown;
+
+    for (let attempt = 1; attempt <= SEARCH_IMPL_MAX_ATTEMPTS; attempt++) {
+      try {
+        return await impl.query(query, params);
+      } catch (e) {
+        lastError = e;
+
+        if (attempt >= SEARCH_IMPL_MAX_ATTEMPTS || !isRetryableSearchError(e)) break;
+
+        const delay = SEARCH_IMPL_RETRY_BASE_DELAY * attempt;
+        log('query retry provider=%s attempt=%d delay=%dms', providerName, attempt, delay);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
     }
+
+    console.error('[SearchService] query failed', {
+      provider: providerName,
+    });
+    return {
+      costTime: 0,
+      errorDetail: (lastError as Error)?.message ?? String(lastError),
+      query,
+      resultNumbers: 0,
+      results: [],
+    };
   }
 
   /**

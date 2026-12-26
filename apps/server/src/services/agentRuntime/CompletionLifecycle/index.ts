@@ -248,6 +248,15 @@ export class CompletionLifecycle {
     return persisted;
   }
 
+  /** Persist a security boundary that later requests must read from the durable operation row. */
+  async mergeMetadata(operationId: string, patch: Record<string, unknown>): Promise<boolean> {
+    try {
+      return await this.agentOperationModel.mergeMetadata(operationId, patch);
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Wait, within a bound, for the verify plan {@link recordStart} began. A
    * dispatched run keeps working on another machine while this request ends, so
@@ -559,6 +568,30 @@ export class CompletionLifecycle {
       // After content recovery: a capped run counts as a success only when it left a reply.
       recordShareRunCompletion(state, reason, event, runOrigin, completionAccepted.transition);
 
+      if (
+        reason === 'done' &&
+        (await this.messageModel
+          .hasPersistedBackgroundSubAgentResult({
+            assistantMessageId:
+              typeof metadata?.assistantMessageId === 'string'
+                ? metadata.assistantMessageId
+                : undefined,
+            operationId,
+          })
+          .catch(() => false))
+      ) {
+        await this.messageModel
+          .consumeBackgroundSubAgentCallbacksForOperation(operationId)
+          .catch((error) => {
+            // The result is already persisted. Missing consumption proof keeps
+            // delivery pending and bounded by its observation deadline.
+            console.error(
+              '[CompletionLifecycle] Failed to record background callback consumption:',
+              { error, operationId },
+            );
+          });
+      }
+
       await hookDispatcher.dispatch(operationId, 'onComplete', event, state?.host?.hooks);
 
       // Recall the user when a run finishes with a deliverable while they may be
@@ -603,6 +636,22 @@ export class CompletionLifecycle {
       ) {
         const onTopicRunSettled = this.onTopicRunSettled;
         after(() => onTopicRunSettled({ operationId, topicId: settledTopicId }));
+      }
+
+      if (process.env.AUTONOMY_ENABLED === '1' && !isAgentShareRun(state)) {
+        await import('@/server/services/autonomy')
+          .then(({ finish }) =>
+            finish(this.serverDB, {
+              operationId,
+              reason,
+              reply: event.lastAssistantContent ?? '',
+              toolCalls: event.toolCalls ?? 0,
+              tokens: event.totalTokens,
+              cost: event.cost,
+              error: event.errorMessage,
+            }),
+          )
+          .catch(() => log('[%s] autonomy completion deferred', operationId));
       }
 
       // Delivery checker: on a successful completion, run the confirmed verify

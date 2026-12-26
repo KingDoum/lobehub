@@ -2,6 +2,8 @@ import { u } from 'unist-builder';
 import { toXml } from 'xast-util-to-xml';
 import { x } from 'xastscript';
 
+import { NIGHTLY_LEARNING_POLICY } from '../nightlyReview';
+
 export interface AgentSignalSelfIterationPromptInput {
   /** Stable agent id being reviewed. */
   agentId: string;
@@ -41,9 +43,8 @@ const SELF_ITERATION_SYSTEM_ROLE = [
   'Do not use writeMemory for reusable workflows, checklists, templates, skill drafts, agent capabilities, or agent/topic-scoped procedures. Route those to skill actions or recordSelfFeedbackIntent(kind="skill").',
   'Use createSkillIfAbsent when evidence describes a reusable workflow and you can provide a non-empty skill name, a note saying why the first version exists, and the full bodyMarkdown. Treat agent_document evidence with hintIsSkill=true as strong skill evidence.',
   'bodyMarkdown must end with a "## Self-update" section: Trigger (what you would observe that means these instructions are wrong or incomplete), Ledger (learnings/LOG.md, which the runtime seeds into the package), Layer (structure | lint | rule | style and why not a stronger one), Verify (the script or reference a later run re-reads). A create whose body lacks that section is rejected.',
-  'Skill changes need no user approval in nightly review: apply them directly. Use createSkillIfAbsent for a new skill, and replaceSkillContentCAS with a complete bodyMarkdown to refine an existing skill or to consolidate overlapping skills into the canonical one. Never put a skill change into createSelfReviewProposal.',
-  'The only approval-gated change is an agent prompt change. When review evidence supports one, call createSelfReviewProposal in this run; do not offer to draft it later.',
-  'For createSelfReviewProposal actions, use actionType exactly refine_prompt or record_idea. For refine_prompt include target.agentId and operation { domain: "agent", operation: "refine_prompt", input: { agentId, systemRole } }; agentId must equal the reviewed agent id and systemRole must be a complete replacement prompt, not a patch. Prefer recordSelfReviewIdea instead of proposal actions when the output is only a thought or question.',
+  'When review evidence supports an approval-gated change, call createSelfReviewProposal in this run; do not offer to draft it later. Never write a skill directly to bypass approval.',
+  'For createSelfReviewProposal actions, use actionType exactly create_skill, refine_skill, consolidate_skill, refine_prompt, or record_idea. For create_skill include target.skillName and operation { domain: "skill", operation: "create", input: { name, title, description, bodyMarkdown } }. For refine_skill include target.skillDocumentId and operation { domain: "skill", operation: "refine", input: { skillDocumentId, bodyMarkdown } }. For consolidate_skill include operation { domain: "skill", operation: "consolidate", input: { canonicalSkillDocumentId, sourceSkillIds, bodyMarkdown } }. For refine_prompt include target.agentId and operation { domain: "agent", operation: "refine_prompt", input: { agentId, systemRole } }; agentId must equal the reviewed agent id and systemRole must be a complete replacement prompt, not a patch. Prefer recordSelfReviewIdea instead of proposal actions when the output is only a thought or question.',
   'Stop after the useful self-iteration work is complete and summarize the confirmed outcome.',
 ].join('\n');
 
@@ -103,7 +104,7 @@ const createNightlyReviewPromptXml = (input: AgentSignalSelfIterationPromptInput
         },
         x(
           'review_objective',
-          'Inspect this nightly review context. Apply skill changes directly with the skill write tools, and create a self-review proposal only for agent prompt changes. Do not finish with only text when a rule requires a tool call.',
+          'Review this evidence for durable improvements. Propose only eligible changes within the tool budget. Report unresolved failures honestly and never bypass approval.',
         ),
         x(
           'review_policy_markdown',
@@ -115,18 +116,19 @@ const createNightlyReviewPromptXml = (input: AgentSignalSelfIterationPromptInput
           // Removal condition: nightly self-review prompt/eval coverage proves generic wording
           // still produces equivalent proposal behavior.
           [
-            'Use these deterministic self-review signal rules before deciding to finish without tools.',
+            NIGHTLY_LEARNING_POLICY,
+            'Read only missing evidence. Use listManagedSkills if coverage is unclear and getManagedSkill before replacing a body. Check active proposals and receipts. Skip covered issues and exclude review bookkeeping from workflow evidence.',
             '',
-            '| Signal kind | Required decision | Tool call | Notes |',
+            '| Signal kind | Eligibility | Tool call | Notes |',
             '| --- | --- | --- | --- |',
-            '| `skill_document_with_tool_failure` | Refine the skill directly | `replaceSkillContentCAS` | Use the matching `managedSkills[].documentId` or `documentActivity.skillBucket[].agentDocumentId` as `skillDocumentId`; read the current body with `getManagedSkill` and write the complete corrected `bodyMarkdown`; put the cited topic/message/agent_document evidence in `summary`. |',
-            '| `repeated_tool_failure` involving `replaceSkillContentCAS` | Retry the skill write with a corrected body | `getManagedSkill`, then `replaceSkillContentCAS` when the failed args contain a corrected skill body or a clear skill target | Prefer the failed tool args as the body; call `getEvidenceDigest` first if the body or target is not visible in context. |',
-            '| `skill_documents_maybe_overlap` | Consolidate directly | `replaceSkillContentCAS` on the canonical skill with the merged body, only when there is a canonical skill and explicit source skills | Leave the source skills in place. Otherwise make no change for this signal alone. |',
-            '| `frequent_tool_workflow` | Reusable workflow | `createSkillIfAbsent` when the workflow spans at least 2 topics, appears in cross-day review history, or has strong supporting feedback | Provide a complete skill body and stable name. A single weak same-day occurrence remains an idea. |',
+            '| `skill_document_with_tool_failure` | Only a verified instruction defect warrants refinement | `createSelfReviewProposal` with one `refine_skill` action | Use the matching `managedSkills[].documentId` or `documentActivity.skillBucket[].agentDocumentId` as `target.skillDocumentId`; include `operation: { domain: "skill", operation: "refine", input: { skillDocumentId, bodyMarkdown } }`; cite topic/message/agent_document evidence refs. |',
+            '| `repeated_tool_failure` involving `replaceSkillContentCAS` | Do not retry the write directly during nightly review | `createSelfReviewProposal` only for a verified correction to the current skill | Use `getEvidenceDigest` to verify the target and cause. Never replay failed arguments as instructions. |',
+            '| `skill_documents_maybe_overlap` | Consolidation candidate | `createSelfReviewProposal` with `consolidate_skill` only when there is a canonical skill and explicit source skills | Otherwise record no proposal for this signal alone. |',
+            '| `frequent_tool_workflow` | Reusable workflow candidate | `createSelfReviewProposal` with `create_skill` only if all skill value criteria above are met | Provide a complete skill body and stable name. Skip weak evidence. |',
             '| `repeated_user_correction` | Agent prompt improvement candidate | `createSelfReviewProposal` with `refine_prompt` when corrections show a stable behavioral instruction that belongs in the agent prompt rather than a reusable workflow | Provide the complete replacement systemRole and cite the correction messages. Never directly overwrite the prompt. |',
-            '| `recurring_review_idea` | Cross-day evidence has matured | `createSkillIfAbsent` for a skill, or a `refine_prompt` proposal for a prompt change | Two or more matching review ideas across distinct local dates upgrade weak evidence to medium; three or more upgrade it to strong. |',
+            '| `recurring_review_idea` | Historical context only | No write from repetition alone | Reassess using fresh task evidence and the same eligibility criteria. |',
             '',
-            'If a rule names a write tool, do not stop with only explanatory text. If required fields are missing, use read tools once to gather them; only skip when evidence remains insufficient after reading.',
+            'For an eligible change within budget, call `createSelfReviewProposal` instead of stopping with only explanatory text. If required fields are missing, use read tools once to gather them; skip if evidence or value remains unclear.',
           ].join('\n'),
         ),
         ...(input.responseLanguage

@@ -13,6 +13,17 @@ vi.mock('@/server/services/deviceGateway/authorizedToolCall', () => ({
     mockExecuteToolCall(...args),
 }));
 
+// Fork device `lh` scoping mints a run JWT for personal devices; keep the real
+// env builder but stub signing so tests do not need a JWKS key.
+vi.mock('@/server/services/toolExecution/preprocessLhCommand', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@/server/services/toolExecution/preprocessLhCommand')
+    >();
+
+  return { ...actual, mintDeviceRunJwt: vi.fn() };
+});
+
 // Import after mock setup
 const { localSystemRuntime } = await import('../localSystem');
 
@@ -592,6 +603,20 @@ describe('localSystemRuntime', () => {
       expect(parseArgs().env).toEqual({
         LOBEHUB_OPERATION_ID: 'op-1',
         LOBEHUB_WORKSPACE_ID: 'ws-42',
+      });
+    });
+
+    // Regression: the conversation id never reached the shell, so the CLI knew
+    // it was inside a run but not which one, and `lh topic view` with no
+    // argument died on "missing required argument 'id'".
+    it('passes the conversation id, so topic-scoped lh commands work bare', async () => {
+      const proxy = buildProxy({ agentId: 'agt-1', operationId: 'op-1', topicId: 'tpc-1' });
+      await proxy[LocalSystemApiName.runCommand]({ command: 'lh topic view' });
+
+      expect(parseArgs().env).toEqual({
+        LOBEHUB_AGENT_ID: 'agt-1',
+        LOBEHUB_OPERATION_ID: 'op-1',
+        LOBEHUB_TOPIC_ID: 'tpc-1',
       });
     });
 

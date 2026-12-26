@@ -190,6 +190,8 @@ export const API_KEY_SCOPES = [
  *   workspace device's remote shell with
  * - `device:wake` — starting one of the user's sleeping cloud devices
  * - `emoji:write` — the user's own custom emojis
+ * - `memory:write` — exact personal-memory CRUD procedures; never issued and never
+ *   granted to Codex caller tokens
  * - `trace:read` — reading agent run traces
  *
  * All of them are for a device run's caller token (`HETERO_CALLER_SCOPES`),
@@ -204,6 +206,7 @@ export const INTERNAL_API_KEY_SCOPES = [
   'device:exec',
   'device:wake',
   'emoji:write',
+  'memory:write',
   'trace:read',
 ] as const;
 
@@ -219,7 +222,9 @@ export type ApiKeyScope =
  * so the run cannot reach the account's high-risk surfaces: workspace ownership
  * and lifecycle, billing, member and role management, API keys, OAuth apps and
  * account deletion all stay closed, as for any restricted key. Widen it per
- * namespace when an agent needs more.
+ * namespace when an agent needs more. Personal memory is read-only: `user:read`
+ * allows the scoped read routes, while direct CRUD stays unavailable until the
+ * server-confirmed approval flow exists.
  */
 export const HETERO_CALLER_SCOPES: readonly ApiKeyScope[] = [
   'acceptance:write',
@@ -782,6 +787,27 @@ export const TRPC_PROCEDURE_EXTRA_SCOPES: Record<string, ApiKeyScope[]> = {
  * narrow and only for procedures that enforce their own authorization.
  */
 export const TRPC_PROCEDURE_SCOPE_GRANTS: Record<string, ApiKeyScope> = {
+  // Exact personal-memory CRUD only. `deleteAll`, extraction, re-embedding and persona
+  // maintenance deliberately remain outside this narrow internal scope. Codex caller tokens
+  // never receive `memory:write`; native signed-in users still manage memory directly.
+  'userMemory.createIdentity': 'memory:write',
+  'userMemory.deleteActivity': 'memory:write',
+  'userMemory.deleteContext': 'memory:write',
+  'userMemory.deleteExperience': 'memory:write',
+  'userMemory.deleteIdentity': 'memory:write',
+  'userMemory.deletePreference': 'memory:write',
+  'userMemory.updateActivity': 'memory:write',
+  'userMemory.updateContext': 'memory:write',
+  'userMemory.updateExperience': 'memory:write',
+  'userMemory.updateIdentity': 'memory:write',
+  'userMemory.updatePreference': 'memory:write',
+  'userMemories.toolAddActivityMemory': 'memory:write',
+  'userMemories.toolAddContextMemory': 'memory:write',
+  'userMemories.toolAddExperienceMemory': 'memory:write',
+  'userMemories.toolAddIdentityMemory': 'memory:write',
+  'userMemories.toolAddPreferenceMemory': 'memory:write',
+  'userMemories.toolRemoveIdentityMemory': 'memory:write',
+  'userMemories.toolUpdateIdentityMemory': 'memory:write',
   // the caller's own custom emojis, for `lh emoji`; `emoji:write` is internal,
   // so restricted keys stay blocked
   'channel.emoji.create': 'emoji:write',

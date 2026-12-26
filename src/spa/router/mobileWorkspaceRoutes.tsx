@@ -7,6 +7,7 @@ import type { RouteObject } from 'react-router';
 import GenerationSkeleton from '@/components/Skeleton/Generation';
 import { createSurfaceSkeleton } from '@/components/Skeleton/Surface';
 import { taskRouteMeta } from '@/features/AgentTasks/routeMeta';
+import { channelRouteMeta, channelSettingsRouteMeta } from '@/features/Channels/routeMeta';
 import { dashboardRouteMeta, dashboardsRouteMeta } from '@/features/Dashboard/routeMeta';
 import { pagePermissionRouteMeta, pageRouteMeta } from '@/features/Pages/routeMeta';
 import { projectsRouteMeta } from '@/features/Projects/routeMeta';
@@ -38,6 +39,58 @@ const ProjectMobileShellTitle = lazy(() => import('@/features/Projects/MobileShe
 
 const pageLayout = (name: string) =>
   dynamicLayout(() => import('@/routes/(mobile)/_page-layout'), name);
+
+/**
+ * One Channel on mobile. The desktop page keeps a thread panel, member roster and
+ * reply topic beside the feed; the mobile page is the feed and its composer alone,
+ * so it mounts its own segment instead of the desktop one. Desktop lists Channels in
+ * the home sidebar; mobile has none, so the list is a page here.
+ */
+const channelRoute: RouteObject = {
+  children: [
+    {
+      element: dynamicElement(() => import('@/routes/(mobile)/channels'), 'Mobile > Channel List'),
+      handle: { meta: channelRouteMeta },
+      index: true,
+    },
+    {
+      // A thread opened as the page: the Channel page reads it from the path.
+      children: [{ path: 'threads/:threadId' }],
+      element: dynamicElement(
+        () => import('@/routes/(mobile)/channels/[channelId]'),
+        'Mobile > Channel',
+      ),
+      handle: { meta: channelRouteMeta },
+      path: ':channelId',
+    },
+    {
+      // A sibling page, not a child of the conversation: opening a thread card replaces the
+      // visible list with the conversation, and Back returns to the list at the same reading
+      // position.
+      element: dynamicElement(
+        () => import('@/routes/(mobile)/channels/[channelId]/threads'),
+        'Mobile > Channel Threads',
+      ),
+      handle: { meta: channelRouteMeta },
+      path: ':channelId/threads',
+    },
+    {
+      // Reuses the desktop settings form; it has no second column to lose.
+      element: dynamicElement(
+        () => import('@/routes/(main)/channels/[channelId]/settings'),
+        'Mobile > Channel Settings',
+      ),
+      handle: { meta: channelSettingsRouteMeta },
+      path: ':channelId/settings',
+    },
+  ],
+  element: pageLayout('Mobile > Channel > Page Layout'),
+  errorElement: <ErrorBoundary resetPath=".." />,
+  path: 'channels',
+};
+
+/** The Channel entry points a project reuses, without the standalone list page. */
+const projectChannelChildren = (channelRoute.children ?? []).filter((route) => !route.index);
 
 const taskWorkspaceRoute: RouteObject = {
   children: [
@@ -115,8 +168,12 @@ const projectRoutes: RouteObject[] = [
               }),
             },
           ),
-          // A project's Channel links open the project home.
-          { element: redirectElement('..'), path: 'channels/*' },
+          // A project's Channel links open the same mobile Channel page. A bare `/channels`
+          // keeps opening the project home, which is where it went before these pages existed.
+          {
+            children: [{ element: redirectElement('..'), index: true }, ...projectChannelChildren],
+            path: 'channels',
+          },
         ],
         errorElement: undefined,
         path: undefined,
@@ -310,11 +367,10 @@ export const mobileWorkspaceRoutes: RouteObject[] = [
   generationRoute('video'),
   generationRoute('music'),
   dashboardRoute,
+  channelRoute,
 ];
 
 /** Desktop-only surfaces (no mobile entry on desktop either) leave for home instead of being read as a workspace slug. */
 export const mobileUnsupportedRoutes: RouteObject[] = [
-  // Multi-agent Channels currently use the desktop home sidebar and conversation layout.
-  { element: redirectElement('..'), path: 'channels/*' },
   { element: redirectElement('..'), path: 'eval/*' },
 ];

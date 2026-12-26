@@ -29,7 +29,6 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, max, sql } from 'drizzl
 import pMap from 'p-map';
 import { z } from 'zod';
 
-import { AgentSignalReviewContextModel } from '@/database/models/agentSignal/reviewContext';
 import { ExpertiseModel } from '@/database/models/expertise';
 import { FileModel } from '@/database/models/file';
 import { VerifyEvidenceModel } from '@/database/models/verifyEvidence';
@@ -56,6 +55,7 @@ import {
   resolveHistoricalTopicSelection,
 } from './historicalTopics';
 import { resolveExpertiseModelConfig } from './modelConfig';
+import { ingestNightlyTopics } from './nightlyIngestion';
 import { isProviderAccountError } from './providerAccountError';
 import {
   deliveryStandardsDomainCopy,
@@ -92,6 +92,8 @@ const AnalysisSchema = z.object({
             // What the listed lesson already constrains that this observation exercises. Empty
             // means "same topic, nothing more", which no longer counts as grounds to attach.
             attachBasis: z.string().default(''),
+            decision: z.enum(['same', 'new', 'conflict', 'transient']),
+            novelty: z.string(),
             example: z.string(),
             existingLessonCode: z.string().nullable(),
             layer: z.string().nullable(),
@@ -146,9 +148,10 @@ const RejectionAnalysisSchema = z.object({
  *
  * The title *is* the rule statement, so two lessons that normalize to the same string are the
  * same judgment written twice. Whitespace and case are dropped because the model rewrites both
- * freely between runs; punctuation is kept, since it is what separates a rule from its negation.
+ * freely between runs; only a final Chinese full stop is ignored among punctuation marks.
  */
-export const normalizeLessonTitle = (title: string) => title.replaceAll(/\s+/g, '').toLowerCase();
+export const normalizeLessonTitle = (title: string) =>
+  title.replaceAll(/\s+/g, '').replace(/。$/, '').toLowerCase();
 
 /**
  * The lesson an observation attaches to, or `undefined` when it genuinely starts a new one.
@@ -184,6 +187,7 @@ export interface ExpertiseSelfReviewIngestionOptions {
 
 interface ExpertiseCompletionInput {
   agentId: string;
+  claimMissingCallRetry?: () => boolean;
   hadHumanInLoop?: boolean;
   ingestionKey?: string;
   operationId?: string;
@@ -215,6 +219,7 @@ interface PersistableObservation {
   correctionKey?: string;
   example: string;
   existingLessonCode: string | null;
+  expectedLessonTitle?: string;
   layer: string | null;
   /** When the lesson does not apply — kept out of the prompt-facing sections when absent. */
   limits?: string | null;
@@ -292,50 +297,18 @@ export class ExpertiseIngestionService {
       return { ingested: 0, reason: 'not-review' } as const;
     }
 
-    const reviewContext = new AgentSignalReviewContextModel(this.db, this.userId, this.workspaceId);
-    const topics = await reviewContext.listTopicActivity({
+    return ingestNightlyTopics({
       agentId,
-      limit: 100,
+      claim: options.claimNightlyTopics,
+      db: this.db,
+      ingest: this.ingestCompletion,
+      localDate: marker.localDate,
+      operationId: input.operationId,
+      userId: this.userId,
       windowEnd: new Date(marker.reviewWindowEnd),
       windowStart: new Date(marker.reviewWindowStart),
+      workspaceId: this.workspaceId,
     });
-    let topicIds = topics.flatMap((topic) => (topic.topicId ? [topic.topicId] : []));
-
-    // Topics the night's review already took are admitted again without counting twice.
-    if (options.claimNightlyTopics && marker.localDate && topicIds.length > 0) {
-      const claim = await options.claimNightlyTopics({
-        localDate: marker.localDate,
-        topicIds,
-        userId: this.userId,
-      });
-      if (claim.reason) {
-        log(
-          'nightly expertise ingestion agent=%s date=%s: %d of %d topics refused (%s)',
-          agentId,
-          marker.localDate,
-          topicIds.length - claim.admitted.length,
-          topicIds.length,
-          claim.reason,
-        );
-      }
-      const admitted = new Set(claim.admitted);
-      topicIds = topicIds.filter((topicId) => admitted.has(topicId));
-    }
-
-    const results = [];
-    for (const topicId of topicIds) {
-      results.push(
-        await this.ingestCompletion({
-          agentId,
-          operationId: input.operationId,
-          topicId,
-        }),
-      );
-    }
-    return {
-      ingested: results.reduce((sum, result) => sum + result.ingested, 0),
-      reason: 'nightly-review',
-    } as const;
   };
 
   private get historyScope() {
@@ -445,6 +418,7 @@ export class ExpertiseIngestionService {
           layer: lesson.layer,
           // The judgment behind the title. Without it the model is asked to decide "same judgment?"
           // from a headline alone, and reaches for a new lesson whenever the wording differs.
+          limits: lesson.sections.find((section) => section.key === 'limits')?.body ?? null,
           why: lesson.sections.find((section) => section.key === 'why')?.body ?? null,
           title: lesson.title,
         })),
@@ -454,23 +428,36 @@ export class ExpertiseIngestionService {
     );
 
     const ai = new AiGenerationService(this.db, this.userId, this.workspaceId);
-    const raw = await ai.generateObject(
-      {
-        ...chainExpertiseTopicIngestion({ context, domains }),
-        ...modelConfig,
-        schema: EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA,
-      },
-      {
-        metadata: { trigger: RequestTrigger.Expertise },
-        tracing: {
-          agentId: input.agentId,
-          promptVersion: EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION,
-          scenario: TRACING_SCENARIOS.ExpertiseTopicIngestion,
-          schemaName: EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name,
-          topicId: input.topicId,
+    const generate = (retryMissingCall: boolean) =>
+      ai.generateObject(
+        {
+          ...chainExpertiseTopicIngestion({ context, domains, retryMissingCall }),
+          ...modelConfig,
+          schema: EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA,
         },
-      },
-    );
+        {
+          metadata: { trigger: RequestTrigger.Expertise },
+          tracing: {
+            agentId: input.agentId,
+            promptVersion: EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION,
+            scenario: TRACING_SCENARIOS.ExpertiseTopicIngestion,
+            schemaName: EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name,
+            topicId: input.topicId,
+          },
+        },
+      );
+    // 仅重试缺失工具调用的生成步骤，解析和落库都只执行一次。
+    const raw = await generate(false).catch((error: unknown) => {
+      if (
+        error instanceof Error &&
+        error.name === 'StructuredOutputError' &&
+        error.message === 'Invalid structured output: no tool calls returned' &&
+        !isProviderAccountError(error) &&
+        input.claimMissingCallRetry?.()
+      )
+        return generate(true);
+      throw error;
+    });
     const analysis = AnalysisSchema.parse(raw);
     // Read once for every observation; the self-review path hands over its own serialized
     // context, so the topic's messages are looked up here rather than taken from it. Read even
@@ -485,13 +472,29 @@ export class ExpertiseIngestionService {
       const domain = domains.find((item) => item.id === result.domainId);
       if (!domain || !result.matches) continue;
       const gate = applyCorrectionGate(
-        result.observations.map(({ attachBasis, quote, ...observation }) => ({
-          ...observation,
-          // Attaching needs a stated basis; without one the observation is judged on its own
-          // title, which still lands on an identical rule but no longer on a merely nearby one.
-          existingLessonCode: attachBasis.trim() ? observation.existingLessonCode : null,
-          sourceMessageId: findQuotedMessage(newestFirst, quote),
-        })),
+        result.observations.flatMap(({ attachBasis, decision, novelty, quote, ...observation }) => {
+          // 冲突和临时事实不计入命中，也不把无效引用降级为新经验。
+          if (!normalizeLessonTitle(observation.title) || !observation.example.trim()) return [];
+          const code = observation.existingLessonCode?.trim();
+          const existing = domain.lessons.find((lesson) => lesson.code === code);
+          if (decision === 'same') {
+            if (!existing || !attachBasis.trim()) return [];
+          } else if (decision !== 'new' || !novelty.trim() || code || attachBasis.trim()) {
+            return [];
+          }
+          // 声称有原文时必须能回查；跨消息证据仍允许按协议留空。
+          const sourceMessageId = findQuotedMessage(newestFirst, quote);
+          if (quote.trim() && !sourceMessageId) return [];
+          return [
+            {
+              ...observation,
+              existingLessonCode: existing?.code ?? null,
+              expectedLessonTitle: existing?.title,
+              sourceMessageId,
+              title: existing?.title ?? observation.title.trim(),
+            },
+          ];
+        }),
         corrections,
       );
       if (gate.incidents.length > 0 && !incidentsLogged) {
@@ -955,6 +958,14 @@ export class ExpertiseIngestionService {
           id: expertiseLessons.id,
           status: expertiseLessons.status,
           title: expertiseLessons.title,
+          direction: expertiseLessons.direction,
+          polarity: expertiseLessons.polarity,
+          limits: sql<
+            string | null
+          >`jsonb_path_query_first(${expertiseLessons.sections}, '$[*] ? (@.key == "limits").body') #>> '{}'`,
+          rule: sql<
+            string | null
+          >`jsonb_path_query_first(${expertiseLessons.sections}, '$[*] ? (@.key == "rule").body') #>> '{}'`,
         })
         .from(expertiseLessons)
         .where(eq(expertiseLessons.domainId, input.domain.id))
@@ -965,12 +976,28 @@ export class ExpertiseIngestionService {
         Math.max(0, ...persisted.map(({ code }) => Number(/^P-(\d+)$/.exec(code)?.[1] ?? 0))) + 1;
       const byCode = new Map<string, string>();
       const byTitle = new Map<string, string>();
+      const scoped = new Map<string, string>();
+      const titleByCode = new Map<string, string>();
+      const ambiguous = new Set<string>();
       for (const lesson of persisted) {
         if (lesson.status !== 'active') continue;
-        byCode.set(lesson.code, lesson.id);
+
         // Oldest wins, so a domain that already holds duplicates converges on one canonical row.
         const key = normalizeLessonTitle(lesson.title);
-        if (!byTitle.has(key)) byTitle.set(key, lesson.id);
+        // 同名但方向、正文或适用边界不同的规则，必须按明确编号分别归档证据。
+        const scope = JSON.stringify([
+          key,
+          lesson.direction,
+          lesson.polarity,
+          lesson.limits,
+          normalizeLessonTitle(lesson.rule ?? lesson.title),
+        ]);
+        const canonical = scoped.get(scope) ?? lesson.id;
+        scoped.set(scope, canonical);
+        titleByCode.set(lesson.code, key);
+        if (byTitle.has(key) && byTitle.get(key) !== canonical) ambiguous.add(key);
+        if (!byTitle.has(key)) byTitle.set(key, canonical);
+        byCode.set(lesson.code, input.run.subjectType === 'topic' ? canonical : lesson.id);
       }
       const countedLessonIds = new Set<string>();
       const touchedLessonIds = new Set<string>();
@@ -1002,12 +1029,38 @@ export class ExpertiseIngestionService {
         return sources.length;
       };
 
-      for (const observation of input.observations) {
+      // 每条消息对同一规则只计一次。相互矛盾时优先保留纠正证据。
+      const seenSources = new Map<string, Set<string>>();
+      const observations =
+        input.run.subjectType === 'topic'
+          ? [...input.observations].sort(
+              (a, b) => Number(b.outcome === 'violation') - Number(a.outcome === 'violation'),
+            )
+          : input.observations;
+      for (const observation of observations) {
+        if (
+          input.run.subjectType === 'topic' &&
+          !observation.existingLessonCode &&
+          ambiguous.has(normalizeLessonTitle(observation.title))
+        )
+          continue;
         const matchedId =
           matchLesson(observation, { byCode, byTitle }) ??
           (observation.correctionKey
             ? lessonByCorrection.get(observation.correctionKey)
             : undefined);
+        // 分析完成后规则可能已被归档或修改，此时不能按旧快照重新创建。
+        if (
+          observation.expectedLessonTitle &&
+          observation.existingLessonCode &&
+          titleByCode.get(observation.existingLessonCode) !==
+            normalizeLessonTitle(observation.expectedLessonTitle)
+        )
+          continue;
+        const source = observation.sourceMessageId;
+        const seen = source ? (seenSources.get(source) ?? new Set<string>()) : undefined;
+        if (source && seen) seenSources.set(source, seen);
+        if (matchedId && seen?.has(matchedId)) continue;
         if (!matchedId) {
           newCount += 1;
           const lessonId = randomUUID();
@@ -1052,8 +1105,10 @@ export class ExpertiseIngestionService {
             lessonByCorrection.set(observation.correctionKey, lessonId);
           countedLessonIds.add(lessonId);
           touchedLessonIds.add(lessonId);
+          seen?.add(lessonId);
           await writeHits(lessonId, observation);
         } else {
+          seen?.add(matchedId);
           instanceCount += 1;
           const hits = await writeHits(matchedId, observation);
           const firstHitThisRun = !countedLessonIds.has(matchedId);

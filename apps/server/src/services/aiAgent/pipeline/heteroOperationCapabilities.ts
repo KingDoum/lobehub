@@ -86,6 +86,7 @@ export const heteroOperationCapabilities = (
   const directUserTurn = !!options.userTurn && !options.channel && !options.taskId;
   return [
     'caller:act',
+    ...(directUserTurn ? (['channel:delegated'] as const) : []),
     'hetero:ingest',
     ...(options.channel ? (['channel:read', 'channel:message'] as const) : []),
     'hetero:finish',

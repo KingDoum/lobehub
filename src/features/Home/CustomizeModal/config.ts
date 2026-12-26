@@ -2,6 +2,8 @@
 // main column's standalone block (recents) is rendered by HomeModeContent
 // rather than HomeInbox.
 export const HOME_INBOX_WIDGET_KEYS = [
+  'pendingDecisions',
+  'autonomy',
   'goals',
   'needsYou',
   'unread',
@@ -17,7 +19,7 @@ export type HomeInboxWidgetKey = (typeof HOME_INBOX_WIDGET_KEYS)[number];
 export type HomeWidgetKey = (typeof HOME_WIDGET_KEYS)[number];
 
 /**
- * A flat list of nine switches makes the reader hold the whole page in their
+ * A flat list of switches makes the reader hold the whole page in their
  * head to find one section. The grouping that lets you find one without
  * reading them all is **where the section sits on Home** — you already know
  * which part of the page you want less of, so the panel is read by pointing at
@@ -34,7 +36,10 @@ export type HomeWidgetKey = (typeof HOME_WIDGET_KEYS)[number];
  */
 export const HOME_WIDGET_GROUPS = [
   { key: 'agent', widgets: ['unread', 'needsYou', 'running', 'recents'] },
-  { key: 'rail', widgets: ['goals', 'news', 'usage', 'suggestions'] },
+  {
+    key: 'rail',
+    widgets: ['pendingDecisions', 'autonomy', 'goals', 'news', 'usage', 'suggestions'],
+  },
 ] as const satisfies ReadonlyArray<{ key: string; widgets: readonly HomeWidgetKey[] }>;
 
 export type HomeWidgetGroupKey = (typeof HOME_WIDGET_GROUPS)[number]['key'];
@@ -122,6 +127,38 @@ const HOME_DEFAULTS_HISTORY: readonly (typeof HOME_CUSTOMIZE_DEFAULTS)[] = [
     ],
     homeRecentsCount: 5,
     showHomePortrait: true,
+  }, // 3: pending decisions rail widget added (hidden in Minimal like other widgets).
+  {
+    hiddenHomeWidgets: [
+      'pendingDecisions',
+      'goals',
+      'needsYou',
+      'unread',
+      'running',
+      'news',
+      'usage',
+      'suggestions',
+      'recents',
+    ],
+    homeRecentsCount: 5,
+    showHomePortrait: true,
+  },
+  // 4: autonomous work has its own switch.
+  {
+    hiddenHomeWidgets: [
+      'pendingDecisions',
+      'autonomy',
+      'goals',
+      'needsYou',
+      'unread',
+      'running',
+      'news',
+      'usage',
+      'suggestions',
+      'recents',
+    ],
+    homeRecentsCount: 5,
+    showHomePortrait: true,
   },
 ];
 
@@ -183,14 +220,29 @@ export const isUntouchedHomeDefault = (stored: StoredHomeCustomization): boolean
  * apart from "picked the same values", so a status that still equals the
  * defaults it was stored under is treated as unconfigured. Accepted cost: the
  * few who picked Full before `homeCustomized` existed land on Minimal once.
- * Statuses with `homeCustomized` are never touched, and `homeDefaultsVersion`
+ * Customized pages keep their selections, and `homeDefaultsVersion`
  * keeps each move from running twice — a Full chosen afterwards stays Full.
  */
 export const migrateHomeCustomization = <T extends StoredHomeCustomization>(stored: T): T => {
   // Nothing stored: the page opens on the current defaults without any move.
   if (!stored || typeof stored !== 'object' || Object.keys(stored).length === 0) return stored;
-  if (stored.homeCustomized === true) return stored;
   if (storedDefaultsVersion(stored) >= HOME_DEFAULTS_VERSION) return stored;
+  // Preserve an explicitly minimized dashboard, even when marked customized.
+  const hidden = stored.hiddenHomeWidgets;
+  if (
+    storedDefaultsVersion(stored) < 4 &&
+    Array.isArray(hidden) &&
+    !hidden.includes('autonomy') &&
+    HOME_DEFAULTS_HISTORY[3].hiddenHomeWidgets.every((key) => hidden.includes(key))
+  ) {
+    return {
+      ...stored,
+      hiddenHomeWidgets: [...hidden, 'autonomy'],
+      homeDefaultsVersion: HOME_DEFAULTS_VERSION,
+    };
+  }
+  if (stored.homeCustomized === true)
+    return { ...stored, homeDefaultsVersion: HOME_DEFAULTS_VERSION };
 
   if (!isUntouchedHomeDefault(stored))
     return { ...stored, homeDefaultsVersion: HOME_DEFAULTS_VERSION };
@@ -264,6 +316,11 @@ export const isHomeMinimalLayout = (hiddenWidgets: string[], usageActive = false
 // fetch powers needsYou AND news. Narrowing either pair back to one key lets a
 // hidden widget silence a failure that explains the other's absence.
 const HOME_SECTION_WIDGET_COVERAGE: Record<string, HomeWidgetKey[]> = {
+  'autonomy': ['autonomy'],
+  'autonomy-error': ['autonomy'],
+  'pendingDecisions': ['pendingDecisions'],
+  'pendingDecisions-error': ['pendingDecisions'],
+  'pendingDecisions-execution-error': ['pendingDecisions'],
   'goals': ['goals'],
   'goals-error': ['goals'],
   'needsYou': ['needsYou'],

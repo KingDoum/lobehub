@@ -175,6 +175,41 @@ describe('AgentRuntimeService', () => {
       },
     );
 
+    it('records callback ids atomically on the durable operation start', async () => {
+      const recordStart = vi.spyOn((service as any).completionLifecycle, 'recordStart');
+      await service.createOperation({
+        ...mockParams,
+        autoStart: false,
+        initialMessages: [
+          { id: 'ordinary', metadata: {}, role: 'user' },
+          {
+            id: 'subagent-cb-1',
+            metadata: { subAgentCallback: { name: 'Worker', status: 'completed' } },
+            role: 'user',
+          },
+        ],
+      });
+
+      expect(recordStart).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadata: expect.objectContaining({
+            backgroundSubAgentCallbackIds: ['subagent-cb-1'],
+          }),
+          operationId: 'test-operation-1',
+        }),
+      );
+    });
+
+    it('refuses to start when cancellation revoked the background delivery at entry', async () => {
+      (
+        service as any
+      ).messageModel.authorizeBackgroundSubAgentDeliveryExecution.mockResolvedValueOnce(false);
+
+      await expect(service.createOperation({ ...mockParams, autoStart: false })).rejects.toThrow(
+        'is no longer authorized',
+      );
+    });
+
     it('leaves the init owed on the state and queues step 0 with the placeholder', async () => {
       const pendingInitRequest = { prompt: 'hi', runAttachments: {} } as any;
       const scheduleMessage = vi.fn().mockResolvedValue('msg-1');

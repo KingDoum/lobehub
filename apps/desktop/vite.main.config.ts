@@ -122,7 +122,14 @@ export default defineConfig(async (env) => {
       // on a scheme the OS never routes to it.
       'process.env.DESKTOP_APP_ID': JSON.stringify(process.env.DESKTOP_APP_ID),
       'process.env.DESKTOP_PROTOCOL_SCHEME': JSON.stringify(process.env.DESKTOP_PROTOCOL_SCHEME),
+      'process.env.DESKTOP_DISABLE_AUTO_UPDATE': JSON.stringify(
+        process.env.DESKTOP_DISABLE_AUTO_UPDATE,
+      ),
       'process.env.DESKTOP_EXTERNAL_NAVIGATION_HOSTS': JSON.stringify(externalNavigationHosts),
+      'process.env.DESKTOP_REMOTE_SERVER_URL': JSON.stringify(
+        process.env.DESKTOP_REMOTE_SERVER_URL,
+      ),
+      'process.env.DEVICE_GATEWAY_URL': JSON.stringify(process.env.DEVICE_GATEWAY_URL),
       'process.env.RENDERER_OTA_PUBLIC_KEY': JSON.stringify(process.env.RENDERER_OTA_PUBLIC_KEY),
       'process.env.UPDATE_CHANNEL': JSON.stringify(process.env.UPDATE_CHANNEL),
       'process.env.UPDATE_SERVER_URL': JSON.stringify(process.env.UPDATE_SERVER_URL),

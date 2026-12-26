@@ -2,8 +2,7 @@ import type { ChildProcess } from 'node:child_process';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, unlinkSync } from 'node:fs';
-import { access, appendFile, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { access, appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { finished as streamFinished } from 'node:stream/promises';
@@ -32,8 +31,7 @@ import {
   resolveHeterogeneousAgentCommand,
   resolveHeterogeneousProviderBinding,
 } from '@lobechat/heterogeneous-agents';
-import type { AskUserBridgeOptions } from '@lobechat/heterogeneous-agents/askUser';
-import { AskUserBridge } from '@lobechat/heterogeneous-agents/askUser';
+import type { AskUserBridge, AskUserBridgeOptions } from '@lobechat/heterogeneous-agents/askUser';
 import type {
   LobeBuiltinMcpServer,
   McpToolResult,
@@ -71,6 +69,7 @@ import type {
 import {
   AgentStreamPipeline,
   buildAgentInput,
+  buildCodexMcpConfigArgs,
   createFileStoreImageUploader,
   detectDshCommand,
   DSH_COMMAND,
@@ -130,6 +129,13 @@ import {
 } from '@/modules/heterogeneousAgent/inflightRunRegistry';
 import { fetchKimiCodeQuota } from '@/modules/heterogeneousAgent/kimiCodeQuota';
 import { buildLhHeteroExecEnv } from '@/modules/heterogeneousAgent/lhHeteroExecEnv';
+import {
+  type HeteroBrowserRunBinding,
+  type HeteroInterventionSlot,
+  setupLobeCcIntervention,
+  setupNativeAcpIntervention,
+  startLobeCcInterventionPump,
+} from '@/modules/heterogeneousAgent/lobeCcIntervention';
 import { PiRpcPool } from '@/modules/heterogeneousAgent/piRpcPool';
 import type { HostedProviderBinding } from '@/modules/heterogeneousAgent/providerBindingHost';
 import {
@@ -192,6 +198,8 @@ import {
   sendPromptWithAcpSession,
 } from './heterogeneousAgentSession';
 import { appendLoopbackNoProxy, buildInheritedSpawnEnv } from './heterogeneousAgentSpawnEnv';
+import * as memoryBoundary from './heteroMemoryBoundary';
+import { HeteroSessionCleanupRegistry } from './heteroSessionCleanup';
 import { redactPromptArgs } from './redactPromptArgs';
 import RemoteServerConfigCtr from './RemoteServerConfigCtr';
 
@@ -284,12 +292,6 @@ export interface HeteroTranscriptReplayOutcome {
   };
 }
 
-/** Run identity the browser MCP tools need to reach the right in-app page. */
-interface BrowserRunBinding {
-  agentId?: string;
-  topicId?: string;
-}
-
 /**
  * A runtime dispatcher decides whether it handles a prompt for its agent
  * type. Returns `true` when handled (the caller returns early); `false` when
@@ -300,6 +302,7 @@ interface BrowserRunBinding {
 type HeterogeneousRuntimeDispatcher = (
   params: SendPromptParams,
   session: AgentSession,
+  context: { askUserBridge?: AskUserBridge; codexMcpUrl?: string },
 ) => Promise<boolean>;
 
 interface GetCodexQuotaParams {
@@ -352,14 +355,6 @@ interface LhHeteroExecTask {
  *
  * Lifecycle: startSession → sendPrompt → (heteroAgentEvent broadcasts) → stopSession
  */
-interface InterventionSlot {
-  bridge: AskUserBridge;
-  /** Resolves once bridge.events() iterator ends (after `cancelAll`). */
-  pumpDone?: Promise<void>;
-  /** Path to the per-op temp `mcp.json` we wrote for `--mcp-config`. */
-  tmpConfigPath?: string;
-}
-
 export default class HeterogeneousAgentCtr {
   /**
    * Remote-server credentials for the tool_result image upload.
@@ -420,7 +415,7 @@ export default class HeterogeneousAgentCtr {
     const { command, configDir, cwd, params, pid, scriptPath, session, startedAt } = args;
     this.getInflightRuns()?.upsert({
       agentId: params.agentId,
-      agentSessionId: session.agentSessionId,
+      agentSessionId: session.memoryContextMayBeExposed ? undefined : session.agentSessionId,
       agentType: session.agentType,
       assistantMessageId: params.assistantMessageId,
       bindingKey: session.hostedProviderBinding?.bindingKey,
@@ -428,6 +423,7 @@ export default class HeterogeneousAgentCtr {
       configDir,
       cwd,
       ipcSessionId: session.sessionId,
+      memoryContextMayBeExposed: session.memoryContextMayBeExposed,
       operationId: params.operationId,
       pid,
       scriptPath,
@@ -478,9 +474,11 @@ export default class HeterogeneousAgentCtr {
       }
     },
     // `true` = app-server handled the prompt; `false` = the generic `codex exec` spawn.
-    'codex': (params, session) =>
+    'codex': (params, session, context) =>
       dispatchCodexPrompt(this.codexAppServerHost(), params, session, {
         appServerEnabled: !!(session.useCodexAppServer || this.isCodexAppServerLabEnabled),
+        askUserBridge: context.askUserBridge,
+        mcpServerUrl: context.codexMcpUrl ?? null,
       }),
     'antigravity': async (params, session) => {
       await this.sendPromptWithAcp(params, session);
@@ -533,13 +531,14 @@ export default class HeterogeneousAgentCtr {
    * handler regardless of which `sessionId` it belongs to (one session can
    * fire many ops over its lifetime).
    */
-  private opIdToIntervention = new Map<string, InterventionSlot>();
+  private opIdToIntervention = new Map<string, HeteroInterventionSlot>();
   /**
    * Op → run identity for browser MCP tool session resolution. The main process
    * otherwise has no idea which topic an operation belongs to, and the browser
    * session is keyed by topic (`topic:<topicId>`).
    */
-  private opIdToBrowserBinding = new Map<string, BrowserRunBinding>();
+  private opIdToBrowserBinding = new Map<string, HeteroBrowserRunBinding>();
+  private readonly sessionCleanupRegistry = new HeteroSessionCleanupRegistry();
   /** Lazy single MCP server, started on first claude-code prompt. */
   private builtinMcpServer?: LobeBuiltinMcpServer;
   private builtinMcpStartPromise?: Promise<LobeBuiltinMcpServer>;
@@ -1040,7 +1039,7 @@ export default class HeterogeneousAgentCtr {
         )}\n`,
       );
 
-      return { dir, writeQueue: Promise.resolve() };
+      return memoryBoundary.createHeteroMemoryTraceSession(dir, stdinPayload);
     } catch (error) {
       logger.warn('Failed to initialize CLI trace directory:', error);
     }
@@ -1064,7 +1063,7 @@ export default class HeterogeneousAgentCtr {
     fileName: string,
     data: Buffer | string,
   ): Promise<void> | undefined {
-    if (!trace) return;
+    if (!trace || trace.redactContent) return;
 
     const filePath = path.join(trace.dir, fileName);
 
@@ -1076,7 +1075,7 @@ export default class HeterogeneousAgentCtr {
     fileName: string,
     data: string,
   ): Promise<void> | undefined {
-    if (!trace) return;
+    if (!trace || trace.redactContent) return;
 
     const filePath = path.join(trace.dir, fileName);
 
@@ -1098,6 +1097,9 @@ export default class HeterogeneousAgentCtr {
   // ─── Broadcast ───
 
   private broadcast<T>(channel: string, data: T) {
+    data = memoryBoundary.sanitizeHeteroAgentBroadcast(channel, data, (sessionId) =>
+      this.sessions.get(sessionId),
+    );
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) {
         win.webContents.send(channel, data);
@@ -1116,29 +1118,22 @@ export default class HeterogeneousAgentCtr {
     bridge: AskUserBridge;
     cleanup: () => Promise<void>;
   } {
-    // Cursor keeps its legacy renderer identifier; every provider stays explicit.
-    const bridge = new AskUserBridge(operationId, {
-      identifier: provider === 'cursor' ? 'claude-code' : provider,
+    return setupNativeAcpIntervention({
+      broadcast: (event) => this.broadcast('heteroAgentEvent', { event, sessionId }),
+      interventions: this.opIdToIntervention,
+      onError: (error) => {
+        logger.warn('ACP AskUserQuestion bridge pump error:', error);
+      },
+      operationId,
       provider,
     });
-    const pumpDone = (async () => {
-      for await (const event of bridge.events()) {
-        this.broadcast('heteroAgentEvent', { event, sessionId });
-      }
-    })().catch((error) => {
-      logger.warn('ACP AskUserQuestion bridge pump error:', error);
-    });
-    const slot: InterventionSlot = { bridge, pumpDone };
-    this.opIdToIntervention.set(operationId, slot);
+  }
 
-    return {
-      bridge,
-      cleanup: async () => {
-        bridge.cancelAll('session_ended');
-        await pumpDone;
-        this.opIdToIntervention.delete(operationId);
-      },
-    };
+  private async cleanupSessionResources(sessionId: string) {
+    const failures = await this.sessionCleanupRegistry.cleanup(sessionId);
+    for (const reason of failures) {
+      logger.warn('Failed to clean up a session operation:', reason);
+    }
   }
 
   /**
@@ -1174,60 +1169,6 @@ export default class HeterogeneousAgentCtr {
       });
     }
     return this.builtinMcpStartPromise;
-  }
-
-  /**
-   * Register a per-op AskUserQuestion bridge, write its temp `mcp.json`,
-   * and stash it for the spawn path. The actual bridge event pump is started
-   * from `handleSpawnedAgentProcess`, where it can share the stdout broadcast
-   * queue instead of racing the adapter pipeline as a second producer.
-   */
-  private async setupInterventionForOp(
-    operationId: string,
-    provider: 'claude-code' | 'qoder',
-    browserBinding?: BrowserRunBinding,
-  ): Promise<{ bridge: AskUserBridge; cleanup: () => Promise<void>; tmpConfigPath: string }> {
-    const server = await this.ensureBuiltinMcpServerStarted();
-    const bridge = server.registerOperation(
-      operationId,
-      new AskUserBridge(operationId, { identifier: provider, provider }),
-    );
-    if (browserBinding?.agentId || browserBinding?.topicId) {
-      this.opIdToBrowserBinding.set(operationId, browserBinding);
-    }
-    const tmpConfigPath = path.join(os.tmpdir(), `lobe-cc-mcp-${operationId}.json`);
-
-    // `alwaysLoad: true` is the undocumented CC flag that promotes our
-    // server's tool out of the deferred set so the model calls it directly
-    // (no ToolSearch hop). See spike notes — falls back to the
-    // 2-hop ToolSearch path if a future CC drops the flag, no breakage.
-    const config = {
-      mcpServers: {
-        lobe_cc: {
-          alwaysLoad: true,
-          type: 'http' as const,
-          url: server.urlForOperation(operationId),
-        },
-      },
-    };
-    await writeFile(tmpConfigPath, JSON.stringify(config), 'utf8');
-
-    const slot: InterventionSlot = { bridge, tmpConfigPath };
-    this.opIdToIntervention.set(operationId, slot);
-
-    const cleanup = async () => {
-      // Unregistering on the server cancels all bridge pendings AND closes
-      // the events iterator (cancelAll fires from within unregisterOperation).
-      this.builtinMcpServer?.unregisterOperation(operationId);
-      await slot.pumpDone;
-      this.opIdToIntervention.delete(operationId);
-      this.opIdToBrowserBinding.delete(operationId);
-      await unlink(tmpConfigPath).catch(() => {
-        /* file may already be gone if app crashed mid-prompt */
-      });
-    };
-
-    return { bridge, cleanup, tmpConfigPath };
   }
 
   /**
@@ -1404,6 +1345,7 @@ export default class HeterogeneousAgentCtr {
       cwd: params.cwd,
       env: sessionEnv || appSignInEnv ? { ...appSignInEnv, ...sessionEnv } : undefined,
       hostedProviderBinding,
+      memoryContextMayBeExposed: false,
       serverDefaultApiConfig:
         params.providerBinding?.kind === 'server-default'
           ? params.providerBinding.apiConfig
@@ -1441,6 +1383,7 @@ export default class HeterogeneousAgentCtr {
     // A replay reads a file and calls no model, so it bypasses server-default
     // operation accounting entirely.
     if (params.replayTranscript) return this.replayTranscript(params);
+    if (session) memoryBoundary.applyHeteroMemoryContextBoundary(session, params);
     const serverDefaultApiConfig = session?.serverDefaultApiConfig;
     if (!session || !serverDefaultApiConfig) return this.sendPromptImpl(params);
     if (!params.topicId) throw new Error('Server-default execution requires a topic');
@@ -1541,22 +1484,59 @@ export default class HeterogeneousAgentCtr {
     // SDK) select themselves via the runtime registry. A dispatcher that
     // returns `true` handled the prompt; `false` falls through to the generic
     // CLI spawn below.
+    const setupIntervention = async () =>
+      setupLobeCcIntervention({
+        server: await this.ensureBuiltinMcpServerStarted(),
+        operationId: params.operationId,
+        provider: session.agentType as 'claude-code' | 'codex' | 'qoder',
+        browserBinding: { agentId: params.agentId, topicId: params.topicId },
+        interventions: this.opIdToIntervention,
+        browserBindings: this.opIdToBrowserBinding,
+      }).catch((err) => {
+        logger.warn('Failed to set up AskUserQuestion bridge — proceeding without it:', err);
+        return undefined;
+      });
+
+    const codexIntervention = session.agentType === 'codex' ? await setupIntervention() : undefined;
+    const cleanupCodexIntervention = codexIntervention
+      ? this.sessionCleanupRegistry.track(session.sessionId, async () => {
+          await codexIntervention.cleanup().catch((error) => {
+            logger.warn('Failed to clean up the Codex MCP operation:', error);
+          });
+        })
+      : undefined;
+    if (codexIntervention && session.cancelledByUs) {
+      await cleanupCodexIntervention?.();
+      await this.completeCancelledSessionBeforeLaunch(session);
+      return;
+    }
     const runtimeDispatcher = this.runtimeDispatchers[session.agentType];
-    if (runtimeDispatcher && (await runtimeDispatcher(params, session))) return;
+    if (runtimeDispatcher) {
+      let handled = false;
+      try {
+        handled = await runtimeDispatcher(params, session, {
+          askUserBridge: codexIntervention?.bridge,
+          codexMcpUrl: codexIntervention?.mcpUrl,
+        });
+      } catch (error) {
+        await cleanupCodexIntervention?.();
+        throw error;
+      }
+      if (handled) {
+        await cleanupCodexIntervention?.();
+        return;
+      }
+    }
 
     // Stand up the AskUserQuestion MCP bridge for supported prompts BEFORE
     // building the spawn plan so the launch can wire the temp config path
     // into `--mcp-config`. Other agents skip this entirely.
     const intervention =
-      session.agentType === 'claude-code' || session.agentType === 'qoder'
-        ? await this.setupInterventionForOp(params.operationId, session.agentType, {
-            agentId: params.agentId,
-            topicId: params.topicId,
-          }).catch((err) => {
-            logger.warn('Failed to set up AskUserQuestion bridge — proceeding without it:', err);
-            return undefined;
-          })
-        : undefined;
+      codexIntervention && cleanupCodexIntervention
+        ? { ...codexIntervention, cleanup: cleanupCodexIntervention }
+        : session.agentType === 'claude-code' || session.agentType === 'qoder'
+          ? await setupIntervention()
+          : undefined;
 
     let spawnPlan;
     let traceSession;
@@ -1581,7 +1561,13 @@ export default class HeterogeneousAgentCtr {
         systemContext: params.systemContext,
       });
       spawnPlan = await buildHeterogeneousSpawnPlan(session.agentType, {
-        args: [...session.args, ...(systemPrompt?.args ?? [])],
+        args: [
+          ...session.args,
+          ...(systemPrompt?.args ?? []),
+          ...(session.agentType === 'codex' && intervention?.mcpUrl
+            ? buildCodexMcpConfigArgs(intervention.mcpUrl)
+            : []),
+        ],
         cliVersion: session.cliVersion,
         helpers: {
           buildAgentInput: async (agentType, input) => {
@@ -2147,7 +2133,7 @@ export default class HeterogeneousAgentCtr {
     useStdin,
   }: {
     cwd: string;
-    intervention?: Awaited<ReturnType<HeterogeneousAgentCtr['setupInterventionForOp']>>;
+    intervention?: Awaited<ReturnType<typeof setupLobeCcIntervention>>;
     params: SendPromptParams;
     proc: ChildProcess;
     reject: (reason?: unknown) => void;
@@ -2269,16 +2255,19 @@ export default class HeterogeneousAgentCtr {
     };
 
     if (intervention) {
-      const pumpDone = (async () => {
-        for await (const event of intervention.bridge.events()) {
-          broadcastBridgeEvent(event);
-        }
-        await stdoutBroadcastQueue;
-      })().catch((err) => {
-        logger.warn('AskUserQuestion bridge pump error:', err);
+      const pumpDone = startLobeCcInterventionPump({
+        bridge: intervention.bridge,
+        onError: (err) => {
+          logger.warn('AskUserQuestion bridge pump error:', err);
+        },
+        onEvent: broadcastBridgeEvent,
+        pumpClaimed: intervention.pumpClaimed,
+        waitForBroadcast: () => stdoutBroadcastQueue,
       });
-      const slot = this.opIdToIntervention.get(params.operationId);
-      if (slot) slot.pumpDone = pumpDone;
+      if (pumpDone) {
+        const slot = this.opIdToIntervention.get(params.operationId);
+        if (slot) slot.pumpDone = pumpDone;
+      }
       if (session.liveInput && params.permissionMode && session.agentType === 'claude-code') {
         attachCliPermissionPrompts({
           bridge: intervention.bridge,
@@ -2686,7 +2675,9 @@ export default class HeterogeneousAgentCtr {
    */
   async getSessionInfo(params: GetSessionInfoParams): Promise<SessionInfo> {
     const session = this.sessions.get(params.sessionId);
-    return { agentSessionId: session?.agentSessionId };
+    return {
+      agentSessionId: session?.memoryContextMayBeExposed ? undefined : session?.agentSessionId,
+    };
   }
 
   /** Query a heterogeneous CLI's model catalog using the same rules as a real local session. */
@@ -2940,6 +2931,7 @@ export default class HeterogeneousAgentCtr {
     if (!session) return;
 
     session.cancelledByUs = true;
+    await this.cleanupSessionResources(session.sessionId);
     if (session.dshSession) {
       await session.dshSession.dispose();
       return;
@@ -3015,6 +3007,8 @@ export default class HeterogeneousAgentCtr {
 
     const session = this.sessions.get(params.sessionId);
     if (!session) return;
+
+    await this.cleanupSessionResources(params.sessionId);
 
     if (session.dshSession) {
       session.cancelledByUs = true;

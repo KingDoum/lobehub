@@ -231,15 +231,50 @@ describe('mobileRouter Docs routes', () => {
 });
 
 describe('mobileRouter project channel links', () => {
-  // Channels have no mobile layout: a project's Channel link opens the project home.
+  // A project's Channel links open the same mobile Channel page as the top-level ones; the
+  // standalone list stays out of a project, whose own sidebar has no Channel section to mirror.
   it.each([
-    '/project/prj_1/channels/chn_1',
-    '/project/prj_1/channels/chn_1/settings',
-    '/acme/project/prj_1/channels/chn_1/threads/cht_1',
-  ])('redirects %s to the project home', (pathname) => {
+    ['/project/prj_1/channels/chn_1', ':channelId'],
+    ['/channels/chn_1/threads', ':channelId/threads'],
+    ['/acme/channels/chn_1/threads', ':channelId/threads'],
+    ['/project/prj_1/channels/chn_1/threads', ':channelId/threads'],
+    ['/acme/project/prj_1/channels/chn_1/threads', ':channelId/threads'],
+    ['/project/prj_1/channels/chn_1/settings', ':channelId/settings'],
+    ['/acme/project/prj_1/channels/chn_1/threads/cht_1', 'threads/:threadId'],
+  ])('opens %s on the Channel page', (pathname, pattern) => {
     const leaf = matchRoutes(mobileRoutes, pathname)?.at(-1)?.route;
 
-    expect(leaf?.path).toBe('channels/*');
+    expect(leaf?.path).toBe(pattern);
+    // A real page, not the placeholder redirect these links used to land on. A thread route
+    // carries no element of its own; it renders inside the Channel page's element.
+    if (pattern !== 'threads/:threadId') {
+      expect((leaf?.element as ReactElement<{ to?: string }>).props.to).toBeUndefined();
+    }
+  });
+
+  it('keeps the thread list as its own page beside the existing thread detail route', () => {
+    const list = matchRoutes(mobileRoutes, '/acme/project/prj_1/channels/chn_1/threads')!;
+    const detail = matchRoutes(mobileRoutes, '/acme/project/prj_1/channels/chn_1/threads/cht_1')!;
+
+    expect(list.at(-1)?.route.path).toBe(':channelId/threads');
+    expect(list.at(-1)?.params).toMatchObject({
+      channelId: 'chn_1',
+      projectId: 'prj_1',
+      workspaceSlug: 'acme',
+    });
+    expect(detail.at(-1)?.route.path).toBe('threads/:threadId');
+    expect(detail.at(-1)?.params).toMatchObject({
+      channelId: 'chn_1',
+      projectId: 'prj_1',
+      threadId: 'cht_1',
+      workspaceSlug: 'acme',
+    });
+  });
+
+  it('sends a bare project /channels back to the project home', () => {
+    const leaf = matchRoutes(mobileRoutes, '/project/prj_1/channels')?.at(-1)?.route;
+
+    expect(leaf?.index).toBe(true);
     expect((leaf?.element as ReactElement<{ to?: string }>).props.to).toBe('..');
   });
 });

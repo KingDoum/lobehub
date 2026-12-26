@@ -20,6 +20,7 @@ import type {
   ChannelRequestConnectorParams,
   ChannelRequestCredentialParams,
 } from './channelMessageCard';
+import type { ChannelProposal } from './channelProposal';
 import type { ChannelReacted, ChannelReactParams } from './channelReaction';
 
 /** Result of drawing a card for the run's reply: what to fix, or the surface it replaced. */
@@ -83,9 +84,20 @@ export interface ChannelCliPosted {
  */
 export interface ChannelCliApi {
   cardGuide: Query<{ components?: string[] } | undefined, { guide: string }>;
+  delegated: Mutation<
+    {
+      channelId: string;
+      threadId?: string;
+      limit?: number;
+      before?: number;
+      post?: { memberId?: string; content: string; requestKey: string };
+    },
+    unknown
+  >;
   listChannels: Query<ChannelListChannelsParams, ChannelDirectoryPage>;
   listThreads: Query<ChannelListThreadsParams, ChannelThreadPage>;
   postMessage: Mutation<ChannelCliPostParams & WithRequestKey, ChannelCliPosted>;
+  propose: Mutation<ChannelProposal, { id: string }>;
   react: Mutation<ChannelReactParams & { remove?: boolean }, ChannelReacted>;
   readMessage: Query<ChannelReadMessageParams, ChannelHistoryMessageDetail>;
   readMessages: Query<ChannelReadMessagesParams, ChannelHistoryPage>;

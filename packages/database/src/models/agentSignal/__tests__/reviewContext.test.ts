@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { getTestDB } from '../../../core/getTestDB';
 import {
   agentDocuments,
+  agentOperations,
   agents,
   documents,
   messagePlugins,
@@ -159,6 +160,15 @@ describe('AgentSignalReviewContextModel', () => {
         },
         {
           agentId,
+          content: 'invalid arguments',
+          createdAt: new Date('2026-05-03T12:30:00.000Z'),
+          id: 'agent-signal-review-context-invalid',
+          role: 'assistant',
+          topicId,
+          userId,
+        },
+        {
+          agentId,
           content: 'document tool failed',
           createdAt: new Date('2026-05-03T13:00:00.000Z'),
           id: 'agent-signal-review-context-tool-2',
@@ -179,7 +189,16 @@ describe('AgentSignalReviewContextModel', () => {
       await serverDB.insert(messagePlugins).values([
         {
           apiName: 'createDocument',
-          arguments: '{"title":"Release Skill"}',
+          arguments: '{"skillDocumentId":"invalid"',
+          error: { message: 'timeout while creating document' },
+          id: 'agent-signal-review-context-invalid',
+          identifier: 'lobe-agent-documents',
+          toolCallId: 'tool-call-review-context-invalid',
+          userId,
+        },
+        {
+          apiName: 'createDocument',
+          arguments: '{"title":"Release Skill","skillDocumentId":"success"}',
           id: 'agent-signal-review-context-tool-1',
           identifier: 'lobe-agent-documents',
           toolCallId: 'tool-call-review-context-1',
@@ -187,7 +206,7 @@ describe('AgentSignalReviewContextModel', () => {
         },
         {
           apiName: 'createDocument',
-          arguments: '{"title":"Release Skill"}',
+          arguments: '{"skillDocumentId":"skill-2"}',
           error: { message: 'timeout while creating document' },
           id: 'agent-signal-review-context-tool-2',
           identifier: 'lobe-agent-documents',
@@ -215,7 +234,11 @@ describe('AgentSignalReviewContextModel', () => {
       expect(result).toEqual([
         expect.objectContaining({
           apiName: 'createDocument',
-          failedCount: 1,
+          failedCount: 2,
+          failures: [
+            { messageId: 'agent-signal-review-context-tool-2', skillDocumentId: 'skill-2' },
+            { messageId: 'agent-signal-review-context-invalid' },
+          ],
           identifier: 'lobe-agent-documents',
           messageIds: expect.arrayContaining([
             'agent-signal-review-context-tool-1',
@@ -224,7 +247,7 @@ describe('AgentSignalReviewContextModel', () => {
           sampleArgs: expect.arrayContaining([expect.stringContaining('Release Skill')]),
           sampleErrors: [expect.stringContaining('timeout while creating document')],
           topicIds: [topicId],
-          totalCount: 2,
+          totalCount: 3,
         }),
       ]);
     });
@@ -309,6 +332,39 @@ describe('AgentSignalReviewContextModel', () => {
   });
 
   describe('listTopicActivity', () => {
+    it('excludes standalone nightly reviews before the expertise topic limit', async () => {
+      await serverDB.insert(users).values({ id: userId });
+      await serverDB.insert(agents).values(createReviewAgents(agentId, userId));
+      await serverDB.insert(topics).values([
+        { agentId, userId, id: topicId, trigger: 'channel' },
+        { agentId, userId, id: 'review' },
+      ]);
+      await serverDB.insert(messages).values(
+        [topicId, 'review'].map((id, index) => ({
+          agentId,
+          userId,
+          topicId: id,
+          id: `msg-${id}`,
+          role: 'user' as const,
+          createdAt: new Date(1000 + index),
+        })),
+      );
+      await serverDB.insert(agentOperations).values({
+        id: 'nightly-review-context',
+        userId,
+        agentId,
+        topicId: 'review',
+        metadata: { agentSignal: { kind: 'nightly-review' } },
+        status: 'done',
+      });
+      const model = new AgentSignalReviewContextModel(serverDB, userId);
+      const options = { agentId, limit: 1, windowStart: new Date(0), windowEnd: new Date(5000) };
+      expect(await model.listTopicActivity({ ...options, expertiseOnly: true })).toMatchObject([
+        { topicId },
+      ]);
+      expect(await model.listTopicActivity(options)).toMatchObject([{ topicId: 'review' }]);
+    });
+
     it('returns bounded failed tool and message evidence for nightly self-review', async () => {
       await serverDB.insert(users).values({ id: userId });
       await serverDB.insert(agents).values(createReviewAgents(agentId, userId));

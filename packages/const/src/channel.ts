@@ -3,7 +3,7 @@ export const CHANNEL_IDLE_REFRESH_MS = 60_000;
 
 // An optional leading segment is the workspace slug, then an optional project scope.
 export const CHANNEL_PATH =
-  /^((?:\/[^/]+)?(?:\/project\/[^/]+)?\/channels\/([^/]+))(?:\/settings|\/threads\/([^/]+))?\/?$/;
+  /^((?:\/[^/]+)?(?:\/project\/[^/]+)?\/channels\/([^/]+))(?:\/settings|\/threads(?:\/([^/]+))?)?\/?$/;
 
 /** Which Channel a (possibly workspace-prefixed or project-scoped) pathname opens, if any. */
 export const matchChannel = (pathname: string): string | undefined =>

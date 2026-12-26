@@ -23,6 +23,16 @@ export const oppositeFollowUpBehavior = (mode: FollowUpBehavior): FollowUpBehavi
 export interface UserGeneralConfig {
   animationMode?: AnimationMode;
   costEstimateWarningThreshold?: number;
+  desktopPetAlerts?: string;
+  /** Announce a newly completed task briefly. @default true */
+  desktopPetCelebrate?: boolean;
+  /** Show the page-level desktop pet on personal chat routes. @default false */
+  desktopPetEnabled?: boolean;
+  /** Allow the pet response to include agent names. @default false */
+  desktopPetShowAgentNames?: boolean;
+  /** Allow the pet response to include topic titles while enabled. @default true */
+  desktopPetShowTopicTitles?: boolean;
+  desktopPetSize?: number;
   /**
    * Whether to auto-scroll during AI streaming output
    * @default true

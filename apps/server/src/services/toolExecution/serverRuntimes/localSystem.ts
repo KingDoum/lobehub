@@ -12,7 +12,7 @@ import {
 } from '@/server/services/deviceGateway/managedDeviceWake';
 import { buildShellCompletion } from '@/server/services/deviceGateway/toolCallCompletion';
 import { runWithDeviceCredential } from '@/server/services/managedDeviceCredential/tools';
-import { buildDeviceLhEnv } from '@/server/services/toolExecution/preprocessLhCommand';
+import { buildDeviceLhEnv, mintDeviceRunJwt } from '@/server/services/toolExecution/preprocessLhCommand';
 
 import {
   buildAgentFileScanRequest,
@@ -167,7 +167,19 @@ export const localSystemRuntime: ServerRuntimeRegistration = {
             agentId: context.agentId,
           };
           const lhEnv = buildDeviceLhEnv({
+            agentId: context.agentId,
+            // The gateway-addressing scope decides whose machine this is: an
+            // `undefined` here means the run's own personal device, the only
+            // place the run's sign-in may travel (see `buildDeviceLhEnv`). A
+            // workspace device may belong to another member, so it keeps
+            // authenticating as itself.
+            // 测试/裁剪环境里该模块可能被 mock 且未提供此函数：缺省即不下发 JWT
+            jwt:
+              (await getDeviceWorkspaceId()) || typeof mintDeviceRunJwt !== 'function'
+                ? undefined
+                : await mintDeviceRunJwt(context.userId),
             operationId: context.operationId,
+            topicId: context.topicId,
             workspaceId: await getContentWorkspaceId(),
           });
           if (lhEnv) finalArgs = { ...finalArgs, env: { ...lhEnv, ...finalArgs.env } };
