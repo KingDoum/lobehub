@@ -626,8 +626,8 @@ NAS 上 Agent 继续调用 `lh`，只在具备会话标识的 zsh 中把明确�
 - `channel-commands` 是唯一命令清单，`validate-command-list.sh` 校验摘要。`pack.sh` 只从干净提交打包已构建产物，固定 Node 下限和 pnpm 完整性版本，检查归档白名单、运行时版本、依赖和手册，生成 tgz 与 `SHA256SUMS`。无原生二进制的 JavaScript 依赖（`shell-quote`、`ws`）强制打入 CLI 单文件；手动工作流在无 `node_modules` 的临时目录验证嵌入式入口，再于源码外生成并冻结本次构建锁，记录锁摘要、完整提交号、包版本和七组帮助/手册检查。
 - `install.sh` 用 GitHub API 完整分页并核对 `total_count`，校验手动成功运行、可信工作流、目标提交、唯一 artifact 名及 GitHub 计算的 zip 摘要；验证包内容、Node 版本和安装后的运行时、七组帮助/手册后才原子替换 `~/.local/bin/lh-custom`。`rollback.sh` 可在当前版本损坏时恢复保存的链接或文件，受管归属按原始链接与安装记录独立判断，即使整个旧 release 目录缺失也不降级为可变来源；受管目标先验路径和有效 SHA 再执行，记录或 SHA 不可核实时不接受同路径新文件。普通源码启动器的版本漂移会明确警告；首次安装无旧入口时要求先关闭分流再显式移除。
 - 文件：`scripts/lh-custom/{agent.zsh,agent.test.zsh,channel-commands,validate-command-list.sh,pack.sh,pack.test.sh,verify-artifact.mjs,install.sh,install.test.sh,rollback.sh}`、`.github/workflows/build-custom-cli.yml`、`apps/cli/src/api/channel.test.ts`、[开发与兼容说明](12-custom-cli-agent-routing.md)。
-- 本地验证：M1 分流、M2 打包和 M3 安装回退测试均使用临时 HOME、临时 Git 仓库和合成 artifact；真实仓库配置下打包脚本会先通过工具链校验，并因开发工作树有改动而拒绝。真实 Actions 构建、NAS 入口切换、独立环境产品验收和上游新版本适配仍未执行。
-- 回退：先在 zsh 撤销 `lh` 函数并停止加载 `agent.zsh`，再运行 `rollback.sh`；无旧入口的首次安装必须传 `--routing-disabled`。历史 release 目录保留用于再次回退，官方 `lh` 不需恢复。无数据库迁移和服务端部署。
+- 本地验证：M1 分流、M2 打包和 M3 安装回退测试均使用临时 HOME、临时 Git 仓库和合成 artifact。2026-12-26 已在 `release/v2.3.11` 的提交 `263faa7a5d42` 上完成真实 Actions 构建，运行 `51887835857` 产出并安装 `lh-custom-263faa7a5d42`，NAS 入口和频道手册验收通过。后续上游升级仍需重复核对 artifact 提交号与分流清单。
+- 回退：先在 zsh 撤销 `lh` 函数并停止加载 `agent.zsh`，再运行 `rollback.sh`；无旧入口的首次安装必须传 `--routing-disabled`。历史 release 目录保留用于再次回退，官方 `lh` 不需恢复。2026-12-26 的当前入口指向提交 `263faa7a5d42`，上一版本仍保留在用户 release 目录中。
 - Rebases 风险：中。同步上游时重点核对频道子命令、二进制入口、构建产物资源、Node 要求、手册生成、`.github/workflows/build-custom-cli.yml` 的 artifact 布局及 P-25 路由；更新清单摘要、产物白名单和安装器元数据校验时须同步模拟测试。
 
 ## P-27 自治 2.0

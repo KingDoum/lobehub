@@ -117,3 +117,13 @@ scripts/lh-custom/rollback.sh --routing-disabled
 不要用删除整个 `~/.local/bin`、替换全局 `lh` 或重启服务来替代回退。历史 release 暂不自动清理，确保最近一次可用产物过期后仍可回退。
 
 `lh channel create-thread` 还需要服务端部署 P-25 的 `channel.startThread`。安装 CLI 不会部署服务端。旧服务端缺少该过程时，客户端会说明 `channel.startThread` 不存在并提示核对路由和 CLI 版本，只执行一次写调用，不会改发主频道或反复创建；处理办法是补齐同版本服务端，不能靠重试 CLI 解决。完整上游升级核对项见 [定制 CLI 分流说明](12-custom-cli-agent-routing.md)。
+
+## 9. 2026-12-26 v2.3.10 → v2.3.11 实录
+
+- 上游正式版：`v2.3.11`。`v2.3.12-canary.*` 未跟进。
+- 发布提交：`263faa7a5d42ad021f430d137d9ee64399a39766`，由 `v2.3.11` 合并现有 `release/v2.3.10` 定制提交后，再加入频道与 Codex 记忆会话改动。
+- `lobehub-ops check v2.3.11 v2.3.10`：14 个补丁文件零重叠，真重叠面 1 个文件，新增上游 SQL 为 0，未发现 DROP/TRUNCATE 或改列类型。试合并无冲突。
+- 镜像构建：`Build Custom LobeHub Image` 已推送 `ghcr.io/kingdoum/lobehub:sha-263faa7`，OCI revision 与发布提交一致。`Test Selected Files` 成功，Windows Desktop 子任务成功。
+- 定制 CLI：手动运行 `51887835857` 成功，artifact `lh-custom-263faa7a5d42...` 已安装，版本为 `0.0.452-fork.263faa7a5d42`。频道路由切换到 `$HOME/.config/lobehub/routing/263faa7a5d42...`，`lh man channel create-thread` 通过。
+- 部署验收：`lobehub-ops deploy` 备份数据库 240 MB，镜像从 `lobe-custom:release-v2.3.10-c51e26c` 切换到 `lobe-custom:release-v2.3.11-263faa7`。迁移水位 `254 → 255`，接口、Gateway、SPA、RestartCount 和话题消息关联全部通过。独立 `verify standalone` 再次通过。
+- 备份与回退：部署日志在 `backups/deploy.20261226_113021.log`，上一镜像保留为 `lobe-custom:release-v2.3.10-c51e26c`。未执行 `docker compose down`。

@@ -8,7 +8,7 @@
 
 | 服务名（compose） | 容器名 | 镜像 | 端口 / IP |
 |-|-|-|-|
-| `lobe` | `lobe-database` | `lobe-custom:release-v2.3.7-ntfy` | `3210:3210`，固定 `172.18.0.7` |
+| `lobe` | `lobe-database` | `lobe-custom:release-v2.3.11-263faa7` | `3210:3210`，固定 `172.18.0.7` |
 | `logto` | `lobe-logto` | `svhd/logto:1.38` | `3001-3002` |
 | `minio` | `lobe-minio` | `minio/minio` | 见 compose |
 | `postgresql` | `lobe-postgres` | `paradedb/paradedb:0.21.14-pg17` | 见 compose |
@@ -52,7 +52,7 @@
 | 回滚 | `lobehub-ops rollback [镜像]` | 回到 `state.previous_tag` 或指定镜像 |
 | 验证 | `lobehub-ops verify` | 迁移水位、启动日志、RestartCount、revision、首页 SPA 资源、话题-消息关联 |
 
-**停机窗口**：实测约 **5–8 秒**。会打断在途会话，挑无人使用时执行。
+**停机窗口**：2026-12-26 v2.3.11 实测约 **13 秒**（从重建到就绪）。会打断在途会话，挑无人使用时执行。
 
 **永不 `docker compose down`**：会删 `lobe-network`，agent / device gateway 以 external 引用它，工具通道会全断。
 
