@@ -9,6 +9,7 @@ import type {
   ChannelReadMessageParams,
   ChannelReadMessagesParams,
   ChannelRequestConnectorParams,
+  ChannelRequestDecisionsParams,
 } from '@lobechat/types';
 import { normalizeChannelAskInput } from '@lobechat/types';
 
@@ -23,6 +24,7 @@ import { appEnv } from '@/envs/app';
 import { FileService } from '@/server/services/file';
 
 import { signChannelAttachments } from './attachmentUrls';
+import { decisionInput } from './decisionInput';
 import { assertChannelEnabled } from './featureGate';
 import { notifyChannel } from './notify';
 
@@ -146,6 +148,17 @@ export class ChannelHistoryService {
    * Posts a card in the run's conversation asking its requester to connect a connector; the
    * person connects from the card. `requestKey` (the tool call) keeps a retry from posting twice.
    */
+  requestDecisions = async (params: ChannelRequestDecisionsParams, key: string) => {
+    await assertChannelEnabled(this.userId);
+    const { channelId, result } = await this.repository.requestDecisions(
+      this.operationId,
+      decisionInput.parse(params),
+      key,
+    );
+    await notifyChannel(this.db, channelId);
+    return result;
+  };
+
   requestConnector = async (
     params: ChannelRequestConnectorParams,
     requestKey: string,

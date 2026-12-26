@@ -43,7 +43,7 @@ const isUnmarkedDefaultCandidate = (channel: TitledChannel) =>
 export const withDisplayTitles = async <T extends TitledChannel>(
   db: LobeChatDatabase | Transaction,
   rows: T[],
-): Promise<Array<T & { displayTitle: string }>> => {
+): Promise<Array<T & { displayTitle: string; projectDefault: boolean }>> => {
   const projectIds = [
     ...new Set(
       rows
@@ -78,6 +78,7 @@ export const withDisplayTitles = async <T extends TitledChannel>(
     (isUnmarkedDefaultCandidate(row) && unmarkedProjects.has(row.projectId!));
   return rows.map((row) => ({
     ...row,
+    projectDefault: isDefault(row),
     displayTitle: (isDefault(row) && nameOf.get(row.projectId!)) || row.title,
   }));
 };

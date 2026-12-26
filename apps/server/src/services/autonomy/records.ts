@@ -89,7 +89,9 @@ export const limits = () => ({
 export function exhausted(s: Details) {
   const cap = limits();
   return (
-    s.tokens >= cap.tokens || s.cost >= cap.cost || Date.now() - s.startedAt >= cap.minutes * 60000
+    s.extraTokens >= cap.tokens ||
+    s.cost >= cap.cost ||
+    Date.now() - s.startedAt >= cap.minutes * 60000
   );
 }
 export const visible = sql`exists (select 1 from ${topics} where ${topics.id}=${runs.topicId} and ${topics.userId}=${runs.userId} and ${topics.workspaceId} is not distinct from ${runs.workspaceId} and ${topics.isDeleted} is not true)

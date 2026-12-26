@@ -46,6 +46,7 @@ import {
   ConnectorRequestCard,
   DeviceGrantRequestCard,
 } from './ChannelRequestCards';
+import { DecisionCard } from './DecisionCard';
 import { authorAvatar, isCurrentUserAuthor, memberName } from './memberName';
 import { CHANNEL_MENTION_TAG, remarkChannelMentions } from './mentionMarkdown';
 import { MessageAttachments } from './MessageAttachments';
@@ -172,11 +173,13 @@ export const ChannelMessage = ({
   // A question card shows its options itself; the text fallback after the Agent's words is for
   // clients that cannot render it.
   // A card's text form follows the reply's own words in `content`; only the words are shown.
-  const body = message.ask
-    ? message.content.slice(0, message.ask.bodyLength)
-    : message.surfaces?.length
-      ? message.content.slice(0, message.surfacesBodyLength ?? message.content.length)
-      : message.content;
+  const body = message.decision
+    ? message.content.slice(0, message.decision.bodyLength)
+    : message.ask
+      ? message.content.slice(0, message.ask.bodyLength)
+      : message.surfaces?.length
+        ? message.content.slice(0, message.surfacesBodyLength ?? message.content.length)
+        : message.content;
   const hasRequestCard = Boolean(message.agentAccess || message.deviceGrant || message.connector);
   // A reply sent from a card's button reads as the form it submitted, not the payload it carries.
   const submittedAction =
@@ -407,6 +410,7 @@ export const ChannelMessage = ({
                 threadId={threadId}
               />
             )}
+            {message.decision && <DecisionCard card={message.decision} detail={detail} />}
             {message.connector && (
               <ConnectorRequestCard
                 disabled={detail.channel.status === 'archived'}

@@ -1,10 +1,9 @@
 import { INBOX_SESSION_ID } from '@lobechat/const';
-import { and, count, desc, eq, gte, isNull, lte, notExists, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, isNull, lte, or, sql } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
 import {
   agentDocuments,
-  agentOperations,
   agents,
   documents,
   messagePlugins,
@@ -17,6 +16,7 @@ import { visibleMemoryState } from '../../utils/memoryVisibility';
 import { notShareVisitorMessage } from '../../utils/shareVisitor';
 import { notTrashed } from '../../utils/softDelete';
 import { buildWorkspaceWhere } from '../../utils/workspace';
+import { notNightlyReviewTopic } from './nightlyReview';
 
 const parseAggregateTimestamp = (value: Date | string) =>
   value instanceof Date ? value : new Date(value);
@@ -224,6 +224,7 @@ export class AgentSignalReviewContextModel {
       .where(
         and(
           this.ws(messagePlugins),
+          notNightlyReviewTopic(),
           eq(effectiveAgentId, options.agentId),
           gte(messages.createdAt, options.windowStart),
           lte(messages.createdAt, options.windowEnd),
@@ -320,25 +321,9 @@ export class AgentSignalReviewContextModel {
       .where(
         and(
           this.ws(messages),
-          // 专业经验只读取主线。排除独立夜审话题，避免系统提示被当作用户反馈。
+          notNightlyReviewTopic(),
           options.expertiseOnly
-            ? and(
-                isNull(messages.threadId),
-                notTrashed(messages.isDeleted),
-                notExists(
-                  this.db
-                    .select({ id: agentOperations.id })
-                    .from(agentOperations)
-                    .where(
-                      and(
-                        this.ws(agentOperations),
-                        eq(agentOperations.topicId, topics.id),
-                        isNull(agentOperations.threadId),
-                        sql`${agentOperations.metadata} #>> '{agentSignal,kind}' = 'nightly-review'`,
-                      ),
-                    ),
-                ),
-              )
+            ? and(isNull(messages.threadId), notTrashed(messages.isDeleted))
             : undefined,
           eq(effectiveAgentId, options.agentId),
           gte(messages.createdAt, options.windowStart),

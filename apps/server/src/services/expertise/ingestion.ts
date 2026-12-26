@@ -55,7 +55,7 @@ import {
   resolveHistoricalTopicSelection,
 } from './historicalTopics';
 import { resolveExpertiseModelConfig } from './modelConfig';
-import { ingestNightlyTopics } from './nightlyIngestion';
+import { generateTopicAnalysis, ingestNightlyTopics } from './nightlyIngestion';
 import { isProviderAccountError } from './providerAccountError';
 import {
   deliveryStandardsDomainCopy,
@@ -187,9 +187,10 @@ export interface ExpertiseSelfReviewIngestionOptions {
 
 interface ExpertiseCompletionInput {
   agentId: string;
-  claimMissingCallRetry?: () => boolean;
+  claimGenerationRetry?: () => boolean;
   hadHumanInLoop?: boolean;
   ingestionKey?: string;
+  onValidationError?: (issues: string[]) => void;
   operationId?: string;
   serializedContext?: string;
   topicId: string;
@@ -428,10 +429,10 @@ export class ExpertiseIngestionService {
     );
 
     const ai = new AiGenerationService(this.db, this.userId, this.workspaceId);
-    const generate = (retryMissingCall: boolean) =>
+    const generate = (retryMissingCall: boolean, validationIssues?: string[]) =>
       ai.generateObject(
         {
-          ...chainExpertiseTopicIngestion({ context, domains, retryMissingCall }),
+          ...chainExpertiseTopicIngestion({ context, domains, retryMissingCall, validationIssues }),
           ...modelConfig,
           schema: EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA,
         },
@@ -446,19 +447,7 @@ export class ExpertiseIngestionService {
           },
         },
       );
-    // 仅重试缺失工具调用的生成步骤，解析和落库都只执行一次。
-    const raw = await generate(false).catch((error: unknown) => {
-      if (
-        error instanceof Error &&
-        error.name === 'StructuredOutputError' &&
-        error.message === 'Invalid structured output: no tool calls returned' &&
-        !isProviderAccountError(error) &&
-        input.claimMissingCallRetry?.()
-      )
-        return generate(true);
-      throw error;
-    });
-    const analysis = AnalysisSchema.parse(raw);
+    const analysis = await generateTopicAnalysis(AnalysisSchema, generate, input);
     // Read once for every observation; the self-review path hands over its own serialized
     // context, so the topic's messages are looked up here rather than taken from it. Read even
     // when no observation quotes, because corrections and failed turns are found in them too.

@@ -77,15 +77,39 @@ it('T21 T22 T24 disabled, exhausted or uncertain execution cannot dispatch', asy
   vi.stubEnv('AUTONOMY_ENABLED', '1');
   await finish(db, { operationId, reason: 'error', reply: '', toolCalls: 1, error: 'timeout' });
   expect((await current()).state.status).toBe('decision');
+  vi.stubEnv('AUTONOMY_TOKENS', '0');
   await register(db, { ...input, operationId: 'next' }, [], []);
+  await finish(db, { operationId: 'next', reason: 'done', reply: '接下来', toolCalls: 0 });
+  expect((await current()).state.reason).toBe('budget');
+});
+it('T22 excludes the initial operation from the token cap and stops when extra tokens reach the cap', async () => {
+  vi.stubEnv('AUTONOMY_TOKENS', '100000');
+  await register(db, input, [], []);
   await finish(db, {
-    operationId: 'next',
+    operationId,
+    reason: 'done',
+    reply: '等待 GitHub Actions',
+    toolCalls: 1,
+    tokens: 648612,
+  });
+  const initial = await current();
+  expect(initial.state).toMatchObject({ status: 'waiting', tokens: 648612, extraTokens: 0 });
+  expect(await wake(db, operationId, initial.state.waitKey!)).toBe(true);
+  await sweep(db);
+  expect(send).toHaveBeenCalledTimes(1);
+  await finish(db, {
+    operationId: (await current()).operationId,
     reason: 'done',
     reply: '接下来',
     toolCalls: 0,
     tokens: 100000,
   });
-  expect((await current()).state.reason).toBe('budget');
+  expect((await current()).state).toMatchObject({
+    status: 'decision',
+    reason: 'budget',
+    tokens: 748612,
+    extraTokens: 100000,
+  });
 });
 it('T07 T08 two persisted child operations gate dispatch and a failed child requires intervention', async () => {
   for (const status of ['error', 'done'] as const) {
@@ -148,7 +172,7 @@ it('T13 resumes observation only and refuses work for deleted topics', async () 
 });
 it('T18 T19 T20 home, chat and pet read one decision and approval dispatches once', async () => {
   await register(db, input, [], []);
-  await change(db, await current(), { status: 'decision', reason: 'approval' });
+  await change(db, await current(), { status: 'decision', reason: 'approval required' });
   const executions = await list(db, input);
   expect(await list(db, input, topicId)).toEqual(executions);
   const pet = buildDesktopPetStatus({ operations: [] }, { executions, generatedAt: new Date() });

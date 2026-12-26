@@ -54,6 +54,7 @@ import {
   HeteroTraceRecorder,
   type HeteroTraceTotals,
 } from './HeteroTraceRecorder';
+import { memorySessionUpdate } from './memorySession';
 import { redactOutputSecrets } from './outputSecrets';
 import { settlePermissionModeReport } from './permissionModeReport';
 
@@ -710,10 +711,9 @@ export class HeterogeneousAgentService {
     let assistantMessageId = seedAssistantMessageId;
     let isolationThreadId: string | undefined;
     let orchestrationRole: 'member' | 'supervisor' | undefined;
-    // Missing operation metadata is treated as exposed. Older producers may
-    // not have recorded the flag, and retaining a native session is reversible;
-    // leaking its memory context into the next turn is not.
+    // Unknown provenance cannot authorize either resume path.
     let personalMemoryToolsExposed = true;
+    let fingerprint: string | undefined;
     let staleActiveOperationId: string | undefined;
     // Where the user's follow-ups queue: unknown (and never drained) until the
     // operation row says this is a top-level run.
@@ -735,6 +735,15 @@ export class HeterogeneousAgentService {
       }
       if (typeof metadata?.personalMemoryToolsExposed === 'boolean') {
         personalMemoryToolsExposed = metadata.personalMemoryToolsExposed;
+      }
+      if (
+        metadata?.personalMemoryToolsExposed === true &&
+        agentType === 'codex' &&
+        !operation?.parentOperationId &&
+        !operation?.threadId &&
+        typeof metadata.personalMemoryResumeFingerprint === 'string'
+      ) {
+        fingerprint = metadata.personalMemoryResumeFingerprint;
       }
       isolationThreadId = operation?.threadId ?? undefined;
       operationStartedAt = operation?.startedAt ?? operation?.createdAt ?? undefined;
@@ -822,11 +831,14 @@ export class HeterogeneousAgentService {
       return;
     }
 
-    // A new session id also spends what a machine move left for this run to restore.
     const resumeBindingUpdate = personalMemoryToolsExposed
-      ? { heteroSessionId: undefined }
+      ? memorySessionUpdate(fingerprint, result === 'success' ? sessionId : undefined)
       : sessionId
-        ? { heteroSessionCarryover: undefined, heteroSessionId: sessionId }
+        ? {
+            heteroMemorySession: undefined,
+            heteroSessionCarryover: undefined,
+            heteroSessionId: sessionId,
+          }
         : result === 'error' && resumeSessionInvalidated
           ? { heteroSessionId: undefined }
           : undefined;
@@ -1149,12 +1161,7 @@ export class HeterogeneousAgentService {
     }
   }
 
-  /**
-   * Record an external agent's native session on the isolation thread it runs
-   * in (a sub-agent), so a follow-up to that sub-agent resumes it. Returns
-   * false when the thread is not an isolation thread — the session then binds
-   * to the topic as before. Never throws.
-   */
+  /** Return false only for a non-isolation thread. A failed lookup must never bind to the topic. */
   private async bindIsolationThreadSession(
     threadId: string,
     update: { heteroSessionId?: string },
@@ -1173,29 +1180,14 @@ export class HeterogeneousAgentService {
     }
   }
 
-  /**
-   * Resume session for a run inside a thread. An isolation thread (a
-   * sub-agent) holds its own session, undefined while it is new; any other
-   * thread shares the topic's. The thread's type decides, as it does for the
-   * writes ({@link bindIsolationThreadSession}): a message the user sends in a
-   * sub-agent's thread later is an ordinary run, and still resumes what that
-   * sub-agent started.
-   */
+  /** Only isolation threads have an independent ordinary session. */
   async getThreadResumeSessionId(threadId: string, topicId: string): Promise<string | undefined> {
     const thread = await new ThreadModel(this.db, this.userId, this.workspaceId).findById(threadId);
     if (thread?.type === ThreadType.Isolation) return thread.metadata?.heteroSessionId;
     return this.getHeterogeneousResumeSessionId(topicId);
   }
 
-  /**
-   * Look up the persisted CLI session id for a topic so the orchestrator
-   * (phase 3 cloud sandbox) can pass `--resume <sessionId>` to the next
-   * `lh hetero exec` spawn. Returns undefined when no prior run completed
-   * on this topic — caller should spawn fresh.
-   *
-   * Reads the same `topic.metadata.heteroSessionId` the desktop renderer
-   * writes, so resume state is shared between desktop and cloud paths.
-   */
+  /** Ordinary desktop/cloud binding only. Private Codex resume requires a fresh policy check. */
   async getHeterogeneousResumeSessionId(topicId: string): Promise<string | undefined> {
     const topic = await this.topicModel.findById(topicId);
     return topic?.metadata?.heteroSessionId;

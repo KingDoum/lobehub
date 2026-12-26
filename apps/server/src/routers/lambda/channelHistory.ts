@@ -12,6 +12,7 @@ import { ChannelHistoryService } from '@/server/services/channel/ChannelHistoryS
 import { ChannelMessagingService } from '@/server/services/channel/ChannelMessagingService';
 import { ChannelService } from '@/server/services/channel/ChannelService';
 import { ChannelThreadService } from '@/server/services/channel/ChannelThreadService';
+import { decisionInput } from '@/server/services/channel/decisionInput';
 import { delegatedChannel } from '@/server/services/channel/delegated';
 import { isChannelEnabled } from '@/server/services/channel/featureGate';
 import {
@@ -193,6 +194,11 @@ export const channelHistoryProcedures = {
     )
     .query(({ ctx, input }) => ctx.channelMessaging.listChannels(input)),
   /** Posts a card in the run's own conversation asking its requester to connect a connector. */
+  requestDecisions: messagingProcedure
+    .input(decisionInput.extend({ requestKey: z.string().min(1).max(100) }))
+    .mutation(({ ctx, input: { requestKey, ...params } }) =>
+      ctx.channelHistory.requestDecisions(params, `cli:${requestKey}`),
+    ),
   requestConnector: historyProcedure
     .input(
       z

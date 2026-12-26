@@ -15,6 +15,66 @@ export const ChannelManifest: BuiltinToolManifest = {
   },
   api: [
     {
+      name: ChannelApiName.requestDecisions,
+      description:
+        'Post one card to the person who asked. Decide items go to their inbox. Execute items create private backlog tasks for manual start and require instruction. Titles and short descriptions are public in the Channel.',
+      parameters: {
+        type: 'object',
+        required: ['items'],
+        properties: {
+          title: { type: 'string' },
+          items: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 10,
+            items: {
+              type: 'object',
+              required: ['kind', 'title'],
+              properties: {
+                kind: { type: 'string', enum: ['decide', 'execute'] },
+                title: { type: 'string' },
+                short: { type: 'string' },
+                summary: { type: 'string' },
+                instruction: { type: 'string' },
+                suggestion: { type: 'string' },
+                recommendedAction: { type: 'string' },
+                recommendedAgentIds: { type: 'array', items: { type: 'string' } },
+                actions: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      key: { type: 'string' },
+                      label: { type: 'string' },
+                      type: { type: 'string', enum: ['resolve', 'comment'] },
+                    },
+                    required: ['key', 'label'],
+                  },
+                },
+                draft: {
+                  type: 'object',
+                  properties: { label: { type: 'string' }, text: { type: 'string' } },
+                  required: ['text'],
+                },
+                refs: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      title: { type: 'string' },
+                      url: { type: 'string' },
+                      quote: { type: 'string' },
+                    },
+                    required: ['title'],
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    {
       name: ChannelApiName.askUser,
       description:
         "Ask your requester to choose, as a card of options posted with your final answer. Use it when you need their decision to go on and the choices can be listed, e.g. which area to start with. The run does not wait: after calling it, end your turn with a short lead-in to the question (do not repeat the options, the card shows them). Their pick arrives later as a new request replying to your question, and you continue from there. Every card also offers 'Other' for their own words. Once per reply; only for a person's own request.",

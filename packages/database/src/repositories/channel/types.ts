@@ -1,4 +1,10 @@
-import type { ChannelMemberRole } from '@lobechat/types';
+import type {
+  ChannelAvatarMember,
+  ChannelLastMessage,
+  ChannelMemberRole,
+  ChannelReplyJob,
+  ChannelThreadMention,
+} from '@lobechat/types';
 
 import type { ChannelItem, ChannelMemberItem } from '../../schemas';
 
@@ -27,4 +33,26 @@ export interface ChannelAgentPairAccess extends ChannelAccess {
 export const channelAgentPairKey = (agentId: string, otherAgentId: string) => {
   if (agentId === otherAgentId) throw new Error('A conversation between Agents needs two Agents');
   return [agentId, otherAgentId].sort().join(':');
+};
+
+export type ChannelListRow = ChannelItem & {
+  agentIds: string[];
+  canDelete: boolean;
+  /** False for an open project Channel the caller can read but has not joined. */
+  joined: boolean;
+  lastMessage: ChannelLastMessage | null;
+  lastReadSequence: number;
+  memberAvatars: ChannelAvatarMember[];
+  memberRole: ChannelMemberRole | null;
+  mentionCount: number;
+  hidden: boolean;
+  notificationsMuted: boolean;
+  pinnedAt: Date | null;
+  replyJobs: ChannelReplyJob[];
+  sectionId: string | null;
+  sharedAgentHandle: string | null;
+  threadMentions: ChannelThreadMention[];
+  unreadCount: number;
+  projectDefault: boolean;
+  displayTitle: string;
 };

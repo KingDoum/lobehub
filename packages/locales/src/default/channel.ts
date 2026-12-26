@@ -1,4 +1,11 @@
 export default {
+  'decision.approved': 'Answered',
+  'decision.commented': 'Feedback sent',
+  'decision.done': 'Done',
+  'decision.failed': 'Failed',
+  'decision.pending': 'Pending',
+  'decision.started': 'Started',
+  'decision.task': 'Task',
   'threadInbox.choose': 'Your choice',
   'threadInbox.latest': 'Latest reply',
   'threadInbox.open': 'Open thread',

@@ -170,12 +170,13 @@ describe('ExpertiseIngestionService.ingestSelfReview nightly topic quota', () =>
     });
   });
 
-  it('retries only a missing tool call once per topic and validates the reply', async () => {
+  it('shares a bounded retry across missing calls and invalid outputs without leaking values', async () => {
     const service = new ExpertiseIngestionService({} as never, 'user_1');
     listTopicActivity.mockResolvedValue([
       { topicId: 'ok' },
       { topicId: 'missing' },
       { topicId: 'invalid' },
+      { topicId: 'budget-exhausted' },
       { topicId: 'server' },
     ]);
     listDomainsForAgent.mockResolvedValue([{ domain: { id: 'd' } }]);
@@ -196,19 +197,67 @@ describe('ExpertiseIngestionService.ingestSelfReview nightly topic quota', () =>
       .mockResolvedValueOnce({ domains: [] })
       .mockRejectedValueOnce(missing)
       .mockRejectedValueOnce(missing)
-      .mockResolvedValueOnce({ domains: 'bad' })
+      .mockResolvedValueOnce({ domains: 'secret-value' })
+      .mockResolvedValueOnce({ domains: [] })
+      .mockResolvedValueOnce({
+        domains: [{ domainId: 'd', matches: true, observations: 'secret' }],
+      })
       .mockRejectedValueOnce(new Error('server'));
     await expect(service.ingestSelfReview(nightlyCompletion())).resolves.toMatchObject({
       status: 'partial',
       failed: 3,
-      succeeded: 1,
-      retries: 2,
+      succeeded: 2,
+      retries: 3,
+      validationErrors: [
+        { topicId: 'invalid', issues: ['domains (invalid_type)'] },
+        { topicId: 'budget-exhausted', issues: ['domains.0.observations (invalid_type)'] },
+      ],
     });
-    expect(generateObject).toHaveBeenCalledTimes(6);
+    expect(generateObject).toHaveBeenCalledTimes(8);
+    expect(generateObject.mock.calls[5][0].messages[0].content).toContain('domains');
+    expect(generateObject.mock.calls[5][0].messages[0].content).toContain('invalid_type');
+    expect(JSON.stringify(mergeMetadata.mock.calls.at(-1))).toContain('invalid_type');
+    expect(JSON.stringify(mergeMetadata.mock.calls.at(-1))).not.toContain('secret-value');
+    expect(generateObject.mock.calls[5][0].messages[0].content).not.toContain('secret-value');
     expect(generateObject.mock.calls[1][0].messages[0].content).toContain('exactly once');
     expect(generateObject.mock.calls[1][0].messages[0].content).not.toEqual(
       generateObject.mock.calls[0][0].messages[0].content,
     );
+  });
+
+  it('stops after a failed repair, preserves the next topic and never retries ordinary ingestion', async () => {
+    const service = new ExpertiseIngestionService({} as never, 'user_1');
+    listTopicActivity.mockResolvedValue([{ topicId: 'bad' }, { topicId: 'ok' }]);
+    listDomainsForAgent.mockResolvedValue([{ domain: { id: 'd' } }]);
+    listLessons.mockResolvedValue([]);
+    resolveExpertiseModelConfig.mockResolvedValue({ model: 'model', provider: 'provider' });
+    vi.spyOn(
+      service as unknown as { readTopicContext: (id: string) => Promise<unknown> },
+      'readTopicContext',
+    ).mockResolvedValue({ serializedContext: '[user] hello' });
+    const turns = vi
+      .spyOn(service as unknown as ServiceInternals, 'readTopicTurns')
+      .mockResolvedValue([]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const invalid = { domains: 'sensitive-output' };
+    generateObject
+      .mockResolvedValueOnce(invalid)
+      .mockResolvedValueOnce(invalid)
+      .mockResolvedValueOnce({ domains: [] })
+      .mockResolvedValueOnce(invalid);
+    await expect(service.ingestSelfReview(nightlyCompletion())).resolves.toMatchObject({
+      failed: 1,
+      succeeded: 1,
+      retries: 1,
+      failures: [{ topicId: 'bad', kind: 'ZodError' }],
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('sensitive-output');
+    expect(turns).toHaveBeenCalledOnce();
+    expect(turns).toHaveBeenCalledWith('ok');
+    await expect(
+      service.ingestCompletion({ agentId: 'agent_1', topicId: 'manual' }),
+    ).rejects.toMatchObject({ name: 'ZodError' });
+    expect(generateObject).toHaveBeenCalledTimes(4);
   });
 
   it('caps extra generation calls across the entire batch', async () => {
@@ -218,8 +267,8 @@ describe('ExpertiseIngestionService.ingestSelfReview nightly topic quota', () =>
     );
     const ingest = vi
       .spyOn(service, 'ingestCompletion')
-      .mockImplementation(async ({ claimMissingCallRetry }) => {
-        claimMissingCallRetry?.();
+      .mockImplementation(async ({ claimGenerationRetry }) => {
+        claimGenerationRetry?.();
         return { ingested: 0, reason: 'no-match' };
       });
     await expect(service.ingestSelfReview(nightlyCompletion())).resolves.toMatchObject({
@@ -397,7 +446,7 @@ describe('ExpertiseIngestionService.ingestCompletion', () => {
       }),
       expect.objectContaining({
         tracing: expect.objectContaining({
-          promptVersion: 'v6',
+          promptVersion: 'v7',
           scenario: 'expertise_topic_ingestion',
         }),
       }),

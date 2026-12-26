@@ -1771,6 +1771,13 @@
       "when": 1797717441149,
       "tag": "9002_autonomy",
       "breakpoints": true
+    },
+    {
+      "idx": 9003,
+      "version": "7",
+      "when": 1798234282044,
+      "tag": "9003_channel_credential_grants_live_scope_by_owner",
+      "breakpoints": true
     }
   ],
   "version": "6"

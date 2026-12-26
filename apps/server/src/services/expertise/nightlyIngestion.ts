@@ -1,3 +1,5 @@
+import type { z } from 'zod';
+
 import { AgentOperationModel } from '@/database/models/agentOperation';
 import { AgentSignalReviewContextModel } from '@/database/models/agentSignal/reviewContext';
 import type { LobeChatDatabase } from '@/database/type';
@@ -5,13 +7,51 @@ import type { ClaimNightlyReviewTopics } from '@/server/services/agentSignal/ser
 
 import { isProviderAccountError } from './providerAccountError';
 
+/** Only generation and validation can be retried. Persistence stays outside this boundary. */
+export const generateTopicAnalysis = async <T>(
+  schema: z.ZodType<T>,
+  generate: (missingCall: boolean, issues?: string[]) => Promise<unknown>,
+  options: { claimGenerationRetry?: () => boolean; onValidationError?: (issues: string[]) => void },
+): Promise<T> => {
+  let retry = false;
+  let issues: string[] | undefined;
+  while (true) {
+    let raw: unknown;
+    try {
+      raw = await generate(retry && !issues, issues);
+    } catch (error) {
+      if (
+        retry ||
+        !(error instanceof Error) ||
+        error.name !== 'StructuredOutputError' ||
+        error.message !== 'Invalid structured output: no tool calls returned' ||
+        isProviderAccountError(error) ||
+        !options.claimGenerationRetry?.()
+      )
+        throw error;
+      retry = true;
+      continue;
+    }
+    const result = schema.safeParse(raw);
+    if (result.success) return result.data;
+    // The topic schema has fixed keys and array indices. Never copy messages or rejected values.
+    issues = result.error.issues
+      .slice(0, 5)
+      .map(({ path, code }) => `${path.join('.') || 'root'} (${code})`);
+    options.onValidationError?.(issues);
+    if (retry || !options.claimGenerationRetry?.()) throw result.error;
+    retry = true;
+  }
+};
+
 interface NightlyInput {
   agentId: string;
   claim?: ClaimNightlyReviewTopics;
   db: LobeChatDatabase;
   ingest: (input: {
     agentId: string;
-    claimMissingCallRetry: () => boolean;
+    claimGenerationRetry: () => boolean;
+    onValidationError: (issues: string[]) => void;
     operationId: string;
     topicId: string;
   }) => Promise<{ ingested: number; reason: string }>;
@@ -23,7 +63,7 @@ interface NightlyInput {
   workspaceId?: string;
 }
 
-// 每轮限制额外调用，避免模型持续返回纯文本时整批费用翻倍。
+// 每轮限制额外调用，避免持续缺失工具调用或校验失败时整批费用翻倍。
 const MAX_RETRIES = 3;
 
 export const ingestNightlyTopics = async (input: NightlyInput) => {
@@ -81,15 +121,24 @@ export const ingestNightlyTopics = async (input: NightlyInput) => {
   let ingested = 0;
   let succeeded = 0;
   let retries = 0;
+  const validationErrors: { topicId: string; issues: string[] }[] = [];
   const failures: { topicId: string; kind: string }[] = [];
-  const claimMissingCallRetry = () => {
+  const claimGenerationRetry = () => {
     if (retries >= MAX_RETRIES) return false;
     retries += 1;
     return true;
   };
   for (const topicId of topicIds) {
     try {
-      const result = await ingest({ agentId, claimMissingCallRetry, operationId, topicId });
+      const result = await ingest({
+        agentId,
+        claimGenerationRetry,
+        onValidationError: (issues) => {
+          validationErrors.push({ issues, topicId });
+        },
+        operationId,
+        topicId,
+      });
       if (result.reason === 'no-domains') {
         noDomains = true;
         break;
@@ -123,6 +172,7 @@ export const ingestNightlyTopics = async (input: NightlyInput) => {
     skipped,
     status,
     succeeded,
+    validationErrors,
   };
   await record(summary);
   if (failed || quotaReason === 'unavailable')

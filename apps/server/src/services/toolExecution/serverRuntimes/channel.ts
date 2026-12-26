@@ -49,6 +49,10 @@ export const channelRuntime: ServerRuntimeRegistration = {
         react: history.react,
         readMessage: history.readMessage,
         readMessages: history.readMessages,
+        requestDecisions: async (params) => {
+          if (!toolCallId) throw new Error('Decision cards require a tool call id');
+          return history.requestDecisions(params, toolCallId);
+        },
         requestConnector: (params) => {
           // The tool call id keys the card, so a retried call returns the card it already posted.
           if (!toolCallId) throw new Error('Asking for a connector requires a tool call id');

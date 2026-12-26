@@ -290,6 +290,46 @@ describe('prepareHeteroRun — overlapping reads', () => {
     expect(prepared.heteroParams.systemContext).toContain('Use lobehub_search for memory');
   });
 
+  it('resumes private Codex only for the same topic, owner, agent and memory API set', async () => {
+    const { deps, topicModel } = createDeps();
+    const run = (context = ctx) =>
+      prepareHeteroRun(deps, context, { ...input, heteroType: 'codex' }, 'op-private', inSandbox);
+    const allow = (...apis: string[]) =>
+      mocks.resolveMemoryAccess.mockResolvedValue({ allowedApis: new Set(apis), read: true });
+    allow('searchUserMemory', 'queryTaxonomyOptions');
+    mocks.loadMemoryContext.mockResolvedValue('current memory');
+    const first = await run();
+    expect(first.personalMemoryResumeFingerprint).toEqual(expect.any(String));
+    const metadata = {
+      repos: [],
+      heteroMemorySession: {
+        fingerprint: first.personalMemoryResumeFingerprint,
+        sessionId: 'private-session',
+      },
+    };
+    topicModel.findById.mockResolvedValue({ metadata });
+    allow('queryTaxonomyOptions', 'searchUserMemory');
+    const resumed = await run();
+    expect(resumed.heteroParams.resumeSessionId).toBe('private-session');
+    expect(resumed.heteroExecArgs).toEqual(['--memory-resume', 'private-session']);
+    expect(resumed.heteroParams.systemContext).toContain('current memory');
+    expect(resumed.heteroParams.systemContext).not.toContain('earlier question');
+    expect(
+      (await run({ ...ctx, appContext: { threadId: 'sub' } })).resumeSessionId,
+    ).toBeUndefined();
+    expect((await run({ ...ctx, topicId: 'other' })).resumeSessionId).toBeUndefined();
+    expect(
+      (await run({ ...ctx, agentConfig: { ...ctx.agentConfig, id: 'other' } })).resumeSessionId,
+    ).toBeUndefined();
+    deps.userId = 'other';
+    expect((await run()).resumeSessionId).toBeUndefined();
+    deps.userId = 'user-1';
+    allow('searchUserMemory');
+    expect((await run()).resumeSessionId).toBeUndefined();
+    mocks.resolveMemoryAccess.mockResolvedValue({ allowedApis: new Set(), read: false });
+    expect((await run()).resumeSessionId).toBeUndefined();
+  });
+
   it('marks every harness turn that can call personal memory', async () => {
     const { deps } = createDeps();
     mocks.resolveMemoryAccess.mockResolvedValue({

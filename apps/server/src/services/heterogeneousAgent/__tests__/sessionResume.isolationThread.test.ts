@@ -31,7 +31,11 @@ const createService = (operation: { parentOperationId?: string; threadId?: strin
   };
   const service = new HeterogeneousAgentService({} as any, 'user-1', {
     agentOperationModel: {
-      findById: vi.fn(async () => ({ id: 'op-1', metadata: {}, ...operation })),
+      findById: vi.fn(async () => ({
+        id: 'op-1',
+        metadata: { personalMemoryToolsExposed: false },
+        ...operation,
+      })),
       settleRunning: vi.fn(async () => undefined),
     } as any,
     persistenceHandler: { finish: vi.fn(async () => undefined) } as any,

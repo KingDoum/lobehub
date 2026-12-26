@@ -1,10 +1,7 @@
 import type {
-  ChannelAvatarMember,
-  ChannelLastMessage,
   ChannelMemberConfig,
   ChannelMemberRole,
   ChannelReplyJob,
-  ChannelThreadMention,
   ChannelVisibility,
 } from '@lobechat/types';
 import { agentDisplayName } from '@lobechat/types';
@@ -72,7 +69,12 @@ import type { ChannelStopScope } from './stop';
 import { stopScope } from './stop';
 import { channelReadCounts, channelThreadMentions } from './threadMentions';
 import { audit, lockChannel } from './transaction';
-import type { ChannelAccess, ChannelAgentPairAccess, ChannelWriteOptions } from './types';
+import type {
+  ChannelAccess,
+  ChannelAgentPairAccess,
+  ChannelListRow,
+  ChannelWriteOptions,
+} from './types';
 import { createChannelThread, readChannelView, viewerJobs } from './view';
 import {
   readWakeConfig,
@@ -203,7 +205,7 @@ export class ChannelRepository {
       const insert = tx.insert(channels).values({
         agentId,
         metadata: {
-          ...(params.metadata ?? {}),
+          ...params.metadata,
           ...(params.proposalId && { channelProposalId: params.proposalId }),
         },
         projectId: params.projectId,
@@ -565,32 +567,7 @@ export class ChannelRepository {
    * between two Agents is left out: it opens from the report where the asking began. A caller
    * that needs them listed anyway passes `includeAgentPairs` (the mobile Channel list does).
    */
-  list = async (
-    options: { includeAgentPairs?: boolean } = {},
-  ): Promise<
-    Array<
-      ChannelItem & {
-        agentIds: string[];
-        canDelete: boolean;
-        /** False for an open project Channel the caller can read but has not joined. */
-        joined: boolean;
-        lastMessage: ChannelLastMessage | null;
-        lastReadSequence: number;
-        memberAvatars: ChannelAvatarMember[];
-        memberRole: ChannelMemberRole | null;
-        mentionCount: number;
-        hidden: boolean;
-        notificationsMuted: boolean;
-        pinnedAt: Date | null;
-        replyJobs: ChannelReplyJob[];
-        sectionId: string | null;
-        sharedAgentHandle: string | null;
-        threadMentions: ChannelThreadMention[];
-        unreadCount: number;
-        displayTitle: string;
-      }
-    >
-  > => {
+  list = async (options: { includeAgentPairs?: boolean } = {}): Promise<ChannelListRow[]> => {
     const rows = await this.db
       .select({
         agentOwnerId: agents.userId,

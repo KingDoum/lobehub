@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { stripGoalCommand, withConversationGoalPrompt } from '@lobechat/builtin-tool-goal';
 import { LOADING_FLAT } from '@lobechat/const';
 import {
@@ -276,9 +278,43 @@ export const prepareHeteroRun = async (
     // Read repos from topic metadata for sandbox setup (web/cloud only).
     traceHeteroStage('topic', () => deps.topicModel.findById(topicId)),
   ]);
-  // A thread that exposed personal-memory context is never reused. Its native
-  // transcript can contain memory text after the current turn's policy changes.
-  const resumeSessionId = memoryAccess.read ? undefined : storedResumeSessionId;
+  // The policy is resolved afresh on every turn. Never fall back to a normal
+  // session for a memory-bearing turn, even when the private binding is absent.
+  const privateSession = topic?.metadata?.heteroMemorySession;
+  const personalMemoryResumeFingerprint =
+    memoryAccess.read &&
+    memoryAccess.allowedApis.size > 0 &&
+    heteroType === 'codex' &&
+    !shareGate &&
+    !appContext?.threadId &&
+    !appContext?.groupId &&
+    ctx.trigger === RequestTrigger.Chat &&
+    input.runtimePrompt !== 'none'
+      ? createHash('sha256')
+          .update(
+            JSON.stringify([
+              'codex-memory-v1',
+              deps.userId,
+              deps.workspaceId,
+              topicId,
+              agentConfig.id,
+              topic?.metadata?.boundDeviceId,
+              topic?.metadata?.workingDirectory,
+              topic?.metadata?.heteroRunAccount,
+              [...memoryAccess.allowedApis].sort(),
+            ]),
+          )
+          .digest('hex')
+      : undefined;
+  const resumeSessionId = memoryAccess.read
+    ? personalMemoryResumeFingerprint &&
+      privateSession?.fingerprint === personalMemoryResumeFingerprint &&
+      !storedResumeSessionId &&
+      !topic?.metadata?.heteroSessionCarryover &&
+      typeof privateSession.sessionId === 'string'
+      ? privateSession.sessionId || undefined
+      : undefined
+    : storedResumeSessionId;
   const topicRepos: string[] = topic?.metadata?.repos ?? [];
   // The keys the person allowed this agent on a credential card here go into this run's
   // environment: recorded on the operation before a device dispatch issues its credential
@@ -606,9 +642,13 @@ export const prepareHeteroRun = async (
     callerToolConflict: callerToolPlan.conflict,
     conversationHistory,
     expertiseContext,
-    heteroExecArgs,
+    heteroExecArgs:
+      personalMemoryResumeFingerprint && resumeSessionId
+        ? [...(heteroExecArgs ?? []), '--memory-resume', resumeSessionId]
+        : heteroExecArgs,
     heteroParams,
     personalMemoryReadApis: [...memoryAccess.allowedApis],
+    personalMemoryResumeFingerprint,
     personalMemoryToolsExposed: memoryAccess.read,
     resumeSessionId,
     sandbox,

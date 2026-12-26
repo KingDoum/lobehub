@@ -15,6 +15,7 @@ import {
   pendingProposalPage,
   pendingProposals,
 } from '@/database/repositories/channel/proposal';
+import { listChannelRunTopics } from '@/database/repositories/channel/runTopics';
 import { threadInbox } from '@/database/repositories/channel/threadInbox';
 import type { LobeChatDatabase } from '@/database/type';
 import { router } from '@/libs/trpc/lambda';
@@ -488,6 +489,18 @@ export const channelRouter = router({
     const { readable } = await ctx.channelService.leave(input.channelId);
     return { readable, success: true };
   }),
+  runTopics: channelProcedure
+    .input(z.object({ agentId: z.string().min(1), topicId: z.string().min(1).optional() }))
+    .query(async ({ ctx, input }) => ({
+      data: await listChannelRunTopics(
+        ctx.serverDB,
+        ctx.userId,
+        ctx.workspaceId,
+        input.agentId,
+        input.topicId,
+      ),
+      success: true,
+    })),
   list: externalChannelProcedure
     .input(z.object({ includeAgentPairs: z.boolean().optional() }).optional())
     .query(async ({ ctx, input }) => ({

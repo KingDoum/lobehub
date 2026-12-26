@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { getTestDB } from '../../../core/getTestDB';
 import {
+  agentOperations,
   agents,
   messagePlugins,
   messages,
@@ -34,6 +35,41 @@ beforeEach(async () => {
 });
 
 describe('AgentSignalNightlyReviewModel', () => {
+  it('ignores review-only activity and counts only real messages for mixed agents', async () => {
+    const userId = enabledUserId;
+    const agentId = 'review-agent';
+    const model = new AgentSignalNightlyReviewModel(serverDB);
+    const options = { windowStart: new Date(0), windowEnd: new Date(5000) };
+    await serverDB.insert(users).values(withSelfLearning({ id: userId }));
+    await serverDB.insert(agents).values({ id: agentId, userId, slug: INBOX_SESSION_ID });
+    await serverDB.insert(topics).values({ id: 'review', agentId, userId });
+    await serverDB.insert(agentOperations).values({
+      id: 'nightly',
+      agentId,
+      userId,
+      topicId: 'review',
+      metadata: { agentSignal: { kind: 'nightly-review' } },
+      status: 'done',
+    });
+    await serverDB.insert(messages).values({
+      id: 'synthetic',
+      agentId,
+      userId,
+      topicId: 'review',
+      role: 'user',
+      createdAt: new Date(2000),
+    });
+    expect(await model.listEligibleUsers({ activeSince: options.windowStart })).toEqual([]);
+    expect(await model.listActiveAgentTargets(userId, options)).toEqual([]);
+    await serverDB
+      .insert(messages)
+      .values({ id: 'real', agentId, userId, role: 'user', createdAt: new Date(1000) });
+    expect(await model.listEligibleUsers({ activeSince: options.windowStart })).toHaveLength(1);
+    expect(await model.listActiveAgentTargets(userId, options)).toMatchObject([
+      { agentId, messageCount: 1, topicCount: 0, lastActivityAt: new Date(1000) },
+    ]);
+  });
+
   describe('listEligibleUsers', () => {
     /**
      * The Labs → Self-evolving switch replaced the per-user `agent_self_iteration` flag lookup

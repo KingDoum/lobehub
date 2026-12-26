@@ -1,6 +1,5 @@
 'use client';
 
-import { AGENT_CHANNEL_RUN_TOPIC_URL } from '@lobechat/const';
 import type { ChannelRunTopic } from '@lobechat/types';
 import { Flexbox, Text } from '@lobehub/ui';
 import { cssVar } from '@lobehub/ui/stylex/cssVar.stylex';
@@ -9,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 
 import { useActiveWorkspaceSlug } from '@/business/client/hooks/useActiveWorkspaceSlug';
 import { channelRunTopicTitle } from '@/features/AgentTopicManager/utils';
+import { channelRunTopicUrl } from '@/features/ChannelRunTopics/channelRunTopicUrl';
 import NavItem from '@/features/NavPanel/components/NavItem';
 import { useWorkspaceAwareNavigate } from '@/features/Workspace/useWorkspaceAwareNavigate';
 import { buildWorkspaceAwarePath } from '@/features/Workspace/workspaceAwarePath';
@@ -46,7 +46,7 @@ const ChannelRunTopicItem = memo<ChannelRunTopicItemProps>(
     const navigate = useWorkspaceAwareNavigate();
     const workspaceSlug = useActiveWorkspaceSlug();
 
-    const path = AGENT_CHANNEL_RUN_TOPIC_URL(agentId, topic.id);
+    const path = channelRunTopicUrl(agentId, topic);
     const requesterName = topic.requester?.name || t('channelRunTopics.unknownRequester');
     const title = channelRunTopicTitle(topic) || t('channelRunTopics.untitled');
     const place = channelRunTopicPlace(topic, !!showChannel);

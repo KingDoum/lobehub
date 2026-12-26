@@ -16,6 +16,8 @@ import type {
   ChannelReadMessageParams,
   ChannelReadMessagesParams,
   ChannelRequestConnectorParams,
+  ChannelRequestDecisionsParams,
+  ChannelRequestDecisionsResult,
   ChannelSendMessageParams,
   ChannelSentMessage,
   ChannelSteeredThread,
@@ -41,10 +43,13 @@ export interface ChannelHistoryService {
   react?: (params: ChannelReactParams, add: boolean) => Promise<ChannelReacted>;
   readMessage: (params: ChannelReadMessageParams) => Promise<ChannelHistoryMessageDetail>;
   readMessages: (params: ChannelReadMessagesParams) => Promise<ChannelHistoryPage>;
-  /** Posts a card in the run's conversation; the runtime binds the run and tool call. */
   requestConnector?: (
     params: ChannelRequestConnectorParams,
   ) => Promise<ChannelConnectorRequestResult>;
+  /** Posts a card in the run's conversation; the runtime binds the run and tool call. */
+  requestDecisions?: (
+    params: ChannelRequestDecisionsParams,
+  ) => Promise<ChannelRequestDecisionsResult>;
 }
 
 /** Reaching Agents in the requester's other Channels; the runtime binds the run and tool call. */
@@ -130,6 +135,23 @@ export class ChannelExecutionRuntime {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Could not ask the question';
       return { content: message, error: { type: 'ChannelAskError', message }, success: false };
+    }
+  };
+  requestDecisions = async (
+    params: ChannelRequestDecisionsParams,
+  ): Promise<BuiltinServerRuntimeOutput> => {
+    try {
+      if (!this.service.requestDecisions)
+        throw new Error('Decision cards are unavailable in this run');
+      const state = await this.service.requestDecisions(params);
+      return {
+        success: true,
+        state,
+        content: `Posted ${state.items.length} items. Decisions are in the requester’s inbox. Tasks await manual start.`,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not post the decision card';
+      return { success: false, content: message, error: { type: 'ChannelDecisionError', message } };
     }
   };
   requestConnector = async (

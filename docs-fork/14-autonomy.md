@@ -57,8 +57,8 @@
 | `AUTONOMY_CONTINUATIONS` | 2      | 任务累计自动续接上限                                             |
 | `AUTONOMY_RETRIES`       | 3      | 等待和临时故障触发的累计重试上限                                 |
 | `AUTONOMY_REWORKS`       | 2      | 任务累计自动返工上限                                             |
-| `AUTONOMY_TOKENS`        | 100000 | 已报告的累计 token 上限                                          |
-| `AUTONOMY_COST_CENTS`    | 500    | 已报告费用上限，单位为美分                                       |
+| `AUTONOMY_TOKENS`        | 100000 | 续接轮与评审累计 token 上限，首轮用量仅计入总量统计              |
+| `AUTONOMY_COST_CENTS`    | 500    | 全任务已报告费用上限，含首轮，单位为美分                         |
 | `AUTONOMY_MINUTES`       | 1440   | 从任务建立起的时间预算，含暂停和等待                             |
 
 各限制使用非负整数，0 会禁止对应动作。预算在完成回调及新调度前检查，单次调用可能越过余额，模型缺失用量时无法核算其实际费用。使用模型供应商费用限制作为额外保护。频道项目检索还需 `CHANNEL_PROJECT_LEARNING_RETRIEVAL_ENABLED=1`，原频道总结提取保留 `CHANNEL_PROJECT_LEARNING_EXTRACTION_ENABLED`。独立评审会将任务、回复和证据片段送至配置的模型，只在该模型获准处理相关数据时启用。

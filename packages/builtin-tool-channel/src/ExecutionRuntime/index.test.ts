@@ -15,6 +15,20 @@ const message: ChannelHistoryMessage = {
 };
 
 describe('Channel model-facing history', () => {
+  it('returns the decision card references and handles an unavailable service', async () => {
+    const state = { items: [], messageId: 'card' };
+    const params = { items: [{ kind: 'decide' as const, title: 'Continue?' }] };
+    const service = { readMessage: vi.fn(), readMessages: vi.fn() };
+    const requestDecisions = vi.fn().mockResolvedValue(state);
+    expect(
+      await new ChannelExecutionRuntime({ ...service, requestDecisions }).requestDecisions(params),
+    ).toMatchObject({ success: true, state });
+    expect(requestDecisions).toHaveBeenCalledWith(params);
+    expect((await new ChannelExecutionRuntime(service).requestDecisions(params)).success).toBe(
+      false,
+    );
+  });
+
   it('omits sequencing metadata from model content, preserving UI state and pagination', async () => {
     const page: ChannelHistoryPage = {
       cutoffSequence: 50,

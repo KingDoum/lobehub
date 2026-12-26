@@ -125,6 +125,9 @@ class ChannelService {
   openShared = async (input: { share: string }) =>
     (await lambdaClient.channel.openShared.mutate(input)).data;
   /** Visitors' conversations with the caller's shared Agent, when its share lets the owner read them. */
+  runTopics = async (agentId: string, topicId?: string) =>
+    (await lambdaClient.channel.runTopics.query({ agentId, topicId })).data;
+
   shareVisitors = async (agentId: string): Promise<ShareVisitorConversation[]> =>
     (await lambdaClient.channel.shareVisitors.query({ agentId })).data;
   /** The run topics of those conversations, grouped by visitor. */

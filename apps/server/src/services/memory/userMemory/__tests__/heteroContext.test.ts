@@ -1,4 +1,4 @@
-import type { SearchMemoryResult } from '@lobechat/types';
+import { LayersEnum, type SearchMemoryResult } from '@lobechat/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -88,7 +88,13 @@ describe('heterogeneous Codex memory context', () => {
     );
     expect(mocks.searchMemory).toHaveBeenCalledWith(
       expect.objectContaining({
-        topK: { activities: 2, contexts: 3, experiences: 0, identities: 3, preferences: 3 },
+        layers: [
+          LayersEnum.Activity,
+          LayersEnum.Context,
+          LayersEnum.Identity,
+          LayersEnum.Preference,
+        ],
+        topK: { activities: 2, contexts: 3, identities: 3, preferences: 3 },
       }),
       [[0.1, 0.2]],
     );

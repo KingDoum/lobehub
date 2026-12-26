@@ -362,7 +362,15 @@ describe('AgentSignalReviewContextModel', () => {
       expect(await model.listTopicActivity({ ...options, expertiseOnly: true })).toMatchObject([
         { topicId },
       ]);
-      expect(await model.listTopicActivity(options)).toMatchObject([{ topicId: 'review' }]);
+      expect(await model.listTopicActivity(options)).toMatchObject([{ topicId }]);
+      await serverDB.insert(messagePlugins).values({
+        apiName: 'search',
+        id: 'msg-review',
+        identifier: 'search',
+        toolCallId: 'nightly-call',
+        userId,
+      });
+      expect(await model.listToolActivity(options)).toEqual([]);
     });
 
     it('returns bounded failed tool and message evidence for nightly self-review', async () => {

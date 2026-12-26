@@ -149,6 +149,10 @@ export const publicMessage = (
       type: isAgent ? ('agent' as const) : ('user' as const),
     },
     // A deleted question keeps its row as a tombstone, but nothing is left to answer.
+    decision:
+      isAgent && message.kind === 'decision' && !channelMessageDeletedAt(message.metadata)
+        ? (message.metadata?.decision ?? null)
+        : null,
     ask:
       message.kind === 'ask' && !channelMessageDeletedAt(message.metadata)
         ? (channelMessageAsk(message.metadata) ?? null)

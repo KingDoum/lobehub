@@ -15,11 +15,29 @@ import {
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
-import { agents, messagePlugins, messages, topics, users, userSettings } from '../../schemas';
+import {
+  agentOperations,
+  agents,
+  messagePlugins,
+  messages,
+  topics,
+  users,
+  userSettings,
+} from '../../schemas';
 import type { LobeChatDatabase } from '../../type';
 import { normalizeInboxAgentTitle } from '../../utils/inboxAgent';
 import { notShareVisitorMessage } from '../../utils/shareVisitor';
 import { notTrashed } from '../../utils/softDelete';
+
+/** Ignore standalone review topics, while keeping ordinary topics with review threads. */
+export const notNightlyReviewTopic = () => sql`NOT EXISTS (
+  SELECT 1 FROM ${agentOperations}
+  WHERE ${agentOperations.topicId} = ${messages.topicId}
+    AND ${agentOperations.workspaceId} IS NOT DISTINCT FROM ${messages.workspaceId}
+    AND (${messages.workspaceId} IS NOT NULL OR ${agentOperations.userId} = ${messages.userId})
+    AND ${agentOperations.threadId} IS NULL
+    AND ${agentOperations.metadata} #>> '{agentSignal,kind}' = 'nightly-review'
+)`;
 
 /** Restores the cursor timestamp inside PostgreSQL so workflow JSON never truncates its precision. */
 const cursorUsers = alias(users, 'nightly_review_cursor_users');
@@ -219,6 +237,7 @@ export class AgentSignalNightlyReviewModel {
                 gte(messages.createdAt, options.activeSince),
                 isNull(messages.workspaceId),
                 notTrashed(messages.isDeleted),
+                notNightlyReviewTopic(),
                 or(isNull(messages.topicId), isNotNull(topics.id)),
               ),
             )
@@ -330,6 +349,7 @@ export class AgentSignalNightlyReviewModel {
           eq(messages.userId, userId),
           isNull(messages.workspaceId),
           notTrashed(messages.isDeleted),
+          notNightlyReviewTopic(),
           or(isNull(messages.topicId), isNotNull(topics.id)),
           // Share-visitor traffic bills to the creator but is not the
           // creator's own activity — keep it out of the nightly digest.

@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import path from 'node:path';
 
 import { HETERO_PERSONAL_MEMORY_TOOLS_TAG } from '@lobechat/const';
 import { trackAgentCredentialRun } from '@lobechat/device-control/agent-credentials';
@@ -12,6 +11,7 @@ import {
   usesHeterogeneousSessionInitialModel,
 } from '@lobechat/heterogeneous-agents';
 import { AskUserBridge } from '@lobechat/heterogeneous-agents/askUser';
+import type { CallerToolBridge } from '@lobechat/heterogeneous-agents/builtinMcp';
 import { HETERO_EXEC_INHERIT_PROCESS_GROUP_ENV } from '@lobechat/heterogeneous-agents/protocol';
 import { resolveHeteroSpawnCommand } from '@lobechat/heterogeneous-agents/resolveCliCommand';
 import {
@@ -42,19 +42,18 @@ import { createOperationHeartbeat } from '../../utils/OperationHeartbeat';
 import { createOperationTokenRenewal } from '../../utils/OperationTokenRenewal';
 import { createLocalTraceStore } from '../../utils/traceStore';
 import { createServerIngester, errorTail, TrpcIngestSink } from '../../utils/TrpcIngestSink';
-import type { HeteroCliArgumentOptions } from './buildExtraArgs';
 import { buildExtraArgs } from './buildExtraArgs';
-import type { CallerToolBridge } from '@lobechat/heterogeneous-agents/builtinMcp';
 import type { AskUserMcpLifecycle } from './builtinMcp';
 import {
+  type CallerToolResponseData,
   callerToolSpawnArgs,
   callerToolSpawnEnv,
-  type CallerToolResponseData,
   resolveCallerToolResponse,
   supportsCallerTools,
 } from './callerTools';
 import { dispatchedModeSpawnOptions } from './dispatchedModes';
 import { exitIfStartupCancelled, withHeteroMcpLifecycle } from './execLifecycle';
+import type { ExecOptions } from './execOptions';
 import { buildAgentProcessEnv } from './processEnv';
 import { type ResolvedPrompt, resolvePrompt } from './prompt';
 import { RawStreamDump } from './rawStreamDump';
@@ -141,39 +140,6 @@ const spawnAgentOrRuntime = (
   return spawnAgent({ ...spawnOpts, onRawStdout });
 };
 
-interface ExecOptions extends HeteroCliArgumentOptions {
-  /** Explicit device protocol capability; unsupported native options fail closed. */
-  codexAppServer?: boolean;
-  command?: string;
-  cwd?: string;
-  image?: string[];
-  inputJson?: string;
-  operationId?: string;
-  prompt?: string;
-  /**
-   * When set, persist the agent process's RAW stdout/stderr (pre-adapter
-   * stream-json) under `<rawDump>/<timestamp>-<operationId>/` for debugging.
-   * Independent of `--render` and the server ingest path.
-   */
-  rawDump?: string;
-  /**
-   * Output rendering mode.
-   *   jsonl — emit each `AgentStreamEvent` as a JSONL line on stdout (default
-   *            when no --topic is set, or when explicitly requested).
-   *   none  — suppress JSONL stdout; only server-ingest mode is active.
-   *           Default when --topic is set and running non-interactively.
-   */
-  render?: 'jsonl' | 'none';
-  resume?: string;
-  /**
-   * Server topic id.  When set, enables server-ingest mode: events are
-   * batch-POSTed to `aiAgent.heteroIngest` in addition to (or instead of)
-   * being written to stdout.  Requires `--operation-id` to be a valid
-   * server-allocated operation id.
-   */
-  topic?: string;
-}
-
 const collectImage = (value: string, previous: string[] = []): string[] => [...previous, value];
 const collectAgentArg = (value: string, previous: string[] = []): string[] => [...previous, value];
 
@@ -214,10 +180,13 @@ const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle):
 
   const operationId = options.operationId || randomUUID();
   const protectLocalTraceContent = resolved.describe().includes(HETERO_PERSONAL_MEMORY_TOOLS_TAG);
-  // A resumed native thread may already contain memory text. Never carry one
-  // into a turn that offers personal-memory tools, even if an old caller
-  // supplied a resume id before the server-side policy was tightened.
-  const resume = protectLocalTraceContent ? undefined : options.resume;
+  // Only the server dispatch supplies a matching private binding. Keep trace redaction on.
+  const privateResume =
+    serverIngest &&
+    process.env.LOBEHUB_JWT &&
+    options.type === 'codex' &&
+    options.memoryResume === options.resume;
+  const resume = protectLocalTraceContent && !privateResume ? undefined : options.resume;
 
   // Optional raw stream dump (pre-adapter stdout/stderr) for debugging.
   let rawDump: RawStreamDump | undefined;
@@ -554,7 +523,7 @@ const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle):
                 resolutionRequestId: data.resolutionRequestId,
               });
             }
-          } catch (err) {
+          } catch {
             if (askMcpLifecycle.pollingSignal.aborted) break;
             // Transient (server hiccup / token refresh) — back off and retry.
             // The bridge's 10-min timeout still bounds the overall wait.
@@ -1177,6 +1146,7 @@ export function registerHeteroCommand(program: Command) {
       'Read full multimodal prompt as JSON content blocks from a file. Use `-` for stdin.',
     )
     .option('--codex-app-server', 'Run Codex through its native app-server protocol')
+    .option('--memory-resume <sessionId>', 'Server-selected private Codex session for this run')
     .option('-r, --resume <sessionId>', 'Resume an existing agent session by its native id')
     .option('-d, --cwd <path>', 'Working directory for the spawned agent (default: process.cwd())')
     .option('--mode <mode>', 'Forward a resolved Amp agent mode selection to the agent CLI')

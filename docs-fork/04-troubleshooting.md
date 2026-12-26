@@ -154,3 +154,33 @@ HTTP_PROXY=http://127.0.0.1:7890 \
 本次 `sha-f46d1d6` 在关闭 HTTP/2 后约 1 分钟拉取完成；在此之前默认
 HTTP/2 连续 5 次都在握手阶段报 `EOF`。`registry-mirrors` 本身不处理
 ghcr.io 的代理问题；`ghcr.nju.edu.cn` 只是可替换的匿名前缀源，本次实测返回 502。
+
+## §9 夜间回顾重复触发、经验提取失败和后续命中
+
+调度和回顾摘要排除同一作用域内 `agentSignal.kind = nightly-review` 且 `thread_id IS NULL` 的独立夜审话题。普通话题中的子线程不会导致整条话题被排除。
+
+主任务完成后，检查 `agent_operations.metadata.nightlyExpertise`。`noDomains` 表示当前助手没有可用的直接绑定。`validationErrors` 按话题记录每次校验的前五个字段路径和错误码，修复成功也保留。最终失败看 `failures`。缺失工具调用与校验错误共用 `retries`，每话题最多追加一次，每助手每轮最多追加三次。
+
+以下只读查询按上海日期汇总本实例最近七天个人夜审新增的经验。后续命中要求另一次运行，跨话题命中还要求来源话题不同。命中可能是再次违反规则，不能单独证明行为改善。较新的经验可观察时间较短。
+
+```sql
+WITH cohort AS (
+  SELECT l.id, l.created_at, r.id AS origin, r.subject_id,
+         (l.created_at AT TIME ZONE 'Asia/Shanghai')::date AS day
+  FROM expertise_lessons l
+  JOIN expertise_runs r ON r.id = l.origin_run_id
+  JOIN agent_operations o ON r.reflection_key = 'topic:' || r.subject_id || ':operation:' || o.id
+    AND o.user_id = r.user_id AND o.workspace_id IS NULL
+  WHERE r.workspace_id IS NULL AND r.subject_type = 'topic'
+    AND o.metadata #>> '{agentSignal,kind}' = 'nightly-review'
+    AND l.created_at >= (((now() AT TIME ZONE 'Asia/Shanghai')::date - 6) AT TIME ZONE 'Asia/Shanghai')
+)
+SELECT c.day, count(DISTINCT c.id) AS learned,
+       count(DISTINCT c.id) FILTER (WHERE h.id IS NOT NULL) AS hit_again,
+       count(DISTINCT c.id) FILTER (WHERE later.subject_type = 'topic'
+         AND later.subject_id <> c.subject_id) AS hit_in_other_topics
+FROM cohort c
+LEFT JOIN expertise_hits h ON h.lesson_id = c.id AND h.run_id <> c.origin AND h.created_at > c.created_at
+LEFT JOIN expertise_runs later ON later.id = h.run_id
+GROUP BY c.day ORDER BY c.day;
+```

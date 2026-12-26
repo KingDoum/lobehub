@@ -388,7 +388,7 @@ export const chainExpertiseRuleGroupDraft = ({
   ],
 });
 
-export const EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION = 'v6';
+export const EXPERTISE_TOPIC_INGESTION_PROMPT_VERSION = 'v7';
 
 export const EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA = {
   name: 'expertise_topic_ingestion',
@@ -486,12 +486,15 @@ export const chainExpertiseTopicIngestion = (input: {
   context: string;
   domains: readonly unknown[];
   retryMissingCall?: boolean;
+  validationIssues?: string[];
 }): { messages: OpenAIChatMessage[] } => ({
   messages: [
     {
-      content: input.retryMissingCall
-        ? `${EXPERTISE_TOPIC_INGESTION_SYSTEM_PROMPT}\nCall ${EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name} exactly once. For an unrelated topic use matches=false and observations=[].`
-        : EXPERTISE_TOPIC_INGESTION_SYSTEM_PROMPT,
+      content: input.validationIssues?.length
+        ? `${EXPERTISE_TOPIC_INGESTION_SYSTEM_PROMPT}\nThe previous output failed validation at ${input.validationIssues.join(', ')}. Regenerate the complete result following the schema, including required fields, types, enum values and at most 8 observations per domain. Call ${EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name} exactly once.`
+        : input.retryMissingCall
+          ? `${EXPERTISE_TOPIC_INGESTION_SYSTEM_PROMPT}\nCall ${EXPERTISE_TOPIC_INGESTION_JSON_SCHEMA.name} exactly once. For an unrelated topic use matches=false and observations=[].`
+          : EXPERTISE_TOPIC_INGESTION_SYSTEM_PROMPT,
       role: 'system',
     },
     {

@@ -18,6 +18,7 @@ export const ChannelApiName = {
   readMessage: 'readMessage',
   readMessages: 'readMessages',
   removeReaction: 'removeReaction',
+  requestDecisions: 'requestDecisions',
   requestConnector: 'requestConnector',
   sendMessage: 'sendMessage',
   steerThread: 'steerThread',

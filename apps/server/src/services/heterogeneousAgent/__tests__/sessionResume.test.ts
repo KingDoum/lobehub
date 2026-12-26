@@ -112,46 +112,55 @@ describe('HeterogeneousAgentService — phase 2c session id persistence + resume
       expect(patches.every((patch) => 'heteroSessionCarryover' in patch)).toBe(true);
     });
 
-    it('clears the resumable session after a run that exposed personal memory', async () => {
-      const updateMetadata = vi.fn(async () => undefined);
-      const findById = vi.fn(async () => ({
-        agentId: null,
-        id: 'topic-memory',
-        metadata: {
-          heteroSessionId: 'session-from-before-revocation',
-          runningOperation: {
-            assistantMessageId: 'asst-memory',
-            operationId: 'op-memory',
+    it.each([undefined, 'policy'])(
+      'isolates personal memory from ordinary resume (fingerprint %s)',
+      async (fingerprint) => {
+        const updateMetadata = vi.fn(async () => undefined);
+        const findById = vi.fn(async () => ({
+          agentId: null,
+          id: 'topic-memory',
+          metadata: {
+            heteroSessionId: 'session-from-before-revocation',
+            runningOperation: {
+              assistantMessageId: 'asst-memory',
+              operationId: 'op-memory',
+            },
           },
-        },
-      }));
-      const handler = createPersistenceHandler(findById, updateMetadata);
-      const service = new HeterogeneousAgentService({} as any, 'user-1', {
-        agentOperationModel: {
-          findById: vi.fn(async () => ({
-            metadata: { personalMemoryToolsExposed: true },
-            parentOperationId: null,
-            threadId: null,
-          })),
-          settleRunning: vi.fn(async () => true),
-        } as never,
-        persistenceHandler: handler,
-        streamEventManager: createSilentStreamManager(),
-        topicModel: createFinishTopicModel(findById, updateMetadata) as any,
-      });
+        }));
+        const handler = createPersistenceHandler(findById, updateMetadata);
+        const service = new HeterogeneousAgentService({} as any, 'user-1', {
+          agentOperationModel: {
+            findById: vi.fn(async () => ({
+              metadata: {
+                personalMemoryResumeFingerprint: fingerprint,
+                personalMemoryToolsExposed: true,
+              },
+              parentOperationId: null,
+              threadId: null,
+            })),
+            settleRunning: vi.fn(async () => true),
+          } as never,
+          persistenceHandler: handler,
+          streamEventManager: createSilentStreamManager(),
+          topicModel: createFinishTopicModel(findById, updateMetadata) as any,
+        });
 
-      await service.heteroFinish({
-        agentType: 'codex',
-        operationId: 'op-memory',
-        result: 'success',
-        sessionId: 'session-that-saw-memory',
-        topicId: 'topic-memory',
-      });
+        await service.heteroFinish({
+          agentType: 'codex',
+          operationId: 'op-memory',
+          result: 'success',
+          sessionId: 'session-that-saw-memory',
+          topicId: 'topic-memory',
+        });
 
-      expect(updateMetadata).toHaveBeenCalledWith('topic-memory', {
-        heteroSessionId: undefined,
-      });
-    });
+        expect(updateMetadata).toHaveBeenCalledWith('topic-memory', {
+          heteroMemorySession: fingerprint
+            ? { fingerprint, sessionId: 'session-that-saw-memory' }
+            : undefined,
+          heteroSessionId: undefined,
+        });
+      },
+    );
 
     it('skips the metadata write when no sessionId is provided on success', async () => {
       const updateMetadata = vi.fn(async () => undefined);

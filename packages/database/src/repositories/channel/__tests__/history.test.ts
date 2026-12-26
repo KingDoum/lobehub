@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { getTestDB } from '../../../core/getTestDB';
+import { BriefModel } from '../../../models/brief';
 import {
   agentOperations,
   channelJobs,
@@ -13,6 +14,7 @@ import {
   workspaceMembers,
 } from '../../../schemas';
 import { ChannelExecutionRepository, ChannelHistoryRepository } from '..';
+import { settleDecisionBrief } from '../decisions';
 import { createChannelFixture, jobsOf, lease } from './testUtils';
 
 const db = await getTestDB();
@@ -64,6 +66,39 @@ const setup = async () => {
 };
 
 describe('Channel on-demand history', () => {
+  it('posts one card per key, restricts the Brief to the requester and keeps comments private', async () => {
+    const state = await setup();
+    const { operationId } = await state.run();
+    const post = () =>
+      state.history.requestDecisions(
+        operationId,
+        {
+          items: [
+            { kind: 'decide', title: 'Proceed?' },
+            { kind: 'execute', title: 'Inspect', instruction: 'Read the report' },
+          ],
+        },
+        'retry',
+      );
+    const { result } = await post();
+    expect((await post()).result).toEqual(result);
+    const id = result.items[0].refId;
+    expect(
+      await new BriefModel(db, fixture.ownerId, fixture.workspaceId).resolve(id, {
+        action: 'approve',
+      }),
+    ).toBeNull();
+    const brief = await new BriefModel(db, fixture.memberId, fixture.workspaceId).resolve(id, {
+      action: 'feedback',
+      comment: 'private answer',
+    });
+    expect(await settleDecisionBrief(db, brief!)).toBe(state.channel.id);
+    const view = await state.asOwner.detail(state.channel.id);
+    const card = view.messages.find((m) => m.id === result.messageId)?.decision;
+    expect(card?.items.map((i) => i.snapshot.status)).toEqual(['commented', 'pending']);
+    expect(JSON.stringify(card)).not.toContain('private answer');
+  });
+
   it('delivers only the request and pages attributed public history up to the frozen cutoff', async () => {
     const state = await setup();
     const first = await state.say('Earlier decision');

@@ -78,7 +78,7 @@ const ProjectSidebarContent = memo(() => {
             active={pathname === projectHomePath}
             icon={HouseIcon}
             title={t('sections.home')}
-            onClick={() => navigate(projectHomePath)}
+            onClick={() => navigate(`${projectHomePath}?view=home`)}
           />
           <NavItem
             active={pathname === projectTasksPath}

@@ -15,6 +15,7 @@ import type {
   ChannelReactParams,
   ChannelReadMessageParams,
   ChannelReadMessagesParams,
+  ChannelRequestDecisionsParams,
   ChannelThreadPage,
   ChannelThreadRunActivity,
   ChannelThreadSummary,
@@ -44,6 +45,7 @@ import type { LobeChatDatabase, Transaction } from '../../type';
 import { notTrashed } from '../../utils/softDelete';
 import { isUuid } from '../../utils/uuid';
 import { normalizeWorkspaceId } from '../../utils/workspace';
+import { postDecisions } from './decisions';
 import { activeMembers, appendMessage, findThread } from './delivery';
 import { discussionMode } from './discussion';
 import { ChannelError } from './error';
@@ -651,6 +653,19 @@ export class ChannelHistoryRepository {
       await audit(tx, channelId, 'agent_posted', manifest.self.memberId, { messageId: message.id });
       return message;
     });
+
+  requestDecisions = (operationId: string, input: ChannelRequestDecisionsParams, key: string) =>
+    this.read(operationId, async (tx, channelId, manifest, channel, requester) => ({
+      channelId,
+      result: await postDecisions(
+        tx,
+        channel,
+        manifest,
+        requester,
+        input,
+        `decision:${operationId}:${key}`,
+      ),
+    }));
 
   readMessages = async (
     operationId: string,

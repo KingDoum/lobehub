@@ -55,6 +55,8 @@ export type ChannelCapabilityId =
   | 'requestConnector'
   | 'requestCredential'
   | 'askUser'
+  | 'delegatedChannel'
+  | 'requestDecisions'
   | 'reportProgress'
   | 'card'
   | 'fileUpload'
@@ -160,6 +162,23 @@ const capabilities: Record<ChannelCapabilityId, ChannelCapability> = {
     native: ['askUser'],
     title: 'Ask your requester to choose',
   },
+  delegatedChannel: {
+    cli: '`lh channel inspect`, `lh channel publish`, `lh channel propose`',
+    cliCommands: ['channel inspect', 'channel publish', 'channel propose'],
+    group: 'elsewhere',
+    guide: () =>
+      'These require separate grants. Inspect and publish are direct-chat operations unavailable from a Channel run. A proposal requires caller authorization and user review.',
+    title: 'Other scopes',
+  },
+  requestDecisions: {
+    cli: '`lh channel decide --file <items.json>` (the JSON is `{ "title"?, "items": [...] }`, items as the builtin tool takes them)',
+    cliCommands: ['channel decide'],
+    group: 'conversation',
+    guide: () =>
+      'When a round of work leaves several things for your requester to settle (approve a merge, close a PR, run a workflow), send them as one card instead of a numbered list in prose, 1 to 10 items. A `decide` item is a call they make (title = the question, summary = background, suggestion = your advice, refs = the evidence, draft = proposed text for review, approval alone sends nothing); it also reaches their home inbox. An `execute` item is work to hand to an Agent (title = the work, instruction = everything the doer needs, recommendedAgentIds = who should do it, you first); it creates a private backlog task for manual start. The channel sees titles, short descriptions and decision status. Never include private material in public fields.',
+    native: ['requestDecisions'],
+    title: 'Put calls and work to your requester',
+  },
   reportProgress: {
     cli: '`lh channel post --progress -c "<one or two lines>"` (add `--needs-action` when the person must act)',
     group: 'conversation',
@@ -210,8 +229,8 @@ const capabilities: Record<ChannelCapabilityId, ChannelCapability> = {
     title: 'Read a conversation with another Agent',
   },
   createThread: {
-    cli: '`lh channel thread create --title "<title>" -c "<self-contained request>"`',
-    cliCommands: ['channel thread create'],
+    cli: '`lh channel thread create --title "<title>" -c "<self-contained request>"` (alias `lh channel create-thread`)',
+    cliCommands: ['channel thread create', 'channel create-thread'],
     group: 'threads',
     guide: () =>
       'Open a Thread for one piece of work and start it, e.g. to split work so parts run in parallel, or because the person asks for one or it needs several rounds of discussion. Give a short title and a self-contained request. When you open one for the request you are answering, you answer there in a new run, so here say in one sentence that it continues in that Thread and stop.',
@@ -234,8 +253,13 @@ const capabilities: Record<ChannelCapabilityId, ChannelCapability> = {
     title: 'Stop a Thread',
   },
   archiveThread: {
-    cli: '`lh channel thread archive <threadId> --channel <channelId>` (`lh channel thread unarchive <threadId> --channel <channelId>` brings it back)',
-    cliCommands: ['channel thread archive', 'channel thread unarchive'],
+    cli: '`lh channel thread archive <threadId> --channel <channelId>` (`lh channel thread unarchive <threadId> --channel <channelId>` brings it back; aliases `lh channel archive-thread` and `lh channel unarchive-thread`)',
+    cliCommands: [
+      'channel thread archive',
+      'channel thread unarchive',
+      'channel archive-thread',
+      'channel unarchive-thread',
+    ],
     group: 'threads',
     guide: () =>
       'Archive a finished Thread when the person, or a routine they set up, asks for it; your requester must be a member of the Channel, and an external member only a Thread they opened. Archive only Threads the request names or its rule clearly selects, never to tidy up on your own.',

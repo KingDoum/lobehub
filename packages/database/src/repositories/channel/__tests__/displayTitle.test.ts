@@ -60,6 +60,7 @@ describe('Channel display titles', () => {
       [other.id]: 'General',
       [workspace.id]: 'General',
     });
+    expect(list.filter((row) => row.projectDefault).map((row) => row.id)).toEqual([main.id]);
     expect(list.find(({ id }) => id === main.id)?.title).toBe('General');
   });
 

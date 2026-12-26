@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getTestDB } from '../../../core/getTestDB';
 import { topics } from '../../../schemas';
 import { ChannelExecutionRepository } from '..';
+import { listChannelRunTopics } from '../runTopics';
 import { createChannelFixture, jobsOf, lease } from './testUtils';
 
 const db = await getTestDB();
@@ -29,10 +30,23 @@ const runningReply = async () => {
   const jobOf = async (repo: typeof team.asOwner) =>
     (await repo.detail(team.channel.id)).jobs.find((entry) => entry.id === job.id)!;
   const jobTopic = async (repo: typeof team.asOwner) => (await jobOf(repo)).topicId;
-  return { ...team, jobOf, jobTopic, topicId: claimed.topic.id };
+  return { ...team, agentId: agent.agentId!, jobOf, jobTopic, topicId: claimed.topic.id };
 };
 
 describe('Channel job topic', () => {
+  it('only lists the requester’s live topics in their workspace', async () => {
+    const { agentId, topicId } = await runningReply();
+    const list = (userId: string, workspaceId?: string) =>
+      listChannelRunTopics(db, userId, workspaceId, agentId);
+    expect(await list(fixture.memberId, fixture.workspaceId)).toMatchObject([
+      { id: topicId, preview: 'Question', forGuest: false },
+    ]);
+    expect(await list(fixture.ownerId, fixture.workspaceId)).toEqual([]);
+    expect(await list(fixture.memberId)).toEqual([]);
+    await db.update(topics).set({ isDeleted: true }).where(eq(topics.id, topicId));
+    expect(await list(fixture.memberId, fixture.workspaceId)).toEqual([]);
+  });
+
   it('lets the member running a reply follow it into its topic', async () => {
     const state = await runningReply();
 
