@@ -20,6 +20,7 @@ import {
   workspaceMembers,
 } from '@/database/schemas';
 
+import { ChannelCliPostService } from './ChannelCliPostService';
 import { ChannelPostService } from './ChannelPostService';
 
 /**
@@ -283,4 +284,17 @@ describe('ChannelPostService.postMessage to a person', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(await directOf(fixture.memberId, agentId)).toBeUndefined();
   });
+});
+
+it('allows an owner to reach a peer once and refuses impersonation and unrelated recipients', async () => {
+  const { agentId } = await setup();
+  const service = new ChannelCliPostService(db, fixture.ownerId, fixture.workspaceId);
+  const input = { content: 'For Mia', userId: fixture.memberId, requestKey: 'one' };
+  const result = await service.owned(agentId, input);
+  expect(result.person).toBe('mia');
+  expect(await service.owned(agentId, input)).toEqual(result);
+  await expect(service.owned(agentId, { ...input, userId: 'stranger' })).rejects.toThrow();
+  await expect(
+    new ChannelCliPostService(db, fixture.memberId, fixture.workspaceId).owned(agentId, input),
+  ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 });

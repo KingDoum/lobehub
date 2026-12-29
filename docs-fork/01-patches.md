@@ -10,8 +10,10 @@
 `fix/hono-fork-compat` 合并上游 `326ed0c86e` 和自维护 `813509f3e6`。本文开头的统计保留作历史记录。原工作区未提交的 P-28 续聊改动单独验证，发布前需核对是否已纳入候选版本。
 
 - Hono 从 `apps/server/src/router-hono/standalone.ts` 调用 `bootstrapServer`。自托管并配置数据库时独立启动恢复定时器，保留上游的任务迁移恢复。旧 `src/instrumentation.ts`、`next.config.ts` 和 `vercel.json` 不再参与运行。定时清理依赖自托管 worker，外部定时请求仍受 `CRON_SECRET` 保护。
-- 上游 `8a989aef6f` 移出共享助手服务。频道所需的模型、授权、设备和工具过滤实现取自该提交的父版本，通过 `packages/business-server/src/agent-share/{gate,runtime}.ts` 接回。恢复时复查助手、所有者、工作区和访客授权。独立分享页面及其管理接口不在本轮恢复范围。
-- 设备命令采用上游 `signDeviceRunToken`，保留工作区和访客限制。禁止把旧的用户级 JWT 回填到共享设备。CLI 单测中的渠道 API mock 只验证调用参数，不能证明服务端实现了新接口，尤其是 `channel.postAsAgent`。
+- 上游 `8a989aef6f` 移出共享助手服务。频道所需的模型、授权、设备和工具过滤实现取自该提交的父版本，通过 `packages/business-server/src/agent-share/{gate,runtime}.ts` 接回。恢复时复查助手、所有者、工作区和访客授权。按维护决定不恢复独立分享页面和管理接口，保留上游空实现及频道依赖的授权、撤权和访客隔离。
+- 设备命令采用上游 `signDeviceRunToken`，保留工作区和访客限制。禁止把旧的用户级 JWT 回填到共享设备。
+- 频道 CLI 的 `channel.postAsAgent` 只接受用户身份，发帖助手必须归本人所有，写入时复核频道成员和工作区。`channel.postMessage` 从活跃运行令牌绑定身份。`channel:message` 用于频道内发帖和进度，`channel:post` 仅供本人话题的助手发帖，`channel:owner` 仅允许访客向助手主人传话，重查分享和频道授权。三类令牌不互相回退。请求键用于去重，已归档的线程拒绝新帖。
+- `--progress` 距请求或上次进度至少三分钟，`--needs-action` 在频道中提及请求人，不触发新助手任务。当前开源 `channel-mention/notifyActivity` 是空实现，外部推送不可作为验收依据。路由测试见 `channelHistory.test.ts` 和 `channel.openDirect.test.ts`，PGlite 集成测试见 `ChannelPostService*.db.test.ts` 和 `agentPost.test.ts`。
 - 已执行的 `9000–9003` 迁移保留原 SQL 和时间戳。Drizzle 比较 `created_at`，上游 `0250–0261` 的原时间全部早于 `9003`，直接拼接会跳过 12 条。兼容分支按顺序将这 12 条安排到 `1798234282045–1798234282056`。`0250` 与 `9003` SQL 相同，可重放。后续更新不得用纯上游 journal 覆盖。`0261_snapshot.json` 用 Drizzle Kit 从合并后 schema 生成，旧 `900x` 快照从候选版本移除，仅保留 SQL 与 journal。后续引入上游快照时需按合并后的 schema 重生成最新快照，核对私有表和索引。
 - 升级回归见 `packages/database/tests/forkUpgrade.test.ts`，覆盖从 9003 升级和再次启动。发布前需在独立构建机或 CI 完成类型检查、镜像构建，再用非生产 PostgreSQL 副本及隔离实例验收频道、设备、审批、续聊和后台恢复。NAS 本机不可构建或运行全仓检查。
 

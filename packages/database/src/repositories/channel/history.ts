@@ -45,6 +45,7 @@ import type { LobeChatDatabase, Transaction } from '../../type';
 import { notTrashed } from '../../utils/softDelete';
 import { isUuid } from '../../utils/uuid';
 import { normalizeWorkspaceId } from '../../utils/workspace';
+import { resolveChannelAgentAccess } from './agentAccess';
 import { postDecisions } from './decisions';
 import { activeMembers, appendMessage, findThread } from './delivery';
 import { discussionMode } from './discussion';
@@ -53,6 +54,7 @@ import type { Invitation } from './invite';
 import { inviteExpert } from './invite';
 import { readManifestMessages } from './manifest';
 import { channelUserNameSql } from './nickname';
+import { postAgentMessage } from './post';
 import { normalizeReactionEmoji, setReaction } from './reactions';
 import { audit, withChannelLock } from './transaction';
 import { OPEN_JOB_STATUSES } from './writer';
@@ -154,7 +156,10 @@ export class ChannelHistoryRepository {
      * Channels: the run executes as the owner, so anything else acting from it (asking the
      * owner's Agents, opening Threads) would act as the owner.
      */
-    { allowShared = false }: { allowShared?: boolean } = {},
+    {
+      allowShared = false,
+      requireVisitor = false,
+    }: { allowShared?: boolean; requireVisitor?: boolean } = {},
   ): Promise<T> {
     // This lookup reveals nothing to the caller; authorization is repeated after taking the lock.
     const [reference] = await this.db
@@ -233,6 +238,24 @@ export class ChannelHistoryRepository {
         if (!membership)
           throw new ChannelError('FORBIDDEN', 'Workspace membership is no longer active');
       }
+      if (requireVisitor) {
+        if (!share || !requester.userId || agent.config?.muted)
+          throw new ChannelError('FORBIDDEN', 'Visitor access is no longer active');
+        const access = await resolveChannelAgentAccess(
+          tx,
+          channel,
+          agent,
+          { memberId: requester.id, userId: requester.userId },
+          job.threadId,
+        );
+        if (
+          access.kind !== 'share' ||
+          access.share.shareId !== share.shareId ||
+          access.share.ownerId !== this.userId ||
+          access.share.workspaceId !== this.workspaceId
+        )
+          throw new ChannelError('FORBIDDEN', 'Visitor access is no longer active');
+      }
       // The job's branch is the live one: gathering an already dispatched peer into a Thread moves
       // `job.threadId` while the frozen input keeps the branch it was claimed in, and everything
       // this read feeds — history scope, relay and callback origins — belongs to where the run is
@@ -278,6 +301,56 @@ export class ChannelHistoryRepository {
       { allowShared: true },
     );
 
+  postProgress = async (
+    operationId: string,
+    content: string,
+    progress: 'action' | 'update',
+    key: string,
+  ) =>
+    this.read(operationId, async (tx, channelId, manifest, channel, requester) => {
+      const requestKey = `cli-progress:${operationId}:${key}`;
+      const { requestMessageId, self, threadId } = manifest;
+      const [prior] = await tx
+        .select()
+        .from(channelMessages)
+        .where(
+          and(eq(channelMessages.channelId, channelId), eq(channelMessages.requestKey, requestKey)),
+        );
+      if (prior && (prior.agentId !== self.agentId || prior.metadata?.operationId !== operationId))
+        throw new ChannelError('CONFLICT', 'Progress key belongs to another sender');
+      if (!prior) {
+        const [latest] = await tx
+          .select({ createdAt: channelMessages.createdAt })
+          .from(channelMessages)
+          .where(
+            and(
+              eq(channelMessages.channelId, channelId),
+              sql`(${channelMessages.id} = ${requestMessageId} OR (${channelMessages.replyToId} = ${requestMessageId} AND ${channelMessages.agentId} = ${self.agentId} AND ${channelMessages.metadata}->>'source' = 'agent-progress'))`,
+            ),
+          )
+          .orderBy(desc(channelMessages.createdAt))
+          .limit(1);
+        if (!latest || Date.now() - latest.createdAt.getTime() < 180_000)
+          throw new ChannelError(
+            'TOO_MANY_REQUESTS',
+            'Wait three minutes after the request or last progress update',
+          );
+      }
+      const message =
+        prior ??
+        (await postAgentMessage(tx, channelId, {
+          agentId: self.agentId,
+          content,
+          mentions: progress === 'action' ? [requester.id] : [],
+          metadata: { operationId, progress, source: 'agent-progress' },
+          replyToId: requestMessageId,
+          requestKey,
+          requireOpenThread: true,
+          threadId,
+        }));
+      return { channel, message, requesterId: requester.id };
+    });
+
   /**
    * The live run's Channel and request, under the same checks as a history read: what a run may
    * act from (e.g. ask another Agent). `requestVia` is set when an Agent posted the request it
@@ -288,7 +361,7 @@ export class ChannelHistoryRepository {
   currentRun = async (
     operationId: string,
     /** Listing and posting where the Agent is a member admit a shared Agent's run; see `read`. */
-    options: { allowShared?: boolean } = {},
+    options: { allowShared?: boolean; requireVisitor?: boolean } = {},
   ): Promise<{
     channelId: string;
     exchange?: ChannelAgentExchange;

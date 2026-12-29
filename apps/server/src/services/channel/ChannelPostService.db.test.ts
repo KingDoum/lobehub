@@ -22,6 +22,7 @@ import {
   workspaceMembers,
 } from '@/database/schemas';
 
+import { ChannelCliPostService } from './ChannelCliPostService';
 import { ChannelPostService } from './ChannelPostService';
 import { unpostedRunSurfaces } from './runSurfaces';
 
@@ -397,6 +398,22 @@ describe('ChannelPostService.postMessage for a shared Agent’s visitor', () => 
   const stored = async (messageId: string) =>
     (await db.select().from(channelMessages).where(eq(channelMessages.id, messageId)))[0];
 
+  it('confines a visitor to the owner and rechecks the Channel grant even on retry', async () => {
+    const { group, operationId } = await setup();
+    const service = new ChannelCliPostService(db, fixture.ownerId);
+    const input = { content: 'For the owner', requestKey: 'one', userId: 'owner' };
+    await expect(
+      service.visitor(operationId, { ...input, userId: fixture.memberId }),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const receipt = await service.visitor(operationId, input);
+    expect(receipt.channelId).toBe(group.id);
+    const message = await stored(receipt.messageId);
+    expect(message.metadata?.postedFor).toMatchObject({ userId: fixture.memberId });
+    expect((await asOwner().findDirectAccess(agentId))?.channel.id).toBe(message.channelId);
+    await db.delete(channelAgentGrants).where(eq(channelAgentGrants.channelId, group.id));
+    await expect(service.visitor(operationId, input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
   it('posts where the Agent is with its owner, naming the visitor', async () => {
     const { dm, service } = await setup();
 
@@ -442,5 +459,58 @@ describe('ChannelPostService.postMessage for a shared Agent’s visitor', () => 
     await expect(
       service.postMessage({ channelId: elsewhere.id, content: 'Hi' }, 'c3'),
     ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+});
+
+describe('CLI Channel posts', () => {
+  it('rate limits progress under the Channel lock, keeps the Thread and deduplicates retries', async () => {
+    const { channel, thread, operationId } = await setup();
+    const service = new ChannelCliPostService(db, fixture.ownerId, fixture.workspaceId);
+    const input = { content: 'Working', progress: 'update' as const, requestKey: 'status' };
+    await expect(service.progress(operationId, input)).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+    });
+    await db
+      .update(channelMessages)
+      .set({ createdAt: new Date(Date.now() - 181_000) })
+      .where(eq(channelMessages.channelId, channel.id));
+    const posted = await service.progress(operationId, input);
+    expect(posted.threadId).toBe(thread.id);
+    await db
+      .update(channelMessages)
+      .set({ createdAt: new Date(Date.now() - 181_000) })
+      .where(eq(channelMessages.id, posted.messageId));
+    const action = await service.progress(operationId, {
+      ...input,
+      requestKey: 'action',
+      progress: 'action',
+    });
+    const [saved] = await db
+      .select()
+      .from(channelMessages)
+      .where(eq(channelMessages.id, action.messageId));
+    expect(saved.mentions).toHaveLength(1);
+    expect(await jobsOf(db, action.messageId)).toHaveLength(0);
+    expect(await service.progress(operationId, input)).toEqual(posted);
+    await expect(
+      service.progress(operationId, { ...input, requestKey: 'second' }),
+    ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+  });
+  it('binds a Topic post to the live operation Agent and rejects other users', async () => {
+    const { channel, reporter, operationId } = await setup();
+    await db
+      .update(agentOperations)
+      .set({ agentId: reporter.agentId })
+      .where(eq(agentOperations.id, operationId));
+    const service = new ChannelCliPostService(db, fixture.ownerId, fixture.workspaceId);
+    const input = { content: 'Report', channelId: channel.id, requestKey: 'topic' };
+    const posted = await service.topic(operationId, input);
+    expect((await service.topic(operationId, input)).messageId).toBe(posted.messageId);
+    await expect(
+      new ChannelCliPostService(db, fixture.memberId, fixture.workspaceId).topic(
+        operationId,
+        input,
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });

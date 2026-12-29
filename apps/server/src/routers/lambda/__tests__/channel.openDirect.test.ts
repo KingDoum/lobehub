@@ -64,3 +64,40 @@ describe('channelRouter.openDirect', () => {
     });
   });
 });
+
+const owned = vi.hoisted(() => vi.fn());
+vi.mock('@/server/services/channel/ChannelCliPostService', () => ({
+  ChannelCliPostService: class {
+    owned = owned;
+  },
+}));
+
+describe('channelRouter.postAsAgent', () => {
+  const caller = channelRouter.createCaller({ userId: 'user-1' } as any);
+  const input = {
+    agentId: 'agt_1',
+    channelId: 'chn_123456789012',
+    content: 'Report',
+    requestKey: 'one',
+  };
+  it('uses the logged-in sender and requires an unambiguous destination', async () => {
+    owned.mockResolvedValue({ messageId: 'msg' });
+    await expect(caller.postAsAgent(input)).resolves.toEqual({ messageId: 'msg' });
+    expect(owned).toHaveBeenCalledWith(input.agentId, {
+      channelId: input.channelId,
+      content: input.content,
+      requestKey: input.requestKey,
+    });
+    for (const extra of [
+      { channelId: undefined },
+      { userId: 'user-2' },
+      { progress: 'update' },
+      { agentId: ' ' },
+      { operationId: 'op' },
+    ])
+      await expect(caller.postAsAgent({ ...input, ...extra })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+    expect(owned).toHaveBeenCalledTimes(1);
+  });
+});

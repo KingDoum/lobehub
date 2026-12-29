@@ -190,6 +190,7 @@ export const validateHeteroOperationClaims = (
         'agent:notify',
         'caller:act',
         'channel:message',
+        'channel:owner',
         'channel:post',
         'channel:delegated',
         'channel:read',

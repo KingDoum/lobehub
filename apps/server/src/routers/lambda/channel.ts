@@ -22,6 +22,7 @@ import { router } from '@/libs/trpc/lambda';
 import type { AuthContext } from '@/libs/trpc/lambda/context';
 import { serverDatabase } from '@/libs/trpc/lambda/middleware';
 import { AgentAccessService } from '@/server/services/channel/agentAccess';
+import { ChannelCliPostService } from '@/server/services/channel/ChannelCliPostService';
 import { ChannelRoundtableService } from '@/server/services/channel/ChannelRoundtableService';
 import { ChannelService } from '@/server/services/channel/ChannelService';
 import { isChannelEnabled } from '@/server/services/channel/featureGate';
@@ -33,7 +34,7 @@ import { WakeConfigInputSchema } from '@/server/services/conversationWake/config
 import { pickWakeJudgeScore } from '@/server/services/conversationWake/judgeScore';
 
 import { projectModelOptions } from './_helpers/projectRights';
-import { channelHistoryProcedures, codexModel } from './channelHistory';
+import { channelHistoryProcedures, cliPostInput, codexModel } from './channelHistory';
 
 const channelId = z.string().regex(/^chn_[\dA-Za-z]{12}$/);
 const threadId = z.string().regex(/^cht_[\dA-Za-z]{12}$/);
@@ -57,6 +58,11 @@ const channelBaseProcedure = wsExternalCompatProcedure
       });
     const result = await next({
       ctx: {
+        channelCliPost: new ChannelCliPostService(
+          ctx.serverDB,
+          ctx.userId,
+          ctx.workspaceId ?? undefined,
+        ),
         channelService: new ChannelService(
           ctx.serverDB,
           ctx.userId,
@@ -91,6 +97,20 @@ const agentAccessService = (ctx: AuthContext & { serverDB: LobeChatDatabase; use
 
 export const channelRouter = router({
   ...channelHistoryProcedures,
+  postAsAgent: channelProcedure
+    .input(
+      cliPostInput
+        .extend({ agentId: z.string().trim().min(1).max(255) })
+        .refine((p) => (p.userId ? !p.channelId && !p.threadId : !!p.channelId)),
+    )
+    .mutation(({ ctx, input: { agentId, ...input } }) => {
+      if (ctx.oidcAuth?.purpose === 'hetero-operation')
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Use the operation-scoped postMessage route',
+        });
+      return ctx.channelCliPost.owned(agentId, input);
+    }),
   /** Without a Channel, the people a new Channel in this scope can start with. */
   userCandidates: channelProcedure
     .input(z.object({ channelId: channelId.optional(), search: z.string().max(100).optional() }))

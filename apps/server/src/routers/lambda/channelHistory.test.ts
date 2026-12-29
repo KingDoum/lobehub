@@ -96,3 +96,75 @@ describe('channel.startThread', () => {
     expect(createThread).not.toHaveBeenCalled();
   });
 });
+
+const postMessage = vi.hoisted(() => vi.fn());
+vi.mock('@/server/services/channel/ChannelPostService', () => ({
+  ChannelPostService: class {
+    postMessage = postMessage;
+  },
+}));
+
+describe('channel.postMessage', () => {
+  const post = { channelId: 'chn_123456789012', content: 'Report', requestKey: 'retry' };
+  it('uses the live messaging principal and a CLI retry key without attaching unrelated cards', async () => {
+    principal.mockResolvedValue({ userId: 'u', operationId: 'op' });
+    const result = {
+      channelId: post.channelId,
+      channelTitle: 'Team',
+      messageId: 'm',
+      threadId: null,
+    };
+    postMessage.mockResolvedValue(result);
+    const mutate: ChannelCliApi['postMessage']['mutate'] =
+      api.createCaller(run).channel.postMessage;
+    await expect(mutate(post)).resolves.toMatchObject(result);
+    expect(principal).toHaveBeenLastCalledWith(
+      expect.objectContaining({ capability: 'channel:message' }),
+    );
+    expect(postMessage).toHaveBeenCalledWith(
+      { channelId: post.channelId, content: 'Report', includeCards: false },
+      'cli:retry',
+    );
+  });
+  it('rejects missing or read-only runs, spoofing and ambiguous destinations', async () => {
+    postMessage.mockClear();
+    await expect(api.createCaller({}).channel.postMessage(post)).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    principal.mockRejectedValueOnce(new HeteroOperationPrincipalError('Read only', 403));
+    const caller = api.createCaller(run).channel;
+    await expect(caller.postMessage(post)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    for (const extra of [
+      { agentId: 'foreign' },
+      { userId: 'other' },
+      { requestKey: ' ' },
+      { progress: 'action' },
+    ])
+      await expect(caller.postMessage({ ...post, ...extra })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+    expect(postMessage).not.toHaveBeenCalled();
+  });
+});
+
+const { topic, visitor } = vi.hoisted(() => ({ topic: vi.fn(), visitor: vi.fn() }));
+vi.mock('@/server/services/channel/ChannelCliPostService', () => ({
+  ChannelCliPostService: class {
+    topic = topic;
+    visitor = visitor;
+  },
+}));
+it.each(['channel:owner', 'channel:post'])(
+  'dispatches %s only through its scoped handler',
+  async (capability) => {
+    principal.mockResolvedValue({ userId: 'u', operationId: 'op' });
+    const caller = api.createCaller({
+      ...run,
+      heteroOperation: { operation_id: 'op', capabilities: [capability] },
+    });
+    const post = { userId: 'owner', content: 'Hi', requestKey: 'one' };
+    await caller.channel.postMessage(post);
+    expect(principal).toHaveBeenLastCalledWith(expect.objectContaining({ capability }));
+    expect(capability === 'channel:owner' ? visitor : topic).toHaveBeenCalledWith('op', post);
+  },
+);

@@ -88,7 +88,10 @@ export class ChannelPostService {
   ): Promise<ChannelPostedMessage> => {
     await assertChannelEnabled(this.userId);
     const run = await this.history.currentRun(this.operationId, { allowShared: true });
-    const personId = params.userId?.trim();
+    const target = params.userId?.trim();
+    const personId =
+      target === 'owner' ? await this.agentOwnerId(run.manifest.self.agentId) : target;
+    if (target && !personId) throw new ChannelError('NOT_FOUND', 'Agent owner not found');
     if (personId) return this.postToPerson(run, personId, params, requestId);
     const channelId = params.channelId?.trim() || run.channelId;
     // Read before the Thread, so a Channel the requester is not in tells nothing about its Threads.
@@ -112,6 +115,7 @@ export class ChannelPostService {
         ...(postedFor && { postedFor }),
         source: 'agent-post',
       },
+      requireOpenThread: true,
       requestKey: `agent-post:${this.operationId}:${requestId}`,
       ...(surfaces.length > 0 && { surfaces }),
       threadId,

@@ -65,6 +65,16 @@ describe('internal JWT key rotation', () => {
       .setExpirationTime('5m')
       .sign(key.privateKey);
 
+  it('preserves the visitor owner-only capability without granting messaging', async () => {
+    const { signHeteroOperationJWT, validateHeteroOperationJWT } = await import('./internalJwt');
+    const token = await signHeteroOperationJWT({
+      capabilities: ['channel:owner'],
+      operationId: 'visitor',
+      userId: 'user',
+    });
+    expect((await validateHeteroOperationJWT(token))?.capabilities).toEqual(['channel:owner']);
+  });
+
   it('round-trips the narrow Topic posting capability without full Channel access', async () => {
     const { signHeteroOperationJWT, validateHeteroOperationJWT } = await import('./internalJwt');
     const token = await signHeteroOperationJWT({

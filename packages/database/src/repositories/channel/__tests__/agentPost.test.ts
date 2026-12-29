@@ -114,3 +114,15 @@ describe('ChannelRepository.postAgentMessage', () => {
     });
   });
 });
+
+it('only the active owner may post as an Agent, including on retries', async () => {
+  const { asOwner, asMember, channel } = await fixture.createTeamChannel();
+  const agent = await fixture.addAgent(channel.id, 'Reporter');
+  const post = { agentId: agent.agentId!, content: 'Report', requestKey: 'retry' };
+  const first = await asOwner.postAsAgent(channel.id, post);
+  expect((await asOwner.postAsAgent(channel.id, post)).id).toBe(first.id);
+  await expect(asMember.postAsAgent(channel.id, post)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  await expect(
+    asOwner.postAsAgent(channel.id, { ...post, requestKey: 'other', threadId: 'missing' }),
+  ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+});

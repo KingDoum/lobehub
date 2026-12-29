@@ -50,7 +50,7 @@ import { notificationsMutedSql, setNotificationsMuted } from './notificationMute
 import { openPeerConversation, peerOf } from './peer';
 import { addChannelUser, channelUserCandidates, newChannelUserCandidates } from './people';
 import type { ChannelAgentPostInput } from './post';
-import { postAgentMessage } from './post';
+import { postAgentMessage, postOwnedAgentMessage } from './post';
 import {
   findOpenChannel,
   joinOpenChannel,
@@ -893,6 +893,14 @@ export class ChannelRepository {
     input: ChannelAgentPostInput,
   ): Promise<ChannelMessageItem> =>
     this.write(channelId, (tx) => postAgentMessage(tx, channelId, input));
+
+  postAsAgent = async (
+    channelId: string,
+    input: Pick<ChannelAgentPostInput, 'agentId' | 'content' | 'requestKey' | 'threadId'>,
+  ) =>
+    this.write(channelId, (tx, { channel }) =>
+      postOwnedAgentMessage(tx, channel, this.userId, input),
+    );
 
   /** Posts a message as the caller. See {@link sendMessage} for routing. */
   /** Sending into an open project Channel joins it first. */
