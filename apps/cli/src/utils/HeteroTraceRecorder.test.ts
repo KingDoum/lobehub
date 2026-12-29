@@ -266,4 +266,26 @@ describe('HeteroTraceRecorder empty runs', () => {
       error: { message: 'claude: command not found' },
     });
   });
+
+  it('writes no content when a run offered personal-memory tools', async () => {
+    const secret = 'SYNTHETIC_MEMORY_7f205c5e-96f4-49a2-a7f3-72fcca0ae8af';
+    const store = new MemoryStore();
+    store.partials.set('op_memory', { operationId: 'op_memory' });
+    const guarded = new HeteroTraceRecorder({
+      agentType: 'codex',
+      operationId: 'op_memory',
+      redactContent: true,
+      store,
+      topicId: 'tpc_1',
+    });
+
+    guarded.observe(event('stream_start', { model: 'gpt-5' }));
+    guarded.observe(event('stream_chunk', { chunkType: 'text', content: secret }));
+    guarded.observe(event('tool_result', { content: secret }));
+    await guarded.finalize({ result: 'success' });
+
+    expect(store.saved).toEqual([]);
+    expect(store.partials.size).toBe(0);
+    expect(JSON.stringify(store.saved)).not.toContain(secret);
+  });
 });

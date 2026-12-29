@@ -17,12 +17,14 @@ import { visibleMemoryState } from '../../utils/memoryVisibility';
 import { notShareVisitorMessage } from '../../utils/shareVisitor';
 import { notTrashed } from '../../utils/softDelete';
 import { buildWorkspaceWhere } from '../../utils/workspace';
+import { notNightlyReviewTopic } from './nightlyReview';
 
 const parseAggregateTimestamp = (value: Date | string) =>
   value instanceof Date ? value : new Date(value);
 
 export interface ListAgentSignalTopicActivityOptions {
   agentId: string;
+  expertiseOnly?: boolean;
   limit: number;
   windowEnd: Date;
   windowStart: Date;
@@ -78,9 +80,24 @@ export interface AgentSignalRelevantMemoryRow {
   updatedAt: Date;
 }
 
+// Keep each failed call paired with its own target. Grouped sampleArgs can include successes.
+const parseFailedCalls = (rows: { args: string | null; messageId: string }[] | null) =>
+  (rows ?? []).map(({ args, messageId }) => {
+    try {
+      const target: unknown = args && JSON.parse(args)?.skillDocumentId;
+      if (typeof target === 'string' && target.length > 0 && target.length <= 256) {
+        return { messageId, skillDocumentId: target };
+      }
+    } catch {
+      // Truncated or invalid arguments cannot establish a skill link.
+    }
+    return { messageId };
+  });
+
 export interface AgentSignalToolActivityRow {
   apiName: string | null;
   failedCount: number;
+  failures: ReturnType<typeof parseFailedCalls>;
   firstUsedAt: Date | null;
   identifier: string | null;
   lastUsedAt: Date | null;
@@ -167,6 +184,10 @@ export class AgentSignalReviewContextModel {
           sql<number>`COUNT(${messagePlugins.id}) FILTER (WHERE ${messagePlugins.error} IS NOT NULL)`.mapWith(
             Number,
           ),
+        failures: sql`to_jsonb((array_agg(
+          jsonb_build_object('messageId', ${messages.id}, 'args', left(${messagePlugins.arguments}, 32768))
+          ORDER BY ${messages.createdAt} DESC, ${messages.id}
+        ) FILTER (WHERE ${messagePlugins.error} IS NOT NULL))[1:10])`.mapWith(parseFailedCalls),
         firstUsedAt: sql<Date>`MIN(${messages.createdAt})`.mapWith(parseAggregateTimestamp),
         identifier: messagePlugins.identifier,
         lastUsedAt: sql<Date>`MAX(${messages.createdAt})`.mapWith(parseAggregateTimestamp),
@@ -204,6 +225,7 @@ export class AgentSignalReviewContextModel {
       .where(
         and(
           this.ws(messagePlugins),
+          notNightlyReviewTopic(),
           eq(effectiveAgentId, options.agentId),
           gte(messages.createdAt, options.windowStart),
           lte(messages.createdAt, options.windowEnd),
@@ -332,6 +354,10 @@ export class AgentSignalReviewContextModel {
       .where(
         and(
           this.ws(messages),
+          notNightlyReviewTopic(),
+          options.expertiseOnly
+            ? and(isNull(messages.threadId), notTrashed(messages.isDeleted))
+            : undefined,
           eq(effectiveAgentId, options.agentId),
           gte(messages.createdAt, options.windowStart),
           lte(messages.createdAt, options.windowEnd),

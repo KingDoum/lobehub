@@ -15,8 +15,9 @@ export const RemoteDeviceManifest: BuiltinToolManifest = {
       },
     },
     {
+      changesExecutionBinding: true,
       description:
-        'Activate a specific desktop device by its ID. Once activated, the Local System tool becomes available for file operations and shell commands on that device.',
+        'Select the device for subsequent Local System calls. It takes effect on the next model step. Call this by itself, wait for its result, then call Local System; do not combine it with the work it selects the device for.',
       name: RemoteDeviceApiName.activateDevice,
       parameters: {
         properties: {

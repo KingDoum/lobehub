@@ -561,6 +561,7 @@ describe('BriefService', () => {
       await service.resolve('b8', { action: 'feedback', comment: 'not yet' });
 
       expect(onBriefResolved).toHaveBeenCalledWith({
+        db,
         action: 'feedback',
         brief: resolved,
         comment: 'not yet',

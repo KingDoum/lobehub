@@ -16,6 +16,7 @@ import { isOnDemandBuiltinTool } from '@lobechat/builtin-tools';
 import { isHeterogeneousAgentModelId } from '@lobechat/const';
 import { searchAgentsResultsPrompt } from '@lobechat/prompts';
 import {
+  channelProposalSchema,
   type HeterogeneousProviderConfig,
   parsePluginEntry,
   setBuiltinPluginMode,
@@ -27,8 +28,10 @@ import { serverDBEnv } from '@/config/db';
 import { AgentModel } from '@/database/models/agent';
 import { ConnectorModel } from '@/database/models/connector';
 import { PluginModel } from '@/database/models/plugin';
+import { proposeChannel } from '@/database/repositories/channel/proposal';
 import { getResourceConfigAccess } from '@/server/routers/lambda/_helpers/resourceConfigGuard';
 import { AgentService } from '@/server/services/agent';
+import { assertChannelEnabled } from '@/server/services/channel/featureGate';
 import {
   installMarketplaceMcpConnector,
   type MarketMcpManifest,
@@ -431,6 +434,56 @@ export const agentManagementRuntime: ServerRuntimeRegistration = {
           };
         } catch (error) {
           return handleError(error, 'Failed to install plugin');
+        }
+      },
+
+      proposeChannel: async (params: unknown): Promise<ToolExecutionResult> => {
+        const { operationId, serverDB, userId, workspaceId } = context;
+        if (!operationId || !serverDB || !userId)
+          return { content: 'A running server Agent is required.', success: false };
+        const parsed = channelProposalSchema.safeParse(params);
+        if (!parsed.success)
+          return {
+            content:
+              'Invalid channel draft. Check the title, distinct Agent IDs, coordinator and model IDs.',
+            success: false,
+          };
+        try {
+          await assertChannelEnabled(userId);
+          for (const member of parsed.data.agents) {
+            const agent = await agentModel.getAgentConfigById(member.agentId);
+            if (!agent)
+              return {
+                content: 'Agent unavailable. Use searchAgent with source user.',
+                success: false,
+              };
+            const provider = agent.agencyConfig?.heterogeneousProvider;
+            if (
+              member.codexModel &&
+              ((provider?.type ?? agent.model) !== 'codex' ||
+                provider?.authMode === 'api' ||
+                isHeterogeneousAgentModelId(member.codexModel))
+            )
+              return {
+                content:
+                  'Only device Codex Agents accept a codexModel override. Omit it for other members.',
+                success: false,
+              };
+          }
+          const { id } = await proposeChannel(
+            serverDB,
+            userId,
+            workspaceId,
+            operationId,
+            parsed.data,
+          );
+          return {
+            content: `Channel proposal ${id} is pending approval in Channels. No channel has been created.`,
+            state: { proposalId: id, status: 'pending' },
+            success: true,
+          };
+        } catch (error) {
+          return handleError(error, 'Channel proposal failed');
         }
       },
 

@@ -14,6 +14,8 @@ describe('resolveAgentManagementManifest', () => {
     // identical reference — no trimming, no clone
     expect(result).toBe(AgentManagementManifest);
     expect(apiNames(result!)).toContain(AgentManagementApiName.callAgent);
+    expect(apiNames(result!)).toContain('proposeChannel');
+    expect(result!.systemRole).toContain('proposeChannel');
     expect(result!.systemRole).toBe(systemPrompt);
   });
 
@@ -38,7 +40,7 @@ describe('resolveAgentManagementManifest', () => {
     expect(names).toContain(AgentManagementApiName.installPlugin);
   });
 
-  it('advertises only the callAgent params every runtime honors', () => {
+  it('advertises the supported callAgent params including background dispatch', () => {
     const callAgent = AgentManagementManifest.api.find(
       (api) => api.name === AgentManagementApiName.callAgent,
     )!;
@@ -50,6 +52,7 @@ describe('resolveAgentManagementManifest', () => {
     expect(Object.keys(callAgent.parameters.properties ?? {}).sort()).toEqual([
       'agentId',
       'instruction',
+      'runInBackground',
       'skipCallSupervisor',
     ]);
   });

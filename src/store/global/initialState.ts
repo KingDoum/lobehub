@@ -399,6 +399,7 @@ export interface SystemStatus {
    * agent list loaded.
    */
   homeSelectedAgentIdByScope?: Record<string, string>;
+  homeShowExecutionHistory?: boolean;
   imagePanelWidth: number;
   imageTopicPanelWidth?: number;
   imageTopicViewMode?: 'grid' | 'list';
@@ -805,6 +806,7 @@ export const INITIAL_STATUS = {
   hideTopicSharePrivacyWarning: false,
   homeDefaultsVersion: HOME_DEFAULTS_VERSION,
   homeGoalsCollapsed: false,
+  homeShowExecutionHistory: false,
   homeRecentsCount: HOME_CUSTOMIZE_DEFAULTS.homeRecentsCount,
   imagePanelWidth: 320,
   imageTopicViewMode: 'grid' as const,

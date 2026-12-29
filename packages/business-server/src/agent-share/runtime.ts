@@ -1,90 +1,43 @@
-import type { LobeChatDatabase } from '@lobechat/database';
-import type {
-  AgentPluginEntry,
-  AgentShareVisitorContext,
-  CreateMessageParams,
-  DBMessageItem,
-  LobeAgentChatConfig,
-} from '@lobechat/types';
+import type { AgentShareVisitorContext } from '@lobechat/types';
 
-import type { CreateTopicParams } from '@/database/models/topic';
-import type { TopicItem } from '@/database/schemas';
+import { AgentShareModel } from '@/database/models/agentShare';
+import { resolveShareAutoAgentGrants } from '@/server/services/aiAgent/shareGate/autoGrants';
+import { resolveShareVisitorDeviceAccess } from '@/server/services/aiAgent/shareGate/deviceAccess';
 import type { AgentShareGate } from '@/server/services/aiAgent/shareGate/types';
 
-/**
- * The share lookups and writes a visitor run needs from the deployment that ships agent sharing.
- * Without one no share exists, so every default refuses the run.
- */
-const unavailable = () => new Error('Agent sharing is not available on this deployment');
+export { resolveShareAutoAgentGrants };
+export {
+  reserveShareVisitorTopic,
+  reserveShareVisitorTurn,
+} from '@/server/services/aiAgent/shareVisitorAbuseGuards';
 
-/** The run's agent, as the pipeline holds it after resolving its config. */
-export interface ShareAutoGrantAgent {
-  /** `auto` plugin entries, captured before the pinned-id collapse. */
-  autoSkillIds: string[];
-  chatConfig?: LobeAgentChatConfig;
-  createdAt?: Date | string;
-  /** `disabled` plugin entries, captured before the pinned-id collapse. */
-  disabledPluginIds: string[];
-  /** The resolved config's `plugins`, already collapsed to pinned ids. */
-  plugins?: AgentPluginEntry[];
-}
+export const isShareRunStillAuthorized = AgentShareModel.isRunStillAuthorized;
 
-export interface ShareAgentScope {
-  agent: ShareAutoGrantAgent;
-  db: LobeChatDatabase;
-  /** The creator's LobeHub connections, which only the Market knows. */
-  listLobehubSkillProviderIds?: () => Promise<string[]>;
-  /** The creator the run executes as. */
-  userId: string;
-  workspaceId?: string;
-}
-
-/** Settle the grants that follow the agent's own tools, once the run's agent config is known. */
-export const resolveShareAutoAgentGrants = async (
-  _gate: AgentShareGate,
-  _scope: ShareAgentScope,
-): Promise<AgentShareGate> => {
-  throw unavailable();
-};
-
-/** Rebuild a run's gate from the live share. Throws when the share no longer admits the visitor. */
+/** Re-check a deferred Channel run against the live share, including changes to device access. */
 export const restoreShareGate = async (
-  _visitor: AgentShareVisitorContext,
-  _scope: ShareAgentScope,
+  visitor: AgentShareVisitorContext,
+  scope: Parameters<typeof resolveShareAutoAgentGrants>[1],
 ): Promise<AgentShareGate> => {
-  throw unavailable();
-};
+  const share = await AgentShareModel.findByShareId(scope.db, visitor.shareId);
+  if (
+    !share ||
+    share.agentId !== visitor.agentId ||
+    share.ownerId !== scope.userId ||
+    (share.workspaceId ?? null) !== (scope.workspaceId ?? null) ||
+    !(await AgentShareModel.admitsVisitor(scope.db, share, visitor.visitorUserId))
+  ) {
+    throw new Error(`Share ${visitor.shareId} no longer authorizes this run`);
+  }
 
-/** Whether a run already under way is still covered by its share. Asked at every step. */
-export const isShareRunStillAuthorized = async (
-  _db: LobeChatDatabase,
-  _params: { agentId: string; shareId: string; visitorUserId?: string },
-): Promise<boolean> => false;
-
-export interface ShareVisitorWriteScope {
-  agentId: string;
-  db: LobeChatDatabase;
-  /** The share this request was authorized against, re-checked in the write's own transaction. */
-  expectedShareId: string;
-  ownerId: string;
-  visitorUserId: string;
-  workspaceId?: string;
-}
-
-/** Insert a visitor's new topic, unless the share stopped admitting them meanwhile. */
-export const reserveShareVisitorTopic = async (
-  _scope: ShareVisitorWriteScope,
-  _params: CreateTopicParams,
-  _id?: string,
-): Promise<TopicItem> => {
-  throw unavailable();
-};
-
-/** Insert a visitor's message, within the share's limits. */
-export const reserveShareVisitorTurn = async (
-  _scope: ShareVisitorWriteScope & { visitorFunded?: boolean },
-  _params: CreateMessageParams,
-  _id?: string,
-): Promise<DBMessageItem | undefined> => {
-  throw unavailable();
+  return resolveShareAutoAgentGrants(
+    {
+      agentId: share.agentId,
+      canUseDevice: await resolveShareVisitorDeviceAccess(scope.db, share, visitor.visitorUserId),
+      shareConfig: share.shareConfig,
+      shareId: share.shareId,
+      visitorScope: visitor.visitorScope,
+      visitorUserId: visitor.visitorUserId,
+    },
+    scope,
+  );
 };

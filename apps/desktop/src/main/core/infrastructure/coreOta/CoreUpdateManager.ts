@@ -12,7 +12,11 @@ import {
   type StartupUpdateOutcome,
   type StartupUpdateProgress,
 } from '@/const/shell';
-import { coerceStoredUpdateChannel, UPDATE_CHANNEL } from '@/modules/updater/configs';
+import {
+  AUTO_UPDATE_DISABLED,
+  coerceStoredUpdateChannel,
+  UPDATE_CHANNEL,
+} from '@/modules/updater/configs';
 import { createLogger } from '@/utils/logger';
 
 import type { App } from '../../App';
@@ -99,6 +103,7 @@ export class CoreUpdateManager {
     );
     this.pointer = emptyPointer(this.shell?.abi ?? '');
     this.baseDisabledReasons = [
+      AUTO_UPDATE_DISABLED && 'disabled-by-build',
       !this.shell && 'missing-shell',
       this.shell && !this.shell.manifest && 'missing-core-manifest',
       this.shell && !this.builtinManifest && 'missing-builtin-manifest',
@@ -638,7 +643,9 @@ export class CoreUpdateManager {
     this.app.browserManager.browsers.forEach((browser) => {
       try {
         browser.reloadIgnoringCache(false, promptBeforeUnload);
-      } catch {}
+      } catch {
+        // A window may have closed since the reload started.
+      }
     });
   }
 

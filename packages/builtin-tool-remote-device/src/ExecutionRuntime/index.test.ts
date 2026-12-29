@@ -2,10 +2,17 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { RemoteDeviceExecutionRuntime } from './index';
 
-const makeRuntime = (devices: any[]) =>
-  new RemoteDeviceExecutionRuntime({
-    queryDeviceList: async () => devices,
-  });
+const makeRuntime = (devices: any[], operationId = 'op-1') =>
+  new RemoteDeviceExecutionRuntime(
+    {
+      queryDeviceList: async () => devices,
+      queryDeviceSystemInfo: async () => ({
+        supportedTools: [],
+        workingDirectory: '/tmp',
+      }),
+    },
+    operationId,
+  );
 
 describe('RemoteDeviceExecutionRuntime', () => {
   describe('listOnlineDevices', () => {
@@ -56,7 +63,7 @@ describe('RemoteDeviceExecutionRuntime', () => {
 
       expect(result.success).toBe(true);
       expect(result.state).toMatchObject({
-        metadata: { activeDeviceId: 'd1' },
+        metadata: { activeDeviceId: 'd1', operationId: 'op-1' },
       });
     });
 
@@ -70,6 +77,49 @@ describe('RemoteDeviceExecutionRuntime', () => {
       expect(result.state).toMatchObject({
         metadata: { activeDeviceId: 'd1', activeDeviceScope: 'personal' },
       });
+    });
+
+    it('captures the selected device system facts and directory with the activation', async () => {
+      const runtime = new RemoteDeviceExecutionRuntime({
+        queryDeviceSystemInfo: async () => ({}),
+        queryDeviceList: async () => [
+          { deviceId: 'work', hostname: 'work', online: true, platform: 'linux' },
+        ],
+        queryDeviceSystemInfo: async () => ({
+          capabilities: { shell: true },
+          workingDirectory: '/srv/work',
+        }),
+      });
+
+      const result = await runtime.activateDevice({ deviceId: 'work' });
+
+      expect(result.state).toMatchObject({
+        metadata: {
+          activeDeviceId: 'work',
+          devicePlatform: 'linux',
+          deviceSystemInfo: {
+            capabilities: { shell: true },
+            workingDirectory: '/srv/work',
+          },
+        },
+      });
+    });
+
+    it('does not switch when the selected device cannot report system information', async () => {
+      const runtime = new RemoteDeviceExecutionRuntime({
+        queryDeviceList: async () => [
+          { deviceId: 'work', hostname: 'work', online: true, platform: 'linux' },
+        ],
+        queryDeviceSystemInfo: async () => {
+          throw new Error('system info timeout');
+        },
+      });
+
+      const result = await runtime.activateDevice({ deviceId: 'work' });
+
+      expect(result).toMatchObject({ success: false });
+      expect(result.content).toContain('active device was not changed');
+      expect(result.state).toBeUndefined();
     });
 
     it('returns a refresh-list recovery hint when the device is not online (stale list)', async () => {
@@ -118,6 +168,7 @@ describe('RemoteDeviceExecutionRuntime', () => {
     it('activates a sleeping cloud device at once when the host starts it', async () => {
       const resolveOfflineDevice = vi.fn().mockResolvedValue('starting');
       const runtime = new RemoteDeviceExecutionRuntime({
+        queryDeviceSystemInfo: async () => ({}),
         queryDeviceList: async () => [
           {
             deviceId: 'c1',

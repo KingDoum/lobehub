@@ -157,6 +157,69 @@ describe('SearchService', () => {
       expect(loggedContent).not.toContain('upstream response body');
       consoleError.mockRestore();
     });
+
+    it('should retry a provider after a transient network error (ECONNRESET)', async () => {
+      vi.useFakeTimers();
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(function () {});
+      const successResponse = {
+        costTime: 120,
+        query: 'test query',
+        resultNumbers: 1,
+        results: [],
+      };
+      const networkError = Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error('Client network socket disconnected'), { code: 'ECONNRESET' }),
+      });
+      mockSearchImpl.query.mockRejectedValueOnce(networkError).mockResolvedValueOnce(successResponse);
+
+      const pending = searchService.query('test query');
+      await vi.advanceTimersByTimeAsync(1000);
+      const result = await pending;
+
+      expect(result).toBe(successResponse);
+      expect(mockSearchImpl.query).toHaveBeenCalledTimes(2);
+      expect(consoleError).not.toHaveBeenCalled();
+      consoleError.mockRestore();
+      vi.useRealTimers();
+    });
+
+    it('should not retry a provider business error such as 401', async () => {
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(function () {});
+      mockSearchImpl.query.mockRejectedValue(new Error('Tavily request failed: 401 Unauthorized'));
+
+      const result = await searchService.query('test query');
+
+      expect(mockSearchImpl.query).toHaveBeenCalledTimes(1);
+      expect(result.errorDetail).toBe('Tavily request failed: 401 Unauthorized');
+      consoleError.mockRestore();
+    });
+
+    it('should give up after the retry budget and report the last error', async () => {
+      vi.useFakeTimers();
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(function () {});
+      const networkError = Object.assign(new TypeError('fetch failed'), {
+        cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+      });
+      mockSearchImpl.query.mockRejectedValue(networkError);
+
+      const pending = searchService.query('test query');
+      await vi.advanceTimersByTimeAsync(5000);
+      const result = await pending;
+
+      expect(mockSearchImpl.query).toHaveBeenCalledTimes(3);
+      expect(result).toEqual({
+        costTime: 0,
+        errorDetail: 'fetch failed',
+        query: 'test query',
+        resultNumbers: 0,
+        results: [],
+      });
+      expect(consoleError).toHaveBeenCalledWith('[SearchService] query failed', {
+        provider: 'Object',
+      });
+      consoleError.mockRestore();
+      vi.useRealTimers();
+    });
   });
 
   describe('webSearch', () => {

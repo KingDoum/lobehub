@@ -47,6 +47,11 @@ class AgentManagementExecutor extends BaseExecutor<typeof AgentManagementApiName
   readonly identifier = AgentManagementIdentifier;
   protected readonly apiEnum = AgentManagementApiName;
 
+  proposeChannel = async (): Promise<BuiltinToolResult> => ({
+    content: 'Channel proposals require an active server Agent run. No proposal was submitted.',
+    success: false,
+  });
+
   // ==================== Agent CRUD ====================
 
   createAgent = async (params: CreateAgentParams): Promise<BuiltinToolResult> => {

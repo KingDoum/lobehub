@@ -3,7 +3,7 @@
 import { createStaticStyles, cssVar, Flexbox, Text } from '@lobehub/ui';
 import { lazy, memo, Suspense, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Navigate, useParams } from 'react-router';
+import { Navigate, useParams, useSearchParams } from 'react-router';
 
 import { useProjectDefaultChannel } from '@/business/client/channel/useProjectDefaultChannel';
 import AsyncError from '@/components/AsyncError';
@@ -62,8 +62,9 @@ const ProjectWorkspace = memo(() => {
   const { error, revalidate } = useProjectStore((s) => s.useFetchProjectDetail)(projectId);
   // The list row is enough to find the channel; the detail can come later.
   const project = useProjectByRef(projectId);
+  const [search] = useSearchParams();
   const defaultChannel = useProjectDefaultChannel(
-    project?.id ?? '',
+    search.get('view') === 'home' ? '' : (project?.id ?? ''),
     project?.coordinatorAgentId ?? '',
   );
   const [composerRequest, setComposerRequest] = useState<ProjectComposerRequest>();

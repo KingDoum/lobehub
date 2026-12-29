@@ -11,8 +11,7 @@ export interface ChannelRunTopicRequester {
 
 /**
  * A private run topic an Agent worked in for a Channel request, as the Agent's topics page lists
- * it. The requester always reads their own; the Agent's owner reads everyone's in the Channels
- * they are an active member of.
+ * it. Only the active requester can open their own private transcript in this fork.
  */
 export interface ChannelRunTopic {
   /** `projectId` places a project Channel's link under its project. */

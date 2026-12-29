@@ -17,6 +17,7 @@ export const UPDATE_CHANNEL: UpdateChannel =
 // e.g., https://releases.lobehub.com
 // Each channel resolves to {base}/{channel}/
 export const UPDATE_SERVER_URL = getDesktopEnv().UPDATE_SERVER_URL;
+export const AUTO_UPDATE_DISABLED = getDesktopEnv().DESKTOP_DISABLE_AUTO_UPDATE;
 
 export const updaterConfig = {
   app: {
@@ -24,7 +25,7 @@ export const updaterConfig = {
     autoDownloadUpdate: true,
     checkUpdateInterval: 60 * 60 * 1000, // 1 hour
   },
-  enableAppUpdate: !isDev,
+  enableAppUpdate: !isDev && !AUTO_UPDATE_DISABLED,
 };
 
 export const getSparkleFeedUrl = (baseUrl: string, channel: UpdateChannel) =>

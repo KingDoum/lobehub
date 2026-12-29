@@ -4,6 +4,11 @@ import { type DeviceAttachment, toAvailableDevices } from './types';
 
 export interface RemoteDeviceRuntimeService {
   queryDeviceList: () => Promise<DeviceAttachment[]>;
+  /** Fresh filesystem and capability facts for the device being selected. */
+  queryDeviceSystemInfo: (
+    deviceId: string,
+    scope?: 'personal' | 'workspace',
+  ) => Promise<object | undefined>;
   /**
    * Called when the model activates a device that is not online. A host that
    * can start the device (a managed cloud device) starts it, then returns
@@ -20,7 +25,10 @@ export interface RemoteDeviceRuntimeService {
 export class RemoteDeviceExecutionRuntime {
   private service: RemoteDeviceRuntimeService;
 
-  constructor(service: RemoteDeviceRuntimeService) {
+  constructor(
+    service: RemoteDeviceRuntimeService,
+    private operationId?: string,
+  ) {
     this.service = service;
   }
 
@@ -79,6 +87,22 @@ export class RemoteDeviceExecutionRuntime {
       }
 
       const name = target.friendlyName || target.hostname;
+      let systemInfo: object | undefined;
+      try {
+        systemInfo = await this.service.queryDeviceSystemInfo(target.deviceId, target.scope);
+      } catch (error) {
+        return {
+          content: `Device "${name}" is online, but its filesystem and tool capabilities could not be verified. The active device was not changed. Call listOnlineDevices and retry only after the device reports system information. (${error instanceof Error ? error.message : String(error)})`,
+          error,
+          success: false,
+        };
+      }
+      if (!systemInfo && !starting) {
+        return {
+          content: `Device "${name}" is online, but it did not report its filesystem and tool capabilities. The active device was not changed. Call listOnlineDevices and retry after the device reports system information.`,
+          success: false,
+        };
+      }
       return {
         content: starting
           ? `Device "${name}" (${target.platform}) activated successfully. It is a cloud device that is starting now; Local System tools are available, and the first call may take a little longer while it starts.`
@@ -90,7 +114,11 @@ export class RemoteDeviceExecutionRuntime {
           // device, whose follow-up calls must not go to the workspace pool.
           metadata: {
             activeDeviceId: args.deviceId,
+            ...(this.operationId && { operationId: this.operationId }),
             ...(target.scope && { activeDeviceScope: target.scope }),
+            devicePlatform: target.platform,
+            ...(starting && { deviceWaking: true }),
+            ...(systemInfo && { deviceSystemInfo: systemInfo }),
           },
         },
         success: true,

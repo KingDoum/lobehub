@@ -5,6 +5,7 @@ export const ChannelApiName = {
   addReaction: 'addReaction',
   askUser: 'askUser',
   createThread: 'createThread',
+  inviteAgent: 'inviteAgent',
   listChannels: 'listChannels',
   listThreads: 'listThreads',
   readMessage: 'readMessage',

@@ -22,6 +22,8 @@ export interface ToolRunResult {
   deviceExecutionTime?: number;
   error?: unknown;
   executionTime?: number;
+  /** Framework refused the call before dispatch; it must not be retried or charged. */
+  resultBlocked?: boolean;
   state?: Record<string, any>;
   /** Tool result requests the current runtime flow to stop. */
   stop?: boolean;

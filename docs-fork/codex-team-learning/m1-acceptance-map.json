@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-19",
+  "status": "draft",
+  "verifiedExperiences": [],
+  "candidateSources": [
+    {
+      "id": "KB-CODEX-PROJECT-THREADS-20261219",
+      "path": "技术主管/Codex 项目线程交接与三类工程回归判据.md",
+      "contentHash": "acd89d0e40cc81b9ca389de37ac1b6d01fbd6e500938f6fc6e3fa87f89a1b545",
+      "updatedAt": "2026-12-19",
+      "immutableVersion": null,
+      "reviewStatus": "unreviewed",
+      "acceptanceItems": [],
+      "reason": "No approved immutable rule version exists. The source is retained only as a candidate and cannot create a hard acceptance condition."
+    }
+  ],
+  "mappingFields": [
+    "experienceId",
+    "ruleVersion",
+    "acceptanceItemId",
+    "engineeringEvidence",
+    "auditConclusion",
+    "applicability",
+    "exclusions",
+    "withdrawnAt"
+  ]
+}

@@ -7,47 +7,69 @@ import {
 import * as gateSlot from '@/business/server/agent-share/gate';
 import * as runtimeSlot from '@/business/server/agent-share/runtime';
 
-import type { AgentShareGate } from './types';
+import type * as DeviceAccess from './deviceAccess';
+
+const mocks = vi.hoisted(() => ({ admits: vi.fn(), device: vi.fn(), find: vi.fn() }));
+vi.mock('@/database/models/agentShare', () => ({
+  AgentShareModel: {
+    admitsVisitor: mocks.admits,
+    findByShareId: mocks.find,
+    isRunStillAuthorized: vi.fn(),
+  },
+}));
+vi.mock('./deviceAccess', async (original) => ({
+  ...(await original<typeof DeviceAccess>()),
+  resolveShareVisitorDeviceAccess: mocks.device,
+}));
 
 const visitor = { agentId: 'agent-1', shareId: 'share-1', visitorUserId: 'visitor-1' };
-const gate: AgentShareGate = {
-  ...visitor,
-  canUseDevice: true,
-  shareConfig: { skillGrants: ['skill'], toolGrants: [{ identifier: 'tool' }] },
-};
-const toolSet = {} as Parameters<typeof gateSlot.applyShareGateToToolSet>[0];
 const db = {} as Parameters<typeof runtimeSlot.isShareRunStillAuthorized>[0];
 
-describe('agent sharing on a deployment that does not ship it', () => {
-  it('grants a visitor run nothing, even when its gate lists grants', () => {
-    expect(gateSlot.filterPluginsByShareGate(['tool'], gate)).toEqual([]);
-    expect(gateSlot.filterSkillsByShareGate(['skill'], gate)).toEqual([]);
-    expect(gateSlot.getShareGrantActivatedPluginIds(gate)).toEqual([]);
-    expect(gateSlot.getShareGrantedExtensionIds(gate).size).toBe(0);
-    expect(gateSlot.shareGateGrantsCloudSandbox(gate)).toBe(false);
-    expect(gateSlot.isShareBlockedBuiltinDispatch(visitor, 'tool', 'api')).toBe(true);
+const scope = { agent: { autoSkillIds: [], disabledPluginIds: [] }, db, userId: 'creator-1' };
+const live = {
+  agentId: visitor.agentId,
+  ownerId: scope.userId,
+  shareConfig: {},
+  shareId: visitor.shareId,
+  workspaceId: null,
+};
+
+describe('Channel share authorization', () => {
+  it('rejects a visitor whose share no longer exists before resolving any device', async () => {
+    mocks.find.mockResolvedValueOnce(null);
+    await expect(runtimeSlot.restoreShareGate(visitor, scope)).rejects.toThrow(
+      'no longer authorizes',
+    );
+    expect(mocks.device).not.toHaveBeenCalled();
   });
 
-  it('refuses to assemble a visitor run', () => {
-    expect(() => gateSlot.applyShareGateToToolSet(toolSet, gate)).toThrow('not available');
-    expect(() => gateSlot.applyShareGateToActivator(toolSet)).toThrow('not available');
+  it('refuses a changed workspace or revoked admission before device lookup', async () => {
+    mocks.find.mockResolvedValueOnce({ ...live, workspaceId: 'other' }).mockResolvedValueOnce(live);
+    mocks.admits.mockResolvedValueOnce(false);
+    await expect(runtimeSlot.restoreShareGate(visitor, scope)).rejects.toThrow(
+      'no longer authorizes',
+    );
+    await expect(runtimeSlot.restoreShareGate(visitor, scope)).rejects.toThrow(
+      'no longer authorizes',
+    );
+    expect(mocks.admits).toHaveBeenCalledOnce();
+    expect(mocks.device).not.toHaveBeenCalled();
   });
 
-  it('refuses to start, restore or continue a visitor run', async () => {
-    const scope = { agent: { autoSkillIds: [], disabledPluginIds: [] }, db, userId: 'creator-1' };
-    const write = {
-      agentId: 'agent-1',
-      db,
-      expectedShareId: 'share-1',
-      ownerId: 'creator-1',
-      visitorUserId: 'visitor-1',
-    };
+  it('re-reads device permission instead of trusting the saved run', async () => {
+    mocks.find.mockResolvedValueOnce(live);
+    mocks.admits.mockResolvedValueOnce(true);
+    mocks.device.mockResolvedValueOnce(false);
+    await expect(
+      runtimeSlot.restoreShareGate({ ...visitor, canUseDevice: true }, scope),
+    ).resolves.toMatchObject({ ...visitor, canUseDevice: false });
+    expect(mocks.device).toHaveBeenCalledWith(db, live, visitor.visitorUserId);
+  });
 
-    await expect(runtimeSlot.resolveShareAutoAgentGrants(gate, scope)).rejects.toThrow();
-    await expect(runtimeSlot.restoreShareGate(visitor, scope)).rejects.toThrow();
-    await expect(runtimeSlot.reserveShareVisitorTopic(write, {} as never)).rejects.toThrow();
-    await expect(runtimeSlot.reserveShareVisitorTurn(write, {} as never)).rejects.toThrow();
-    await expect(runtimeSlot.isShareRunStillAuthorized(db, visitor)).resolves.toBe(false);
+  it('blocks an ungranted shell call', () => {
+    expect(gateSlot.isShareBlockedBuiltinDispatch({}, 'lobe-local-system', 'runCommand')).toBe(
+      true,
+    );
   });
 
   it('leaves an agent config write alone', async () => {

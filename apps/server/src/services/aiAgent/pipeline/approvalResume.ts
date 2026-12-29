@@ -8,11 +8,23 @@ import type { AgentOperationModel } from '@/database/models/agentOperation';
 import type { HumanApprovalResolution, MessageModel } from '@/database/models/message';
 import { HumanApprovalAlreadyResolvedError } from '@/database/models/message';
 import { signUserJWT } from '@/libs/trpc/utils/internalJwt';
+import {
+  isDeviceApprovalIdentifier,
+  parseTrustedApprovalDeviceBinding,
+} from '@/server/modules/AgentRuntime/executors/resolveRunActiveDeviceId';
 import type { AgentRuntimeService } from '@/server/services/agentRuntime';
 
 import type { InternalExecAgentParams } from '../types';
 
 const log = debug('lobe-server:ai-agent-service');
+
+const resolveApprovedDeviceBinding = (plugin: MessagePluginItem) => {
+  const deviceBinding = parseTrustedApprovalDeviceBinding(plugin.state);
+  if (isDeviceApprovalIdentifier(plugin.identifier) && !deviceBinding) {
+    throw new Error(`resumeApproval: missing trusted device binding for ${plugin.identifier}`);
+  }
+  return deviceBinding;
+};
 
 /**
  * Mutable rollback guard owned by `execAgentWithApprovalRollback`. The claim
@@ -173,6 +185,9 @@ export const claimApprovalResume = async (
       plugin.intervention.resolutionRequestId === providedApprovalResolutionRequestId;
     if (plugin.intervention?.status !== 'pending' && !alreadyClaimed) {
       throw new HumanApprovalAlreadyResolvedError(decisionEntry.parentMessageId);
+    }
+    if (decisionEntry.decision === 'approved') {
+      resolveApprovedDeviceBinding(plugin);
     }
 
     validatedDecisions.push({ alreadyClaimed, entry: decisionEntry, plugin, targetMessage });
@@ -651,13 +666,17 @@ export const buildApprovalResumeContext = (
         ? {
             initialContext: initialContext.initialContext,
             payload: {
-              approvedToolCalls: approvedToolEntries.map(({ plugin }) => ({
-                apiName: plugin.apiName,
-                arguments: plugin.arguments,
-                id: plugin.toolCallId,
-                identifier: plugin.identifier,
-                type: plugin.type ?? 'default',
-              })),
+              approvedToolCalls: approvedToolEntries.map(({ plugin }) => {
+                const deviceBinding = resolveApprovedDeviceBinding(plugin);
+                return {
+                  apiName: plugin.apiName,
+                  arguments: plugin.arguments,
+                  ...(deviceBinding && { deviceBinding }),
+                  id: plugin.toolCallId,
+                  identifier: plugin.identifier,
+                  type: plugin.type ?? 'default',
+                };
+              }),
               assistantMessageId,
               // The tool rows already exist and are parented to the assistant that
               // emitted the calls; the batch executor addresses them through
@@ -693,6 +712,7 @@ export const buildApprovalResumeContext = (
           };
   } else if (resumeApproval && resumeApprovalPlugin) {
     if (resumeApproval.decision === 'approved') {
+      const deviceBinding = resolveApprovedDeviceBinding(resumeApprovalPlugin);
       // Ask the runtime to execute the approved tool directly. Matches the
       // `phase: 'human_approved_tool'` contract used by the in-place
       // handleHumanIntervention flow — the runner generates a `call_tool`
@@ -705,6 +725,7 @@ export const buildApprovalResumeContext = (
           approvedToolCall: {
             apiName: resumeApprovalPlugin.apiName,
             arguments: resumeApprovalPlugin.arguments,
+            ...(deviceBinding && { deviceBinding }),
             id: resumeApproval.toolCallId,
             identifier: resumeApprovalPlugin.identifier,
             type: resumeApprovalPlugin.type ?? 'default',

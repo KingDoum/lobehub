@@ -38,6 +38,30 @@ vi.mock('@/database/models/message', (...args) =>
   ),
 );
 
+vi.mock(
+  '@/server/services/agentRuntime/AgentRuntimeService/resolveActivatedDeviceContext',
+  async (importOriginal) => {
+    const actual = await importOriginal();
+    return {
+      ...actual,
+      resolveActivatedDeviceContext: async (activation: any) =>
+        activation.activeDeviceId === 'unavailable'
+          ? {
+              deviceId: activation.activeDeviceId,
+              reason: 'system-info',
+              status: 'unavailable',
+            }
+          : {
+              activeDeviceId: activation.activeDeviceId,
+              activeDeviceScope: activation.activeDeviceScope ?? 'personal',
+              devicePlatform: activation.devicePlatform,
+              deviceSystemInfo: activation.deviceSystemInfo ?? {},
+              status: 'active',
+            },
+    };
+  },
+);
+
 vi.mock('@/database/models/agent', (...args) =>
   import('./testUtils').then((m) => (m.databaseModelsAgentModule as (...a: any[]) => any)(...args)),
 );
@@ -315,7 +339,13 @@ describe('AgentRuntimeService', () => {
           dbMessages[0] = {
             ...dbMessages[0],
             role: 'tool',
-            pluginState: { metadata: { activeDeviceId: 'device-1', devicePlatform: 'darwin' } },
+            pluginState: {
+              metadata: {
+                activeDeviceId: 'device-1',
+                devicePlatform: 'darwin',
+                operationId: 'test-operation-1',
+              },
+            },
           };
         }
         const query = (service as any).messageModel.query.mockResolvedValue(dbMessages);
@@ -366,6 +396,7 @@ describe('AgentRuntimeService', () => {
             activeDeviceId: 'device-1',
             devicePlatform: 'darwin',
             deviceSystemInfo: { workingDirectory: '/Users/someone/secret' },
+            operationId: 'test-operation-1',
           },
         },
         role: 'tool',
@@ -390,12 +421,21 @@ describe('AgentRuntimeService', () => {
         id: string,
         deviceId: string,
         activeDeviceScope?: 'personal' | 'workspace',
+        deviceSystemInfo?: Record<string, string>,
+        operationId = 'test-operation-1',
       ): UIChatMessage =>
         ({
           content: `Device "${deviceId}" activated successfully.`,
           createdAt: 3,
           id,
-          pluginState: { metadata: { activeDeviceId: deviceId, activeDeviceScope } },
+          pluginState: {
+            metadata: {
+              activeDeviceId: deviceId,
+              activeDeviceScope,
+              operationId,
+              ...(deviceSystemInfo && { deviceSystemInfo }),
+            },
+          },
           role: 'tool',
           updatedAt: 3,
         }) as UIChatMessage;
@@ -436,6 +476,112 @@ describe('AgentRuntimeService', () => {
         });
 
         expect(deviceId).toBe('device-b');
+      });
+
+      it('follows a switchable routed plan and refreshes its own directory', async () => {
+        const state = {
+          ...mockState,
+          binding: {
+            device: { id: 'nas', systemInfo: { workingDirectory: '/srv/nas' } },
+          },
+          messages: [],
+          origin: { agentId: 'agent-1', topicId: 'topic-1' },
+          plan: {
+            execution: {
+              deviceId: 'nas',
+              deviceSwitching: 'allowed',
+              kind: 'device',
+              target: 'auto',
+            },
+          },
+        };
+        mockCoordinator.loadAgentState.mockResolvedValue(state);
+        (service as any).messageModel.query.mockResolvedValue([
+          ...buildPersistedToolChain('answer'),
+          activation('activate-work', 'work', 'workspace', {
+            workingDirectory: '/srv/work',
+          }),
+        ]);
+        vi.spyOn((service as any).messageService, 'prepareUiMessages').mockResolvedValue([]);
+        const step = vi.fn().mockImplementation(async (input) => ({
+          events: [],
+          newState: { ...input, stepCount: 2 },
+          nextContext: mockParams.context,
+        }));
+        vi.spyOn(service as any, 'createAgentRuntime').mockResolvedValue({ runtime: { step } });
+
+        await service.executeStep(mockParams);
+
+        expect(step.mock.calls[0][0].binding?.device).toMatchObject({
+          id: 'work',
+          systemInfo: { workingDirectory: '/srv/work' },
+        });
+      });
+
+      it('does not let an activation from the previous operation replace the new route', async () => {
+        const state = {
+          ...mockState,
+          binding: { device: { id: 'nas' } },
+          messages: [],
+          origin: { agentId: 'agent-1', topicId: 'topic-1' },
+          plan: {
+            execution: {
+              deviceId: 'nas',
+              deviceSwitching: 'allowed',
+              kind: 'device',
+              target: 'auto',
+            },
+          },
+        };
+        mockCoordinator.loadAgentState.mockResolvedValue(state);
+        (service as any).messageModel.query.mockResolvedValue([
+          ...buildPersistedToolChain('answer'),
+          activation('old-activation', 'work', 'workspace', undefined, 'previous-operation'),
+        ]);
+        vi.spyOn((service as any).messageService, 'prepareUiMessages').mockResolvedValue([]);
+        const step = vi.fn().mockImplementation(async (input) => ({
+          events: [],
+          newState: { ...input, stepCount: 2 },
+          nextContext: mockParams.context,
+        }));
+        vi.spyOn(service as any, 'createAgentRuntime').mockResolvedValue({ runtime: { step } });
+
+        await service.executeStep(mockParams);
+
+        expect(step.mock.calls[0][0].binding?.device?.id).toBe('nas');
+      });
+
+      it('clears the old device when the newly selected target cannot report its system information', async () => {
+        const state = {
+          ...mockState,
+          binding: { device: { id: 'nas', systemInfo: { workingDirectory: '/srv/nas' } } },
+          messages: [],
+          origin: { agentId: 'agent-1', topicId: 'topic-1' },
+          plan: {
+            execution: {
+              deviceId: 'nas',
+              deviceSwitching: 'allowed',
+              kind: 'device',
+              target: 'auto',
+            },
+          },
+        };
+        mockCoordinator.loadAgentState.mockResolvedValue(state);
+        (service as any).messageModel.query.mockResolvedValue([
+          ...buildPersistedToolChain('answer'),
+          activation('activate-unavailable', 'unavailable'),
+        ]);
+        vi.spyOn((service as any).messageService, 'prepareUiMessages').mockResolvedValue([]);
+        const step = vi.fn().mockImplementation(async (input) => ({
+          events: [],
+          newState: { ...input, stepCount: 2 },
+          nextContext: mockParams.context,
+        }));
+        vi.spyOn(service as any, 'createAgentRuntime').mockResolvedValue({ runtime: { step } });
+
+        await service.executeStep(mockParams);
+
+        expect(step.mock.calls[0][0].binding?.device).toBeUndefined();
       });
 
       it("takes the activated device's pool, so a personal device in a workspace run is addressed personally", async () => {

@@ -95,8 +95,6 @@ describe('legacy `private` sidebar key', () => {
     it('normalizes hidden and expanded keys', () => {
       expect(systemStatusSelectors.hiddenSidebarSections('ws-1')(legacyWorkspace)).toEqual([
         'recents',
-        'channels',
-        'channels:hidden-by-default',
         'image',
         'image:in-more-by-default',
         'skills',

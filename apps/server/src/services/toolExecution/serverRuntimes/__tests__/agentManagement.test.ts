@@ -124,6 +124,13 @@ vi.mock('@/server/services/discover', () => ({
   }),
 }));
 
+const { saveProposal, checkChannels } = vi.hoisted(() => ({
+  saveProposal: vi.fn(),
+  checkChannels: vi.fn(),
+}));
+vi.mock('@/database/repositories/channel/proposal', () => ({ proposeChannel: saveProposal }));
+vi.mock('@/server/services/channel/featureGate', () => ({ assertChannelEnabled: checkChannels }));
+
 const createRuntime = () =>
   agentManagementRuntime.factory({
     serverDB: {} as never,
@@ -189,6 +196,54 @@ describe('agentManagementRuntime', () => {
 
     expect(AgentModel).toHaveBeenCalledWith(expect.anything(), 'user-1', 'workspace-1');
     expect(PluginModel).toHaveBeenCalledWith(expect.anything(), 'user-1', 'workspace-1');
+  });
+
+  describe('proposeChannel', () => {
+    const draft = {
+      title: 'Release',
+      agents: [{ agentId: 'a', codexModel: 'deepseek-flash' }],
+      coordinatorAgentId: 'a',
+    };
+    const runtime = () =>
+      agentManagementRuntime.factory({
+        operationId: 'op',
+        serverDB: {} as never,
+        userId: 'u',
+        workspaceId: 'w',
+        toolManifestMap: {},
+      });
+    it('submits a pending draft scoped to the active run', async () => {
+      mockGetAgentConfigById.mockResolvedValueOnce({ model: 'codex' });
+      saveProposal.mockResolvedValueOnce({ id: 'draft' });
+      expect(await runtime().proposeChannel(draft)).toMatchObject({
+        success: true,
+        state: { status: 'pending', proposalId: 'draft' },
+      });
+      expect(checkChannels).toHaveBeenCalledWith('u');
+      expect(saveProposal).toHaveBeenCalledWith({}, 'u', 'w', 'op', draft);
+      expect(mockCreateAgent).not.toHaveBeenCalled();
+    });
+    it('rejects invalid targets, identity overrides and inactive runs', async () => {
+      expect(await createRuntime().proposeChannel(draft)).toMatchObject({ success: false });
+      for (const patch of [
+        { userId: 'other' },
+        { agents: [] },
+        { agents: [...draft.agents, ...draft.agents] },
+        { coordinatorAgentId: 'b' },
+      ])
+        expect(await runtime().proposeChannel({ ...draft, ...patch })).toMatchObject({
+          success: false,
+        });
+      expect(saveProposal).not.toHaveBeenCalled();
+    });
+    it('refuses incompatible models, unavailable members and disabled Channels', async () => {
+      mockGetAgentConfigById.mockResolvedValueOnce({ model: 'native' }).mockResolvedValueOnce(null);
+      for (let i = 0; i < 2; i++)
+        expect(await runtime().proposeChannel(draft)).toMatchObject({ success: false });
+      checkChannels.mockRejectedValueOnce(new Error('disabled'));
+      expect(await runtime().proposeChannel(draft)).toMatchObject({ success: false });
+      expect(saveProposal).not.toHaveBeenCalled();
+    });
   });
 
   describe('createAgent', () => {

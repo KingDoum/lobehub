@@ -11,7 +11,7 @@ import type { BriefDecisionDraft, BriefDecisionRef } from './brief/decision';
 
 /**
  * - `decide`: the person approves or comments; its entity is a decision Brief.
- * - `execute`: work to hand to an Agent; its entity is a Task, started in a Thread under the card.
+ * - `execute`: work to hand to an Agent; its entity is a Task, created in the private backlog for manual start in this fork.
  */
 export type ChannelDecisionItemKind = 'decide' | 'execute';
 
@@ -76,7 +76,7 @@ export interface ChannelDecisionActionInput {
 export interface ChannelDecisionItemInput {
   /** `decide` only: the buttons; defaults to approve + comment. */
   actions?: ChannelDecisionActionInput[];
-  /** `decide` only: the exact text an outward action approving it sends. */
+  /** `decide` only: proposed text for the requester to review. */
   draft?: BriefDecisionDraft;
   /** `execute` only: the full instruction the Agent doing it receives. */
   instruction?: string;

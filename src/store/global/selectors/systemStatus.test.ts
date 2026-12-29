@@ -974,8 +974,6 @@ describe('systemStatusSelectors', () => {
       it('hiddenSidebarSections prefers overlay in workspace mode', () => {
         expect(systemStatusSelectors.hiddenSidebarSections('ws-1')(stateWithOverlay)).toEqual([
           'recents',
-          'channels',
-          CHANNELS_HIDDEN_BY_DEFAULT,
           'image',
           GENERATION_IN_MORE_BY_DEFAULT,
           'skills',
@@ -1003,8 +1001,6 @@ describe('systemStatusSelectors', () => {
           status: { hiddenSidebarSections: undefined, workspace: undefined },
         });
         expect(systemStatusSelectors.hiddenSidebarSections('ws-1')(s)).toEqual([
-          'channels',
-          CHANNELS_HIDDEN_BY_DEFAULT,
           'image',
           GENERATION_IN_MORE_BY_DEFAULT,
           'skills',
@@ -1015,13 +1011,11 @@ describe('systemStatusSelectors', () => {
         ]);
       });
 
-      it('keeps `recents` visible in personal mode by default, with Channels hidden', () => {
+      it('keeps `recents` and Channels visible in personal mode by default', () => {
         const s: GlobalState = merge(initialState, {
           status: { hiddenSidebarSections: undefined, workspace: undefined },
         });
         expect(systemStatusSelectors.hiddenSidebarSections(null)(s)).toEqual([
-          'channels',
-          CHANNELS_HIDDEN_BY_DEFAULT,
           'image',
           GENERATION_IN_MORE_BY_DEFAULT,
           'skills',
@@ -1037,8 +1031,6 @@ describe('systemStatusSelectors', () => {
         });
         expect(systemStatusSelectors.hiddenSidebarSections('ws-1')(s)).toEqual([
           'pages',
-          'channels',
-          CHANNELS_HIDDEN_BY_DEFAULT,
           'image',
           GENERATION_IN_MORE_BY_DEFAULT,
           'skills',

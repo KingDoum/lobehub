@@ -476,7 +476,18 @@ export const addGitWorktree = async (payload: {
           });
         }
       }
-    } else if (existsSync(worktreePath)) {
+    }
+
+    // Project branches outlive the checkout and retain the team's committed work.
+    const project =
+      !ownerToken &&
+      !startPoint &&
+      /^lobe-channel\/proj[\da-f]{8}-cht_[\da-zA-Z]{12}-[\da-f]{8}$/.test(branch);
+    const restore = project && (await branchExists(dirPath, normalizeBranchRef(branch)));
+    const stale = restore ? await findListedWorktree(dirPath, worktreePath) : undefined;
+    const repair = !!(stale && stale.prunable && !stale.locked && stale.branch === branch);
+
+    if (!ownerToken && !repair && existsSync(worktreePath)) {
       return { error: `Worktree folder already exists: ${worktreePath}`, success: false };
     }
 
@@ -494,10 +505,9 @@ export const addGitWorktree = async (payload: {
         [
           'worktree',
           'add',
-          resetBranch ? '-B' : '-b',
-          branch,
-          worktreePath,
-          ...(start ? [start] : []),
+          ...(restore
+            ? [...(repair ? ['--force'] : []), worktreePath, branch]
+            : [resetBranch ? '-B' : '-b', branch, worktreePath, ...(start ? [start] : [])]),
         ],
         { cwd: dirPath, env: addEnv(), timeout: ADD_WORKTREE_TIMEOUT_MS },
       );

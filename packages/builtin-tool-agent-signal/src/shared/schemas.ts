@@ -9,6 +9,7 @@
 
 interface ToolApiSpec {
   description: string;
+  maxCallsPerOperation?: number;
   name: string;
   parameters: Record<string, unknown>;
 }
@@ -232,6 +233,7 @@ export const REVIEW_TOOL_APIS: ToolApiSpec[] = [
   {
     description:
       'Create one user-visible self-review proposal for later approval. Only agent prompt changes (refine_prompt) need approval; hand skill changes to requestSkillCuration.',
+    maxCallsPerOperation: 3,
     name: 'createSelfReviewProposal',
     parameters: obj(
       {

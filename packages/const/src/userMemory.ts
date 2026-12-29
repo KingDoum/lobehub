@@ -45,3 +45,6 @@ export const DEFAULT_USER_MEMORY_CONFIG: UserMemoryConfig = {
 };
 
 export const DEFAULT_USER_MEMORY_EMBEDDING_DIMENSIONS = 1024;
+
+/** Marker used to tell the local agent runtime that personal-memory tools are available this turn. */
+export const HETERO_PERSONAL_MEMORY_TOOLS_TAG = '<personal_memory_tools>';

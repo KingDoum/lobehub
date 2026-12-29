@@ -41,7 +41,7 @@ export const channelCardStyles = stylex.create({
     minHeight: 96,
     padding: densityTokens['--lobe-density-space-lg'],
     transform: { 'default': null, ':hover': 'translateY(-1px)' },
-    boxShadow: { 'default': null, ':hover': '0 4px 12px rgb(0 0 0 / 6%)' },
+    boxShadow: { 'default': null, ':hover': cssVar.boxShadowTertiary },
     transitionDuration: '0.18s',
     transitionProperty: 'transform, box-shadow',
   },

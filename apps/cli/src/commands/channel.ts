@@ -13,6 +13,7 @@ import {
   listOwnThreads,
   readOwnHistory,
 } from '../api/channelUser';
+import { cliPackageName } from '../pkg';
 import { outputJson } from '../utils/format';
 import { defaultRequestKey } from '../utils/requestKey';
 import { hasOperationToken, inChannelRun } from './goal/reads';
@@ -61,6 +62,81 @@ export const registerChannelCommand = (program: Command) => {
   const channel = program
     .command('channel')
     .description('List Channels, post as an Agent, read conversations and manage Threads');
+  channel
+    .command('inspect <channelId>')
+    .description(
+      'Read an explicitly granted Channel as a chat Agent. Returns thread and Agent member IDs.',
+    )
+    .option('--thread <threadId>')
+    .option('--before <sequence>', 'Older messages', numberOption)
+    .option('--limit <count>', 'Page size 1–20', numberOption)
+    .action(
+      async (channelId: string, options: { thread?: string; before?: number; limit?: number }) => {
+        if (!hasOperationToken()) throw new Error('Delegation requires a direct chat run');
+        outputJson(
+          await (
+            await getChannelApi()
+          ).delegated.mutate({
+            channelId,
+            threadId: options.thread,
+            before: options.before,
+            limit: options.limit,
+          }),
+        );
+      },
+    );
+  channel
+    .command('publish <channelId>')
+    .description(
+      'Publicly post on behalf of the requester to an explicitly granted Channel. Use only when asked.',
+    )
+    .requiredOption('-c, --content <text>')
+    .requiredOption('--request-key <uuid>', 'Reuse this UUID on retries')
+    .option('--thread <threadId>')
+    .option('--member <memberId>', 'Agent member UUID from inspect to wake')
+    .action(
+      async (
+        channelId: string,
+        options: { thread?: string; content: string; member?: string; requestKey: string },
+      ) => {
+        if (!hasOperationToken()) throw new Error('Delegation requires a direct chat run');
+        outputJson(
+          await (
+            await getChannelApi()
+          ).delegated.mutate({
+            channelId,
+            threadId: options.thread,
+            post: {
+              content: options.content,
+              memberId: options.member,
+              requestKey: options.requestKey,
+            },
+          }),
+        );
+      },
+    );
+  channel
+    .command('propose')
+    .description(
+      'Submit a channel draft for the requester to review on mobile. No channel is created until approval.',
+    )
+    .requiredOption('--title <title>', 'Channel name')
+    .requiredOption('--agents <json>', 'JSON array of {agentId, codexModel?} objects')
+    .option('--coordinator <agentId>', 'Coordinator among the proposed Agents')
+    .option('--opening <text>', 'Silent opening message')
+    .action(async ({ title, agents, coordinator, opening }) => {
+      if (!hasOperationToken()) throw new Error('Channel proposals require an active Agent run');
+      outputJson(
+        await (
+          await getChannelApi()
+        ).propose.mutate({
+          agents: JSON.parse(agents),
+          coordinatorAgentId: coordinator,
+          opening,
+          title,
+        }),
+      );
+    });
   channel
     .command('history')
     .description('Read recent public messages; page backwards with the returned cursor')
@@ -350,11 +426,12 @@ export const registerChannelCommand = (program: Command) => {
   configureArchiveThread(thread.command('archive <threadId>'), true);
   configureArchiveThread(thread.command('unarchive <threadId>'), false);
 
-  // Backward-compatible hidden aliases for legacy flat Thread commands.
   configureListThreads(channel.command('threads', { hidden: true }));
-  configureCreateThread(channel.command('create-thread', { hidden: true }));
-  configureArchiveThread(channel.command('archive-thread <threadId>', { hidden: true }), true);
-  configureArchiveThread(channel.command('unarchive-thread <threadId>', { hidden: true }), false);
+  // NAS routing uses the flat names for both execution and manual lookup.
+  const hidden = cliPackageName !== 'lh-custom';
+  configureCreateThread(channel.command('create-thread', { hidden }));
+  configureArchiveThread(channel.command('archive-thread <threadId>', { hidden }), true);
+  configureArchiveThread(channel.command('unarchive-thread <threadId>', { hidden }), false);
   channel
     .command('post')
     .description(
@@ -446,7 +523,7 @@ export const registerChannelCommand = (program: Command) => {
   channel
     .command('decide')
     .description(
-      'Put a round of calls and work to your requester as one card: `decide` items become decisions in their inbox, `execute` items become Tasks started in a Thread under the card. Each answer comes back to you as a reply to the card',
+      'Put a round of calls and work to your requester as one card: `decide` items become decisions in their inbox, `execute` items become private backlog Tasks for manual start. The card shows decision status',
     )
     .requiredOption(
       '-f, --file <path>',
@@ -458,7 +535,7 @@ export const registerChannelCommand = (program: Command) => {
     )
     .option('--json', 'Print structured JSON')
     .action(async (options: { file: string; requestKey?: string }) => {
-      if (!inChannelRun()) throw new Error(NO_RUN_POST);
+      if (!hasOperationToken()) throw new Error('Decision cards require a Channel operation token');
       let input: ChannelRequestDecisionsParams;
       try {
         const raw =

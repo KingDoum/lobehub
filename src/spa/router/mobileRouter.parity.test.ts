@@ -36,11 +36,7 @@ const resolvedPattern = (routes: RouteObject[], url: string) =>
 
 // Desktop surfaces mobile intentionally leaves out. They redirect home instead
 // of being read as a workspace slug.
-const MOBILE_UNSUPPORTED = [
-  /^\/(acme\/)?eval(\/|$)/,
-  // Multi-agent Channels currently use the desktop home sidebar and conversation layout.
-  /^\/(acme\/)?channels(\/|$)/,
-];
+const MOBILE_UNSUPPORTED = [/^\/(acme\/)?eval(\/|$)/];
 
 const desktopUrls = [...new Set(collectLeafPatterns(mainAreaMetaRoutes).map(toSampleUrl))]
   .filter((url) => url !== '/rest')

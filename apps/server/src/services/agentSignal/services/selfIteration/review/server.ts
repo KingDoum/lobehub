@@ -808,6 +808,7 @@ export const createServerSelfReviewPolicyOptions = ({
             const digest = rows.map<ToolActivityDigest>((row) => ({
               apiName: row.apiName,
               failedCount: row.failedCount,
+              failures: row.failures,
               firstUsedAt: row.firstUsedAt?.toISOString(),
               identifier: row.identifier,
               lastUsedAt: row.lastUsedAt?.toISOString(),
@@ -885,6 +886,7 @@ export const createServerSelfReviewPolicyOptions = ({
       ),
     canRunReview: async (input) => {
       if (!selfIterationEnabled) return false;
+      if (process.env.NIGHTLY_REVIEW_DISABLED === '1') return false;
       if (input.userId !== userId) return false;
       if (agentId && input.agentId !== agentId) return false;
       if (!(await isNightlyReviewEnabledForUser(db, userId))) return false;

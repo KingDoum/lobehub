@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   fileLogger: vi.fn(),
   installFetchDataCache: vi.fn(),
   register: vi.fn(),
+  recovery: vi.fn(),
   resume: vi.fn(async () => {}),
 }));
 
@@ -18,6 +19,9 @@ vi.mock('@/server/services/gateway', () => ({
   GatewayService: class {
     ensureRunning = mocks.ensureRunning;
   },
+}));
+vi.mock('@/server/services/aiAgent/backgroundSubAgentRecoveryWorker', () => ({
+  startBackgroundSubAgentRecoveryWorker: mocks.recovery,
 }));
 vi.mock('@lobechat/database', () => ({ getServerDB: async () => 'db' }));
 vi.mock('@/business/server/agent-transfer/jobRunner', () => ({
@@ -32,6 +36,7 @@ beforeEach(() => {
   mocks.ensureRunning.mockClear();
   mocks.register.mockClear();
   mocks.resume.mockClear();
+  mocks.recovery.mockClear();
 });
 
 describe('bootstrapServer', () => {
@@ -46,6 +51,8 @@ describe('bootstrapServer', () => {
     expect(mocks.installFetchDataCache).toHaveBeenCalled();
     expect(mocks.ensureRunning).toHaveBeenCalledOnce();
     expect(mocks.resume).toHaveBeenCalledWith('db');
+    expect(mocks.recovery).toHaveBeenCalledOnce();
+    await expect(mocks.recovery.mock.calls[0][0].getDB()).resolves.toBe('db');
     expect(mocks.register).toHaveBeenCalledWith({ version: expect.any(String) });
   });
 
@@ -66,6 +73,7 @@ describe('bootstrapServer', () => {
     });
     await settle();
 
+    expect(mocks.recovery).not.toHaveBeenCalled();
     expect(mocks.ensureRunning).not.toHaveBeenCalled();
     expect(mocks.resume).toHaveBeenCalledOnce();
     expect(mocks.register).not.toHaveBeenCalled();
@@ -76,6 +84,7 @@ describe('bootstrapServer', () => {
     await settle();
 
     expect(mocks.fileLogger).toHaveBeenCalled();
+    expect(mocks.recovery).not.toHaveBeenCalled();
     expect(mocks.ensureRunning).not.toHaveBeenCalled();
     expect(mocks.resume).not.toHaveBeenCalled();
     expect(mocks.register).not.toHaveBeenCalled();

@@ -30,6 +30,17 @@ export const bootstrapServer = async (
     });
   }
 
+  // Keep the timer independent of transfer recovery so either job can start if the other fails.
+  if (env.DATABASE_URL && !isHosted) {
+    runInBackground('starting background sub-agent recovery', async () => {
+      const [{ getServerDB }, { startBackgroundSubAgentRecoveryWorker }] = await Promise.all([
+        import('@lobechat/database'),
+        import('@/server/services/aiAgent/backgroundSubAgentRecoveryWorker'),
+      ]);
+      startBackgroundSubAgentRecoveryWorker({ getDB: getServerDB });
+    });
+  }
+
   // The in-process job driver forgets its running set on restart.
   if (env.DATABASE_URL) {
     runInBackground('resuming agent-transfer jobs', async () => {

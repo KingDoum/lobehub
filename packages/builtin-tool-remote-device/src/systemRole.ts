@@ -42,7 +42,7 @@ ${deviceSection}
 
 <capabilities>
 1. **listOnlineDevices**: Refresh the list of online desktop devices. Returns device IDs, hostnames, platform info, and connection status.
-2. **activateDevice**: Activate a specific device by its ID. Once activated, the Local System tool becomes available for interacting with that device's filesystem and shell.
+2. **activateDevice**: Select a specific device for the next model step. Call it by itself, wait for the result, and then use Local System for that device's filesystem and shell. To move between devices, call it again and wait before using Local System on the new target. The result confirms selection; it does not make an offline device usable, so never silently continue on another device when a switch or Local System call fails.
 </capabilities>
 
 <guidelines>

@@ -1,7 +1,9 @@
 import { withOtelMetricsForUpstashWorkflows } from '@lobechat/observability-otel/modules/upstash-workflow';
+import type { WorkflowContext } from '@upstash/workflow';
 import { serve } from '@upstash/workflow/hono';
 import { Hono } from 'hono';
 
+import { usesNightlyDownstash } from '@/server/workflows/agentSignal/nightlyReview';
 import { runAgentSignalWorkflow } from '@/server/workflows/agentSignal/run';
 import type { AgentSignalWorkflowRunPayload } from '@/server/workflows/agentSignal/types';
 
@@ -22,31 +24,52 @@ app.post('/cron-hourly-nightly-self-review', qstashAuth(), scheduleNightlyReview
 
 app.post('/prune-signals', qstashAuth(), pruneSignals);
 
-app.post(
-  '/paginate-nightly-review-users',
-  serve(
-    withOtelMetricsForUpstashWorkflows(paginateNightlyReviewUsers, {
-      url: '/api/workflows/agent-signal/paginate-nightly-review-users',
-    }),
-    {
-      ...paginateNightlyReviewUsersOptions,
-      qstashClient: createWorkflowQstashClient(),
-    },
-  ),
-);
+if (usesNightlyDownstash()) {
+  // Each signed message owns one page, batch or user. Retries repeat the whole message.
+  const run: WorkflowContext<unknown>['run'] = async (_name, step) => {
+    const result = await step();
 
-app.post(
-  '/execute-nightly-review-user',
-  serve(
-    withOtelMetricsForUpstashWorkflows(executeNightlyReviewUser, {
-      url: '/api/workflows/agent-signal/execute-nightly-review-user',
-    }),
-    {
-      ...executeNightlyReviewUserOptions,
-      qstashClient: createWorkflowQstashClient(),
-    },
-  ),
-);
+    // Match the SDK's Date -> ISO conversion at step boundaries.
+    return result === undefined ? result : JSON.parse(JSON.stringify(result));
+  };
+
+  app.post('/paginate-nightly-review-users', qstashAuth(), async (c) => {
+    const result = await paginateNightlyReviewUsers({ requestPayload: await c.req.json(), run });
+
+    return c.json(result, result.success ? 200 : 400);
+  });
+  app.post('/execute-nightly-review-user', qstashAuth(), async (c) => {
+    const result = await executeNightlyReviewUser({ requestPayload: await c.req.json(), run });
+
+    return c.json(result, result.success ? 200 : 400);
+  });
+} else {
+  app.post(
+    '/paginate-nightly-review-users',
+    serve(
+      withOtelMetricsForUpstashWorkflows(paginateNightlyReviewUsers, {
+        url: '/api/workflows/agent-signal/paginate-nightly-review-users',
+      }),
+      {
+        ...paginateNightlyReviewUsersOptions,
+        qstashClient: createWorkflowQstashClient(),
+      },
+    ),
+  );
+
+  app.post(
+    '/execute-nightly-review-user',
+    serve(
+      withOtelMetricsForUpstashWorkflows(executeNightlyReviewUser, {
+        url: '/api/workflows/agent-signal/execute-nightly-review-user',
+      }),
+      {
+        ...executeNightlyReviewUserOptions,
+        qstashClient: createWorkflowQstashClient(),
+      },
+    ),
+  );
+}
 
 app.post(
   '/run',

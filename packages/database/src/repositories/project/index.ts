@@ -14,6 +14,7 @@ import type { FileItem } from '../../schemas';
 import { projectAgents, projectCompletionReviews } from '../../schemas/project';
 import type { LobeChatDatabase } from '../../type';
 import type { AgentStorageReleaseOptions } from '../agentStorageRelease';
+import { nameChannelsAfterDeletedProject } from '../channel/displayTitle';
 import { ProjectEnvironmentRepository } from '../projectEnvironment';
 
 /**
@@ -123,6 +124,7 @@ export class ProjectRepository {
       const project = await projectModel.findManageableById(id);
       if (!project) return null;
 
+      await nameChannelsAfterDeletedProject(tx, id, project.name);
       // Also releases the project's environment (see `ProjectModel.delete`).
       const deleted = await projectModel.delete(id);
       // A concurrent delete won the row; that delete retires the coordinator.

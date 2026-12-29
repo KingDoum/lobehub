@@ -14,10 +14,12 @@ const resolveInputOptions = async () => {
 };
 
 describe('CLI build configuration', () => {
-  it('bundles ws so the desktop-embedded CLI runs without node_modules', () => {
+  it('bundles JavaScript dependencies so the desktop-embedded CLI runs without node_modules', () => {
     expect(config).toEqual(
       expect.objectContaining({
-        deps: expect.objectContaining({ alwaysBundle: expect.arrayContaining(['ws']) }),
+        deps: expect.objectContaining({
+          alwaysBundle: expect.arrayContaining(['shell-quote', 'ws']),
+        }),
       }),
     );
   });

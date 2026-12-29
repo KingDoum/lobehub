@@ -1,0 +1,45 @@
+name: Test Selected Files
+on:
+  push:
+    branches:
+      - 'release/**'
+    paths:
+      - '.ci/test-selected'
+  workflow_dispatch:
+    inputs:
+      paths:
+        description: '空格分隔的测试文件路径（相对仓库根）'
+        required: false
+        default: 'apps/server/src/services/toolExecution/__tests__/preprocessLhCommand.test.ts apps/server/src/services/toolExecution/serverRuntimes/__tests__/localSystem.test.ts apps/server/src/services/toolExecution/serverRuntimes/__tests__/skills.test.ts'
+      project:
+        description: 'vitest project（server / app）'
+        required: false
+        default: 'server'
+
+jobs:
+  test:
+    name: Run selected tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup environment
+        uses: ./.github/actions/setup-env
+
+      - name: Install deps
+        run: pnpm install
+
+      - name: Run selected tests
+        env:
+          TEST_PATHS: ${{ inputs.paths }}
+          TEST_PROJECT: ${{ inputs.project || 'server' }}
+        run: |
+          if [[ -z "$TEST_PATHS" ]]; then
+            TEST_PATHS=$(grep -v '^#' .ci/test-selected | tr '\n' ' ')
+          fi
+          read -r -a targets <<< "$TEST_PATHS"
+          (( ${#targets[@]} > 0 )) || exit 1
+          for target in "${targets[@]}"; do [[ "$target" != -* ]] || exit 1; done
+          bunx vitest run --reporter=default --project "$TEST_PROJECT" "${targets[@]}"

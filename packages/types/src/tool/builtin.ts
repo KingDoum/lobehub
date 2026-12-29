@@ -3,42 +3,14 @@ import { z } from 'zod';
 
 import { type DeviceUnavailableErrorData } from '../device';
 import { type RuntimeStepContext } from '../stepContext';
+import type { Meta } from './builtinMeta';
 import { type PluginApiWorkConfig, PluginApiWorkConfigSchema } from './builtinWork';
 import { type HumanInterventionConfig, type HumanInterventionPolicy } from './intervention';
 import { HumanInterventionConfigSchema, HumanInterventionPolicySchema } from './intervention';
 
 export * from './builtinIntervention';
+export type { Meta } from './builtinMeta';
 export * from './builtinWork';
-
-export interface Meta {
-  /**
-   * avatar
-   * @desc Avatar of the plugin
-   * @nameEN Avatar
-   * @descEN Plugin avatar
-   */
-  avatar?: string;
-  /**
-   * description
-   * @desc Description of the plugin
-   * @nameEN Description
-   * @descEN Plugin description
-   */
-  description?: string;
-  /**
-   * readme
-   * @desc Long-form readme content for the plugin
-   */
-  readme?: string;
-  /**
-   * tags
-   * @desc Tags of the plugin
-   * @nameEN Tags
-   * @descEN Plugin tags
-   */
-  tags?: string[];
-  title: string;
-}
 
 export const MetaSchema = z.object({
   avatar: z.string().optional(),
@@ -138,6 +110,13 @@ export const ExtendedHumanInterventionConfigSchema = z.union([
 ]);
 
 export interface LobeChatPluginApi {
+  /**
+   * A successful call changes where later calls execute. The runtime finishes
+   * this call before any sibling in the same model response and does not run
+   * those siblings against the old or new target. The model retries them after
+   * the next step has refreshed the target, system information and directory.
+   */
+  changesExecutionBinding?: boolean;
   /**
    * Default execution timeout in milliseconds for this API.
    *

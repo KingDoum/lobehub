@@ -1,4 +1,3 @@
-import type { ChannelRunTopic } from '@lobechat/types';
+import { channelService } from '@/services/channel';
 
-/** The Agent's Channel run topics the caller may read. The default has none. */
-export const fetchChannelRunTopics = async (_agentId: string): Promise<ChannelRunTopic[]> => [];
+export const fetchChannelRunTopics = channelService.runTopics;

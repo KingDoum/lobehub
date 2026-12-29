@@ -4,6 +4,7 @@ import type { Context } from 'hono';
 import { recoverChannels } from '@/business/server/channel/recover';
 import { getServerDB } from '@/database/core/db-adaptor';
 import { StaleOperationReaper } from '@/server/services/agentRuntime';
+import { recoverBackgroundSubAgentDeliveries } from '@/server/services/aiAgent/backgroundSubAgentRecovery';
 
 const log = debug('lobe-server:agent:reap-operations');
 
@@ -32,6 +33,7 @@ export async function reapOperations(c: Context): Promise<Response> {
   try {
     const serverDB = await getServerDB();
     await recoverChannels(serverDB);
+    await recoverBackgroundSubAgentDeliveries(serverDB);
     const result = await new StaleOperationReaper(serverDB).sweep({
       limit: num('limit'),
       maxRedriveAttempts: num('maxRedriveAttempts'),

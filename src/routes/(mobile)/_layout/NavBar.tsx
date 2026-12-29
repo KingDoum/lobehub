@@ -8,7 +8,7 @@ import {
 import { type TabBarProps } from '@lobehub/ui/mobile';
 import { TabBar } from '@lobehub/ui/mobile';
 import * as stylex from '@stylexjs/stylex';
-import { Compass, MessageSquare, User } from 'lucide-react';
+import { Compass, Hash, MessageSquare, User } from 'lucide-react';
 import { memo, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -17,7 +17,11 @@ import { getMarketplaceEntryPath } from '@/features/Marketplace/paths';
 import { useWorkspaceAwareNavigate } from '@/features/Workspace/useWorkspaceAwareNavigate';
 import { useMobileNavigation } from '@/hooks/useMobileNavigation';
 import { SidebarTabKey } from '@/store/global/initialState';
-import { featureFlagsSelectors, useServerConfigStore } from '@/store/serverConfig';
+import {
+  featureFlagsSelectors,
+  serverConfigSelectors,
+  useServerConfigStore,
+} from '@/store/serverConfig';
 import { sx } from '@/styles/sx';
 
 const styles = stylex.create({
@@ -57,6 +61,7 @@ const NavBar = memo(() => {
   const navigate = useWorkspaceAwareNavigate();
 
   const { showMarket } = useServerConfigStore(featureFlagsSelectors);
+  const enableChannels = useServerConfigStore(serverConfigSelectors.enableChannels);
 
   const items: TabBarProps['items'] = useMemo(
     () =>
@@ -70,6 +75,17 @@ const NavBar = memo(() => {
             navigate('/agent');
           },
           title: t('tab.chat'),
+        },
+        // Mobile has no home sidebar, so the Channel list is a tab of its own.
+        enableChannels && {
+          icon: (active: boolean) => (
+            <Icon className={active ? fallback.active : undefined} icon={Hash} />
+          ),
+          key: 'channels',
+          onClick: () => {
+            navigate('/channels');
+          },
+          title: t('tab.channels'),
         },
         // Always shown: installed skills and connectors live in the Marketplace,
         // so with the market off it opens straight on the installed skills.
@@ -94,7 +110,7 @@ const NavBar = memo(() => {
           title: t('tab.me'),
         },
       ].filter(Boolean) as TabBarProps['items'],
-    [navigate, showMarket, t],
+    [enableChannels, navigate, showMarket, t],
   );
 
   return (

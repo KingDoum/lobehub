@@ -12,5 +12,14 @@ export {
   FISH_AUDIO_SAMPLE_RATES,
 } from './const/ttsParameters';
 export * from './standard-parameters';
+// Fork patch P-19: image parameter presets need to be importable from the package root so that
+// env-declared image cards (apps/server) build the same parameter schema as built-in cards.
+export {
+  gptImage2Schema,
+  nanoBanana2LiteParameters,
+  nanoBanana2Parameters,
+  nanoBananaParameters,
+  nanoBananaProParameters,
+} from './const/imageParameters';
 export * from './types';
 export * from './utils';

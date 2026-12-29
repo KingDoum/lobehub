@@ -27,6 +27,7 @@ const { electronMock, loggerMock } = vi.hoisted(() => ({
 vi.mock('@/utils/logger', () => ({ createLogger: () => loggerMock }));
 vi.mock('electron', () => electronMock);
 vi.mock('@/modules/updater/configs', () => ({
+  AUTO_UPDATE_DISABLED: false,
   BUILD_CHANNEL: 'stable',
   UPDATE_CHANNEL: 'stable',
   UPDATE_SERVER_URL: 'https://updates.test/stable',

@@ -87,9 +87,59 @@ const SILENT_REACTION_HINT = `Staying silent is not ignoring: when the message t
  * What a run in a Thread is told. It cannot see where it answers otherwise, and the guidance to
  * move long work into a Thread would open a sibling for work that already has one.
  */
-const THREAD_HINT = `You are answering in a Thread: it is already this work's own conversation. Answer here, in as many rounds as it needs; do not open another Thread for it.`;
+const THREAD_HINT = `You are answering in a Thread: it is already this work's own conversation. Answer here, in as many rounds as it needs; do not open another Thread for it. If another Agent assigned you work, return results and verification to the requested recipient or the assigning Agent with one exact plain-text @Name in your final reply. Do not ping for acknowledgements or when closing a task. Coordinators should put the outcome and remaining risks first for the timeline summary.`;
 
 /** What an Agent asked together with others is told, so the answers divide the work. */
+const collaborationHint = [
+  'Keep this discussion on the main timeline unless the person explicitly requests a Thread.',
+  'Build on a specific point from another Agent. For a group discussion, missing evidence, a disagreement or a handoff, proactively ask the best placed member one concrete question in your final reply using plain text @Name with their exact Channel display name. Check the member list if unsure.',
+  'A mention wakes a member only when the plain-text @Name exactly matches that member’s Channel display name: a partial name, a code span, a link or an unknown name is only text and wakes no one, so never rely on it to hand work over. Never mention every member.',
+  'When another Agent hands you a task, publish the result and evidence and @ that Agent in your final reply so it can decide or integrate the answer. Mention it again only for a new decision or new evidence: do not re-ping it while the same task is still running, and do not repeat a question it already answered.',
+  'Do not infer an owner from a question mark, second person or tone. When no member is clearly responsible for the next step, leave the decision to the person instead of waking someone.',
+  'Avoid blanket mentions and courtesy pings, and do not mention anyone merely to keep the discussion going. Stop when resolved. When a discussion is being closed, do not reopen it. Respect requests to work alone and never delegate beyond the person’s request.',
+].join(' ');
+
+/**
+ * Where the run stands in an Agent-to-Agent exchange. Injected as facts resolved from the
+ * Channel's real member rows and job records, so the model never has to guess who asked, who
+ * coordinates, or how much of the hand-off budget is left.
+ */
+export interface ChannelHandoffContext {
+  /** The Channel's coordinator, by display name, when one is configured and present. */
+  coordinatorName?: string;
+  /** Agent-to-Agent hops this request already took since a person last spoke. */
+  currentHop: number;
+  /** `open` for a discussion still running, `resume`/`wrapup` for the closing states. */
+  discussionMode: 'open' | 'resume' | 'wrapup';
+  /** The Channel's own hop budget (`metadata.maxMentionHops` or the global default). */
+  maxHops: number;
+  requesterName: string;
+  /** Whether the request was posted by a person or by another Agent. */
+  requesterType: 'agent' | 'user';
+}
+
+/** One short block: the facts, not a second copy of the collaboration guidance. */
+const handoffHint = ({
+  currentHop,
+  maxHops,
+  discussionMode,
+  coordinatorName,
+  requesterName,
+  requesterType,
+}: ChannelHandoffContext) => {
+  const remaining = Math.max(maxHops - currentHop, 0);
+  const depth =
+    currentHop === 0
+      ? 'A person started this exchange, so the Agent-to-Agent count restarts here'
+      : `This reply is Agent-to-Agent hop ${currentHop} of at most ${maxHops} since a person last spoke`;
+  return [
+    `${depth}${remaining > 0 ? `, with ${remaining} left` : ', and the budget is now spent: a further mention wakes no one'}.`,
+    `${requesterType === 'agent' ? 'An Agent' : 'A person'}, ${requesterName}, asked for this reply.`,
+    ...(coordinatorName ? [`${coordinatorName} coordinates this Channel.`] : []),
+    `Discussion mode: ${discussionMode}.`,
+  ].join(' ');
+};
+
 const peersHint = (names: string[]) =>
   `This request also asked ${names.join(', ')} to answer. They answer it in parallel, in the same conversation, and the person reads all the answers together, so a second walk through the whole request is noise. Do not lay out the full picture end to end, even when the request asks for it: answer only the part your own role owns, in depth, and leave the rest to them. Do not describe this division or say what the others will do.`;
 
@@ -271,7 +321,7 @@ const createBoundary = (contents: string[]) => {
 export const buildChannelPrompt = (
   manifest: Pick<
     ChannelInputManifest,
-    'requestMessageId' | 'requestMessageIds' | 'self' | 'threadId'
+    'projectStage' | 'requestMessageId' | 'requestMessageIds' | 'roundtable' | 'self' | 'threadId'
   >,
   messages: ChannelContextMessage[],
   options: {
@@ -282,10 +332,19 @@ export const buildChannelPrompt = (
     attachmentLinks?: Record<string, ChannelPromptAttachment[]>;
     boundary?: string;
     context?: ChannelContextMessage[];
+    canInvite?: boolean;
+    mainFirst?: boolean;
     /** Saved credentials the requester attached, by key; `usable` is whether this run may use them. */
     credentials?: ChannelPromptCredentials;
+    /** Who asked and how much of the Agent-to-Agent budget this request already used. */
+    handoff?: ChannelHandoffContext;
     /** Unseen messages older than `context` that the prompt leaves out. */
     omitted?: number;
+    /**
+     * `resume` when this run answers the questions a discussion budget cut off, `wrapup` when it
+     * closes a discussion. Each is a different job, so each carries its own block.
+     */
+    discussion?: 'resume' | 'wrapup';
     /** The acknowledgement this member already posted before the run, to continue from. */
     opening?: string;
     /** The member's other open requests in this Channel, each in a run of its own. */
@@ -417,7 +476,38 @@ export const buildChannelPrompt = (
       boundary,
       request?.content ?? '',
     ),
-    ...(manifest.threadId ? [block('channel_thread', {}, boundary, THREAD_HINT)] : []),
+    ...(manifest.threadId && !manifest.projectStage
+      ? [block('channel_thread', {}, boundary, THREAD_HINT)]
+      : []),
+    ...(manifest.projectStage
+      ? [
+          block(
+            'project_task',
+            { stage: manifest.projectStage },
+            boundary,
+            `This is a managed project. The server routes your final answer. Do not @ anyone. Start the first line with the exact outcome tag followed by work details and evidence. Use 【阻塞】 and explain if blocked. For planning use 【派单】 with the assignment and acceptance criteria. For development or rework implement and test, then use 【开发完成】. For audit independently check the work, use 【审计通过】 only on success or 【审计退回】 with required fixes. For acceptance verify the audit and use 【验收通过】 or 【验收退回】. Never claim success without evidence.`,
+          ),
+        ]
+      : []),
+    ...(options.handoff && !manifest.projectStage
+      ? [
+          block(
+            'channel_handoff',
+            {
+              discussion: options.handoff.discussionMode,
+              hop: String(options.handoff.currentHop),
+              max_hops: String(options.handoff.maxHops),
+              requester: options.handoff.requesterName,
+              requester_type: options.handoff.requesterType,
+              ...(options.handoff.coordinatorName
+                ? { coordinator: options.handoff.coordinatorName }
+                : {}),
+            },
+            boundary,
+            handoffHint(options.handoff),
+          ),
+        ]
+      : []),
     ...(options.credentials?.keys.length
       ? [block('channel_credentials', {}, boundary, credentialsHint(options.credentials))]
       : []),
@@ -457,6 +547,48 @@ export const buildChannelPrompt = (
             `You already posted this to the Channel before starting: "${opening.trim()}"\nDo not acknowledge again or repeat it. Do the work it announced and reply with the result.`,
           ),
         ]
+      : []),
+    ...(options.discussion === 'resume'
+      ? [
+          block(
+            'channel_discussion_resume',
+            {},
+            boundary,
+            'These questions came from a discussion that ran out of its Agent-to-Agent budget: they were asked and never answered. Answer every question addressed to you, oldest first — when several were carried over, respond to each one rather than only the last. Reuse the evidence that discussion already verified; do not redo work it finished. Where something cannot be answered, say what is missing instead of guessing.',
+          ),
+        ]
+      : []),
+    ...(options.discussion === 'wrapup'
+      ? [
+          block(
+            'channel_discussion_wrapup',
+            {},
+            boundary,
+            'You are closing this discussion. Answer in exactly these six parts: (1) what was agreed; (2) conclusions the evidence supports, each with the evidence that backs it; (3) unresolved disagreements; (4) unfinished tasks; (5) what the owner must decide; (6) the next step you recommend. Where there is no agreement say "no agreement yet"; where the evidence is short say so plainly instead of filling the gap with a guess. Never invent a consensus to finish the summary. Do not @mention anyone, do not start a Thread, do not invite or ask another Agent, and do not hand out work — the discussion is over, and only a summary is expected.',
+          ),
+        ]
+      : []),
+    ...(!options.discussion &&
+    options.canInvite &&
+    !manifest.threadId &&
+    !manifest.roundtable &&
+    request?.author.type === 'user' &&
+    wake?.kind !== 'followup'
+      ? [
+          block(
+            'channel_coordinator',
+            {},
+            boundary,
+            'You are the designated coordinator. When the owner asks for a group discussion, identify missing expertise. Check current members with listChannels and find matching owned Agents with searchAgent (user source). For input already covered, do not invite. Otherwise use inviteAgent for up to three missing experts with distinct public reasons and focused questions. This adds persistent members who can see history. Respect a fixed roster or private discussion. Report queued vs already present accurately, without another ping.',
+          ),
+        ]
+      : []),
+    ...(!options.discussion &&
+    options.mainFirst &&
+    !manifest.threadId &&
+    !manifest.roundtable &&
+    wake?.kind !== 'followup'
+      ? [block('channel_collaboration', {}, boundary, collaborationHint)]
       : []),
     ...(peers.length ? [block('channel_peers', {}, boundary, peersHint(peers))] : []),
     ...(activeWork.length

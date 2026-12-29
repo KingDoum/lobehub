@@ -77,7 +77,16 @@ describe('hasVisibleRailWidget', () => {
     expect(
       hasVisibleRailWidget({
         ...railColumn,
-        hiddenWidgets: ['goals', 'needsYou', 'unread', 'running', 'news', 'suggestions'],
+        hiddenWidgets: [
+          'pendingDecisions',
+          'autonomy',
+          'goals',
+          'needsYou',
+          'unread',
+          'running',
+          'news',
+          'suggestions',
+        ],
       }),
     ).toBe(false);
   });
@@ -92,7 +101,7 @@ describe('hasVisibleRailWidget', () => {
   it('counts the usage widget only while its slot is active', () => {
     const everythingElseHidden = {
       ...railColumn,
-      hiddenWidgets: ['goals', 'running', 'news', 'suggestions'],
+      hiddenWidgets: ['pendingDecisions', 'autonomy', 'goals', 'running', 'news', 'suggestions'],
     };
 
     // Covers both kinds of section the rail never shows: the ones this column
@@ -106,9 +115,26 @@ describe('hasVisibleRailWidget', () => {
     expect(
       hasVisibleRailWidget({
         ...railColumn,
-        hiddenWidgets: ['goals', 'running', 'news', 'suggestions', 'usage'],
+        hiddenWidgets: [
+          'pendingDecisions',
+          'autonomy',
+          'goals',
+          'running',
+          'news',
+          'suggestions',
+          'usage',
+        ],
         usageActive: true,
       }),
     ).toBe(false);
   });
+});
+
+it('keeps decision and activity sections independent, including errors', () => {
+  const cards = ['pendingDecisions', 'pendingDecisions-error', 'autonomy', 'autonomy-error'].map(
+    (key) => ({ key }),
+  );
+  expect(filterHiddenWidgetSections(cards, ['pendingDecisions'])).toEqual(cards.slice(2));
+  expect(filterHiddenWidgetSections(cards, ['autonomy'])).toEqual(cards.slice(0, 2));
+  expect(filterHiddenWidgetSections(cards, ['pendingDecisions', 'autonomy'])).toEqual([]);
 });

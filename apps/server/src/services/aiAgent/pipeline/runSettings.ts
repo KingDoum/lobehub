@@ -49,9 +49,10 @@ export const resolveRunSettings = async ({
       userTimezone: timezoneFromSettings(settings),
     };
   }
-  // Agent-level memory config takes priority; fallback to user-level setting
+  // The user's global memory switch is a hard floor. An agent may disable memory,
+  // but it cannot re-enable it for a member who turned personal memory off.
   const agentMemoryEnabled = agentConfig.chatConfig?.memory?.enabled;
-  let globalMemoryEnabled = agentMemoryEnabled ?? false;
+  let globalMemoryEnabled = false;
   let enableExpertise = false;
   // A failed settings read cannot confirm any optional builtin is installed.
   let uninstalledBuiltinIds = [...onDemandBuiltinToolIds, ...legacyBuiltinSkillIds];
@@ -64,7 +65,7 @@ export const resolveRunSettings = async ({
     );
     const memorySettings = settings?.memory as { enabled?: boolean } | undefined;
 
-    globalMemoryEnabled = agentMemoryEnabled ?? memorySettings?.enabled !== false;
+    globalMemoryEnabled = memorySettings?.enabled !== false && agentMemoryEnabled !== false;
 
     // Timezone drives the session-date placeholder rendered back to whoever
     // is actually conversing. In a share-visitor run that is the VISITOR,

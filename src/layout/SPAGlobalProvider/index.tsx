@@ -47,6 +47,7 @@ const DevDock = lazy(() => import('@/features/DevDock'));
 const ImperativeMountHost = lazy(() => import('@/components/ImperativeMount'));
 const DynamicFavicon = lazy(() => import('@/layout/GlobalProvider/DynamicFavicon'));
 const BackgroundActivityMonitor = lazy(() => import('@/features/BackgroundActivity/Monitor'));
+const DesktopPetHost = lazy(() => import('@/features/DesktopPet/DesktopPetHost'));
 const TaskDock = lazy(() => import('@/features/TaskDock'));
 
 const devDockLayoutStyle: CSSProperties = {
@@ -99,6 +100,7 @@ const SPAGlobalProvider = memo<PropsWithChildren>(({ children }) => {
       spaBootstrap?.globalConfig ??
       (isDesktop ? readCachedRuntimeConfig(useUserStore.getState().user?.id) : undefined),
   );
+  const isDesktopPetWindow = window.location.pathname === '/popup/desktop-pet';
 
   const locale = document.documentElement.lang || 'en-US';
   const isMobile =
@@ -109,7 +111,7 @@ const SPAGlobalProvider = memo<PropsWithChildren>(({ children }) => {
       <MarketAuthProvider isDesktop={isDesktop}>
         <StoreInitialization />
 
-        {isDesktop && <ServerVersionOutdatedAlert />}
+        {isDesktop && !isDesktopPetWindow && <ServerVersionOutdatedAlert />}
         <FaviconProvider>
           {postRenderReady && (
             <Suspense>
@@ -131,7 +133,8 @@ const SPAGlobalProvider = memo<PropsWithChildren>(({ children }) => {
                 <ToastHost />
                 <ContextMenuHost />
                 <Suspense>
-                  <TaskDock />
+                  {!isDesktopPetWindow && <TaskDock />}
+                  <DesktopPetHost />
                   {isDesktop && !window.location.pathname.startsWith('/popup') && (
                     <BackgroundActivityMonitor />
                   )}

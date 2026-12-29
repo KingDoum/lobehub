@@ -93,6 +93,14 @@ describe('HETERO_CALLER_SCOPES', () => {
     ['channel.list', 'query'],
     ['channel.sendMessage', 'mutation'],
     ['channel.toggleReaction', 'mutation'],
+    ['userMemory.deleteAll', 'mutation'],
+    ['userMemory.deletePersona', 'mutation'],
+    ['userMemory.requestMemoryFromChatTopic', 'mutation'],
+    ['userMemory.updatePreference', 'mutation'],
+    ['userMemory.deletePreference', 'mutation'],
+    ['userMemories.toolAddContextMemory', 'mutation'],
+    ['userMemories.toolRemoveIdentityMemory', 'mutation'],
+    ['userMemories.reEmbedMemories', 'mutation'],
   ] as const)('does not reach %s', (path, type) => {
     expect(reaches(HETERO_CALLER_SCOPES, path, type)).toBe(false);
   });
@@ -129,6 +137,7 @@ describe('HETERO_CALLER_SCOPES', () => {
     ['channel.emoji.remove', 'mutation'],
     ['file.createFile', 'mutation'],
     ['file.removeFile', 'mutation'],
+    ['userMemory.getPersona', 'query'],
   ] as const)('reaches %s', (path, type) => {
     expect(reaches(HETERO_CALLER_SCOPES, path, type)).toBe(true);
   });
@@ -146,6 +155,8 @@ describe('HETERO_CALLER_SCOPES', () => {
     ['artboard.list', 'query'],
     ['artboard.update', 'mutation'],
     ['artboard.publish', 'mutation'],
+    ['userMemory.updatePreference', 'mutation'],
+    ['userMemory.deletePreference', 'mutation'],
   ] as const)('keeps %s closed to a restricted key holding every issuable scope', (path, type) => {
     const issuable = API_KEY_SCOPES.filter((scope) => !isFullAccessApiKey([scope]));
     expect(reaches(issuable, path, type)).toBe(false);

@@ -1,0 +1,7 @@
+# 定点测试目标清单（配合 .github/workflows/test-selected.yml）
+# 每次修改本文件并 push 到 release/* 分支即触发一轮定点测试。
+# 一行一个测试文件路径，空行与 # 开头行会被忽略。
+
+apps/server/src/services/toolExecution/__tests__/preprocessLhCommand.test.ts
+apps/server/src/services/toolExecution/serverRuntimes/__tests__/localSystem.test.ts
+apps/server/src/services/toolExecution/serverRuntimes/__tests__/skills.test.ts

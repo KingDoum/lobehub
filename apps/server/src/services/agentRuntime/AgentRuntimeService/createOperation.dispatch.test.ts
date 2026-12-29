@@ -27,8 +27,10 @@ const params = {
   userId: 'test-user',
 } as OperationCreationParams;
 
-const setup = () => {
-  const failure = new Error('queue publish timed out');
+const setup = (
+  overrides: Error = Object.assign(new Error('queue rejected'), { statusCode: 400 }),
+) => {
+  const failure = overrides;
   const recordDispatchFailure = vi.fn().mockResolvedValue(true);
   const deps = {
     agentOperationModel: { recordDispatchFailure },
@@ -131,12 +133,24 @@ describe('operation dispatch failure', () => {
   it('durably settles a rejected first delivery before exposing its error', async () => {
     const { deps, failure, recordDispatchFailure } = setup();
     await expect(createOperation(deps, params)).rejects.toBe(failure);
-    expect(recordDispatchFailure).toHaveBeenCalledWith(params.operationId, failure.message);
+    expect(recordDispatchFailure).toHaveBeenCalledWith(
+      params.operationId,
+      failure.message,
+      'QueueDispatchRejected',
+    );
     expect(meter.finishAgentRunMeter).toHaveBeenCalledWith({
       operationId: params.operationId,
       reason: 'error',
       userId: 'test-user',
     });
+  });
+
+  it('keeps an ambiguous timeout running so the accepted executor is not fenced out', async () => {
+    const { deps, failure, recordDispatchFailure } = setup(new Error('queue publish timed out'));
+
+    await expect(createOperation(deps, params)).rejects.toBe(failure);
+
+    expect(recordDispatchFailure).not.toHaveBeenCalled();
   });
 
   it('awaits the durable failure write before rejecting', async () => {

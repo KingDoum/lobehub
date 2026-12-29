@@ -6,7 +6,9 @@ import { TRPCClientError } from '@trpc/client';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import * as pkg from '../pkg';
 import { registerChannelCommand } from './channel';
+import { registerManCommand } from './man';
 
 const historyMessage = {
   author: { id: 'agent-example', name: 'Coder', type: 'agent' },
@@ -20,8 +22,10 @@ const historyMessage = {
 };
 
 const {
+  delegated,
   archiveThread,
   postAsAgent,
+  propose,
   postMessage,
   requestDecisions,
   startThread,
@@ -39,8 +43,10 @@ const {
   unarchiveThread,
   output,
 } = vi.hoisted(() => ({
+  delegated: vi.fn(),
   archiveThread: vi.fn(),
   postAsAgent: vi.fn(),
+  propose: vi.fn(),
   postMessage: vi.fn(),
   requestDecisions: vi.fn(),
   startThread: vi.fn(),
@@ -67,8 +73,10 @@ vi.mock('./goal/reads', () => ({
 vi.mock('../api/client', () => ({
   getTrpcClient: async () => ({
     channel: {
+      delegated: { mutate: delegated },
       archiveThread: { mutate: archiveThread },
       postAsAgent: { mutate: postAsAgent },
+      propose: { mutate: propose },
       postMessage: { mutate: postMessage },
       requestDecisions: { mutate: requestDecisions },
       startThread: { mutate: startThread },
@@ -98,6 +106,60 @@ describe('Channel CLI', () => {
     registerChannelCommand(program);
     return program.parseAsync(args, { from: 'user' });
   };
+  it('targets the granted thread without using the device login', async () => {
+    await run(['channel', 'inspect', 'c', '--thread', 't']);
+    expect(delegated).toHaveBeenCalledWith(
+      expect.objectContaining({ channelId: 'c', threadId: 't' }),
+    );
+    await run([
+      'channel',
+      'publish',
+      'c',
+      '--thread',
+      't',
+      '--member',
+      'm',
+      '--request-key',
+      'key',
+      '-c',
+      'hello',
+    ]);
+    expect(delegated).toHaveBeenCalledWith({
+      channelId: 'c',
+      threadId: 't',
+      post: { content: 'hello', memberId: 'm', requestKey: 'key' },
+    });
+    expect(detail).not.toHaveBeenCalled();
+  });
+  it('submits only a draft for an active run', async () => {
+    const agents = [
+      { agentId: 'lead', codexModel: 'gpt-6.3-astra' },
+      { agentId: 'dev', codexModel: 'deepseek-flash' },
+    ];
+    const args = [
+      'channel',
+      'propose',
+      '--title',
+      'Dev',
+      '--agents',
+      JSON.stringify(agents),
+      '--coordinator',
+      'lead',
+      '--opening',
+      'Review',
+    ];
+    propose.mockResolvedValue({ id: 'draft' });
+    await run(args);
+    expect(propose).toHaveBeenCalledWith({
+      title: 'Dev',
+      agents,
+      coordinatorAgentId: 'lead',
+      opening: 'Review',
+    });
+    hasOperationToken.mockReturnValue(false);
+    await expect(run(args)).rejects.toThrow('active Agent run');
+    expect(propose).toHaveBeenCalledTimes(1);
+  });
   it('reacts as the running Agent, and takes a reaction back with --remove', async () => {
     react.mockResolvedValue({ added: true, emoji: '👀', messageId: 'message-example' });
     await run(['channel', 'react', 'message-example', '👀', '--json']);
@@ -857,6 +919,24 @@ describe('Channel CLI', () => {
     });
     expect(output).toHaveBeenLastCalledWith({ threadId: 'cht_other', title: 'Other Topic' });
   });
+
+  it.each(['create-thread', 'archive-thread', 'unarchive-thread'])(
+    'documents the routed %s command in lh-custom',
+    async (name) => {
+      const packageName = vi.spyOn(pkg, 'cliPackageName', 'get').mockReturnValue('lh-custom');
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const program = new Command().name('lh').exitOverride();
+        registerChannelCommand(program);
+        registerManCommand(program);
+        await program.parseAsync(['man', 'channel', name], { from: 'user' });
+        expect(log).toHaveBeenCalledWith(expect.stringContaining(`lh channel ${name}`));
+      } finally {
+        log.mockRestore();
+        packageName.mockRestore();
+      }
+    },
+  );
 
   it('keeps legacy flat Thread commands as hidden backward-compatible aliases', async () => {
     const program = new Command();

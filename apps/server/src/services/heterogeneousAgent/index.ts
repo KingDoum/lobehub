@@ -2,10 +2,6 @@ import type { AgentStreamEvent } from '@lobechat/agent-gateway-client';
 import { type ISnapshotStore, parseOperationId } from '@lobechat/agent-tracing';
 import type { LobeChatDatabase } from '@lobechat/database';
 import {
-  type LocalHeterogeneousAgentType,
-  type LocalRuntimeHeterogeneousAgentType,
-} from '@lobechat/heterogeneous-agents';
-import {
   readHeterogeneousErrorContext,
   toHeterogeneousRunError,
 } from '@lobechat/heterogeneous-agents/errors';
@@ -13,10 +9,7 @@ import {
   classifyHeteroProcessFailure,
   isHeteroStatusGuideErrorData,
 } from '@lobechat/heterogeneous-agents/processFailure';
-import {
-  HETERO_TEXT_SPLICE_CAPABILITY,
-  type HeteroResyncChannel,
-} from '@lobechat/heterogeneous-agents/textSnapshot';
+import { HETERO_TEXT_SPLICE_CAPABILITY } from '@lobechat/heterogeneous-agents/textSnapshot';
 import {
   AgentRuntimeErrorType,
   type ChatMessageError,
@@ -62,6 +55,14 @@ import {
   HeteroTraceRecorder,
   type HeteroTraceTotals,
 } from './HeteroTraceRecorder';
+import { memorySessionUpdate } from './memorySession';
+import type {
+  HeterogeneousAgentType,
+  HeterogeneousFinishParams,
+  HeterogeneousFinishResult,
+  HeterogeneousIngestParams,
+  HeterogeneousIngestResult,
+} from './operationTypes';
 import { redactOutputSecrets } from './outputSecrets';
 import { settlePermissionModeReport } from './permissionModeReport';
 import { resolveRunMeterSignal } from './runMeterSignal';
@@ -69,82 +70,13 @@ import { endHeteroRun, signalHeteroRun } from './runReport';
 
 const log = debug('lobe-server:hetero-agent-service');
 
-/** Producers that stream through `heteroIngest`: local CLIs and bundled runtimes. */
-export type HeterogeneousAgentType =
-  LocalHeterogeneousAgentType | LocalRuntimeHeterogeneousAgentType;
-
-/**
- * - `cancelled`: an intermediate stop signal; a terminal callback follows.
- * - `interrupted`: the agent stopped its own turn (Claude Code after the user
- *   rejects a tool approval). Terminal like `success`/`error`, but neither a
- *   delivery nor a failure: no error, works, or queued follow-up.
- */
-export type HeterogeneousFinishResult = 'success' | 'error' | 'cancelled' | 'interrupted';
-
-export interface HeterogeneousIngestParams {
-  agentType: HeterogeneousAgentType;
-  /** Forwarded from the sandbox LOBEHUB_ASSISTANT_MESSAGE_ID env var.
-   * Passed through to the persistence handler so loadOrCreateState can skip
-   * the topic.metadata DB read on cold Lambda instances. */
-  assistantMessageId?: string;
-  events: AgentStreamEvent[];
-  operationId: string;
-  topicId: string;
-}
-
-/**
- * Outcome of one ingest batch, reported back to the producer.
- *
- * A refused batch is NOT an error the producer should retry — the operation it
- * belongs to is over as far as the server is concerned, and every later batch
- * will be refused too. It IS, however, a failure of the run: the producer's
- * output is not being persisted, so it must stop pushing and finish as failed
- * rather than exit 0 on an empty turn.
- */
-export interface HeterogeneousIngestResult {
-  accepted: boolean;
-  /**
-   * Features this server applies to what it ingests, sent on an accepted batch.
-   * The CLI and the server deploy independently, so the CLI starts using a newer
-   * wire format (`text-splice`) only after seeing it here; an older server omits
-   * the field and keeps receiving the format it understands.
-   */
-  capabilities?: string[];
-  reason?: HeteroIngestRejectionReason;
-  /**
-   * The server applied NOTHING from this batch (no persist, publish or trace
-   * append): a `splice` of these channels would start beyond the text it holds
-   * (a cold replica whose stored copy lags the producer). The producer resends
-   * the same batch with every splice of these channels sent whole (`replace`).
-   * Omitted when empty.
-   */
-  resyncSnapshots?: HeteroResyncChannel[];
-}
-
-export interface HeterogeneousFinishParams {
-  agentType: HeterogeneousAgentType;
-  /** Initial assistant placeholder supplied by the producer. This remains
-   * usable when gateway completion wins the race and clears runningOperation
-   * before the CLI's terminal callback reaches the server. */
-  assistantMessageId?: string;
-  /**
-   * CLI-reported failure. `body`, when present, is the structured status-guide
-   * error (`agentType` + `code` + details) persisted verbatim as the
-   * `ChatMessageError.body`.
-   */
-  error?: { body?: Record<string, unknown>; message: string; type: string };
-  operationId: string;
-  result: HeterogeneousFinishResult;
-  /** True only when the producer proved the requested native session unusable. */
-  resumeSessionInvalidated?: boolean;
-  /**
-   * Native CLI session id (e.g. CC's per-cwd session). Used in phase 2c to
-   * persist on `topic.metadata` so a subsequent `lh hetero exec` run can
-   * resume context.
-   */
-  sessionId?: string;
-  topicId: string;
-}
+export type {
+  HeterogeneousAgentType,
+  HeterogeneousFinishParams,
+  HeterogeneousFinishResult,
+  HeterogeneousIngestParams,
+  HeterogeneousIngestResult,
+} from './operationTypes';
 
 type HeterogeneousFinishError = NonNullable<HeterogeneousFinishParams['error']>;
 
@@ -318,6 +250,16 @@ export class HeterogeneousAgentService {
         : redisService.heteroTraceLog.configured()
           ? redisService.heteroTraceLog
           : null,
+      async (operationId) => {
+        try {
+          const operation = await this.agentOperationModel.findById(operationId);
+          return operation?.metadata?.personalMemoryToolsExposed !== false;
+        } catch {
+          // A missing operation or unavailable policy lookup must not make
+          // memory-bearing content persist merely because provenance is unknown.
+          return true;
+        }
+      },
     );
     this.persistenceHandler =
       options.persistenceHandler ??
@@ -325,6 +267,15 @@ export class HeterogeneousAgentService {
         isOperationLiveOnTopic: (operationId, topicId) =>
           this.agentOperationModel.isRunningOnTopic(operationId, topicId),
         messageModel: this.messageModel,
+        shouldPersistHeteroSession: async (operationId) => {
+          try {
+            const operation = await this.agentOperationModel.findById(operationId);
+            return operation?.metadata?.personalMemoryToolsExposed === false;
+          } catch {
+            // Unknown provenance is never a reason to make a session resumable.
+            return false;
+          }
+        },
         threadModel: new ThreadModel(db, userId, workspaceId),
         topicModel: this.topicModel,
         userId,
@@ -708,6 +659,9 @@ export class HeterogeneousAgentService {
     let assistantMessageId = seedAssistantMessageId;
     let isolationThreadId: string | undefined;
     let orchestrationRole: 'member' | 'supervisor' | undefined;
+    // Unknown provenance cannot authorize either resume path.
+    let personalMemoryToolsExposed = true;
+    let fingerprint: string | undefined;
     let staleActiveOperationId: string | undefined;
     // Where the user's follow-ups queue: unknown (and never drained) until the
     // operation row says this is a top-level run.
@@ -726,6 +680,18 @@ export class HeterogeneousAgentService {
       if (Array.isArray(operationHooks)) serializedHooks = operationHooks as SerializedHook[];
       if (typeof metadata?.assistantMessageId === 'string') {
         assistantMessageId = metadata.assistantMessageId;
+      }
+      if (typeof metadata?.personalMemoryToolsExposed === 'boolean') {
+        personalMemoryToolsExposed = metadata.personalMemoryToolsExposed;
+      }
+      if (
+        metadata?.personalMemoryToolsExposed === true &&
+        agentType === 'codex' &&
+        !operation?.parentOperationId &&
+        !operation?.threadId &&
+        typeof metadata.personalMemoryResumeFingerprint === 'string'
+      ) {
+        fingerprint = metadata.personalMemoryResumeFingerprint;
       }
       isolationThreadId = operation?.threadId ?? undefined;
       operationStartedAt = operation?.startedAt ?? operation?.createdAt ?? undefined;
@@ -815,12 +781,17 @@ export class HeterogeneousAgentService {
       return;
     }
 
-    // A new session id also spends what a machine move left for this run to restore.
-    const resumeBindingUpdate = sessionId
-      ? { heteroSessionCarryover: undefined, heteroSessionId: sessionId }
-      : result === 'error' && resumeSessionInvalidated
-        ? { heteroSessionId: undefined }
-        : undefined;
+    const resumeBindingUpdate = personalMemoryToolsExposed
+      ? memorySessionUpdate(fingerprint, result === 'success' ? sessionId : undefined)
+      : sessionId
+        ? {
+            heteroMemorySession: undefined,
+            heteroSessionCarryover: undefined,
+            heteroSessionId: sessionId,
+          }
+        : result === 'error' && resumeSessionInvalidated
+          ? { heteroSessionId: undefined }
+          : undefined;
     // A sub-agent run in an isolation thread keeps its session on that thread:
     // the topic's binding belongs to the conversation's own agent.
     const bindsThreadSession =
@@ -1140,12 +1111,7 @@ export class HeterogeneousAgentService {
     }
   }
 
-  /**
-   * Record an external agent's native session on the isolation thread it runs
-   * in (a sub-agent), so a follow-up to that sub-agent resumes it. Returns
-   * false when the thread is not an isolation thread — the session then binds
-   * to the topic as before. Never throws.
-   */
+  /** Return false only for a non-isolation thread. A failed lookup must never bind to the topic. */
   private async bindIsolationThreadSession(
     threadId: string,
     update: { heteroSessionId?: string },
@@ -1164,29 +1130,14 @@ export class HeterogeneousAgentService {
     }
   }
 
-  /**
-   * Resume session for a run inside a thread. An isolation thread (a
-   * sub-agent) holds its own session, undefined while it is new; any other
-   * thread shares the topic's. The thread's type decides, as it does for the
-   * writes ({@link bindIsolationThreadSession}): a message the user sends in a
-   * sub-agent's thread later is an ordinary run, and still resumes what that
-   * sub-agent started.
-   */
+  /** Only isolation threads have an independent ordinary session. */
   async getThreadResumeSessionId(threadId: string, topicId: string): Promise<string | undefined> {
     const thread = await new ThreadModel(this.db, this.userId, this.workspaceId).findById(threadId);
     if (thread?.type === ThreadType.Isolation) return thread.metadata?.heteroSessionId;
     return this.getHeterogeneousResumeSessionId(topicId);
   }
 
-  /**
-   * Look up the persisted CLI session id for a topic so the orchestrator
-   * (phase 3 cloud sandbox) can pass `--resume <sessionId>` to the next
-   * `lh hetero exec` spawn. Returns undefined when no prior run completed
-   * on this topic — caller should spawn fresh.
-   *
-   * Reads the same `topic.metadata.heteroSessionId` the desktop renderer
-   * writes, so resume state is shared between desktop and cloud paths.
-   */
+  /** Ordinary desktop/cloud binding only. Private Codex resume requires a fresh policy check. */
   async getHeterogeneousResumeSessionId(topicId: string): Promise<string | undefined> {
     const topic = await this.topicModel.findById(topicId);
     return topic?.metadata?.heteroSessionId;

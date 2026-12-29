@@ -133,6 +133,7 @@ vi.mock('@/server/services/connector/feishuCli', () => ({
 vi.mock('@/server/services/toolExecution/preprocessLhCommand', () => ({
   buildDeviceLhEnv: mocks.buildDeviceLhEnv,
   isLhCommand: mocks.isLhCommand,
+  mintDeviceRunJwt: vi.fn(),
   preprocessLhCommand: mocks.preprocessLhCommand,
   signDeviceRunToken: mocks.signDeviceRunToken,
 }));

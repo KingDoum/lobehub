@@ -382,10 +382,9 @@ export const cancelSubAgentThreadRun = async (
   const backgroundCalls = (
     await deps.messageModel.listBackgroundSubAgentCalls({ scope: 'running', topicId })
   ).filter((call) => call.state.threadId === threadId);
-  const suppressed = await deps.messageModel.claimBackgroundSubAgentDelivery(
+  const suppressed = await deps.messageModel.suppressBackgroundSubAgentDelivery(
     backgroundCalls.map((call) => call.id),
     new Date().toISOString(),
-    { suppressedByCancel: true },
   );
   // Only hands back this cancel's own claims: the run's completion releases
   // them too when it still records an answer (see `completeSubAgentBridge`).

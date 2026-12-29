@@ -262,6 +262,7 @@ export class BriefService {
     // Its failure must not undo the user's answer, which is already written.
     try {
       await onBriefResolved({
+        db: this.db,
         action: options?.action,
         brief,
         comment: options?.comment,

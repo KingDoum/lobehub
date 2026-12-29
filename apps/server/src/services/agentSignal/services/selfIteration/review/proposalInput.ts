@@ -112,7 +112,7 @@ const buildInvalidActionsMessage = ({
           `Top-level fields ${missingTopLevelFields.join(', ')} are missing; they belong beside actions, not inside it.`,
         ]
       : []),
-    `Each action needs actionType (${EXPECTED_ACTION_TYPES}). Resend the whole call with corrected arguments.`,
+    `Each action needs actionType (${EXPECTED_ACTION_TYPES}). Keep rationale inside the action object. Retry once with corrected arguments. If already retried, stop and report the failure.`,
   ].join(' ');
 };
 

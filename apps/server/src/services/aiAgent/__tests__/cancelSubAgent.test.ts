@@ -25,7 +25,7 @@ describe('cancelSubAgentThreadRun', () => {
 
   beforeEach(() => {
     messageModel = {
-      claimBackgroundSubAgentDelivery: vi.fn(async (ids: string[]) => ids),
+      suppressBackgroundSubAgentDelivery: vi.fn(async (ids: string[]) => ids),
       findMessagePlugin: vi.fn(async (id: string) =>
         id === 'placeholder-1' ? callSubAgentPlugin : { ...callSubAgentPlugin, state: {} },
       ),
@@ -93,16 +93,15 @@ describe('cancelSubAgentThreadRun', () => {
       scope: 'running',
       topicId: 'topic-1',
     });
-    expect(messageModel.claimBackgroundSubAgentDelivery).toHaveBeenCalledWith(
+    expect(messageModel.suppressBackgroundSubAgentDelivery).toHaveBeenCalledWith(
       ['bg-call-1'],
       expect.any(String),
-      { suppressedByCancel: true },
     );
     // The claim must land before the stop: the interrupted run's completion
     // delivers whatever is still unclaimed.
-    expect(messageModel.claimBackgroundSubAgentDelivery.mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(deps.interruptTask).mock.invocationCallOrder[0],
-    );
+    expect(
+      messageModel.suppressBackgroundSubAgentDelivery.mock.invocationCallOrder[0],
+    ).toBeLessThan(vi.mocked(deps.interruptTask).mock.invocationCallOrder[0]);
     expect(messageModel.releaseCancelSuppressedDelivery).not.toHaveBeenCalled();
     expect(result.status).toBe('cancelled');
   });
@@ -179,7 +178,7 @@ describe('cancelSubAgentThreadRun', () => {
     const result = await cancelSubAgentThreadRun(deps, params);
 
     expect(deps.interruptTask).not.toHaveBeenCalled();
-    expect(messageModel.claimBackgroundSubAgentDelivery).not.toHaveBeenCalled();
+    expect(messageModel.suppressBackgroundSubAgentDelivery).not.toHaveBeenCalled();
     expect(result).toEqual({
       operationId: 'sub-op-1',
       status: 'not_running',

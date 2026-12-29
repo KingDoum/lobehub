@@ -4,6 +4,16 @@ import type { NewNotification, NewNotificationDelivery } from '../schemas/notifi
 import { notificationDeliveries, notifications } from '../schemas/notification';
 import type { LobeChatDatabase } from '../type';
 
+const preserveLegacyProposalStatus = sql`
+  CASE
+    WHEN ${notifications.type} = 'channel_proposal'
+      AND ${notifications.metadata}->>'channelProposalStatus' IS NULL
+    THEN coalesce(${notifications.metadata}, '{}'::jsonb) ||
+      '{"channelProposalStatus":"pending"}'::jsonb
+    ELSE ${notifications.metadata}
+  END
+`;
+
 export interface NotificationModelOptions {
   /**
    * Inbox context scope. `null` = personal mode (only rows with
@@ -185,14 +195,14 @@ export class NotificationModel {
   async archive(id: string) {
     return this.db
       .update(notifications)
-      .set({ isArchived: true, updatedAt: new Date() })
-      .where(and(eq(notifications.id, id), ...this.scope()));
+      .set({ isArchived: true, metadata: preserveLegacyProposalStatus, updatedAt: new Date() })
+      .where(and(eq(notifications.id, id), eq(notifications.isArchived, false), ...this.scope()));
   }
 
   async archiveAll() {
     return this.db
       .update(notifications)
-      .set({ isArchived: true, updatedAt: new Date() })
+      .set({ isArchived: true, metadata: preserveLegacyProposalStatus, updatedAt: new Date() })
       .where(and(...this.scope(), eq(notifications.isArchived, false)));
   }
 

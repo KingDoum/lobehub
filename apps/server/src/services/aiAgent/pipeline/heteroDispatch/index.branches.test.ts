@@ -6,8 +6,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveDeviceDispatchError } from '../../helpers/deviceDispatchError';
 import { humanizeHeteroDispatchError } from '../../helpers/heteroErrors';
 import type { ExecRunContext } from '../../types';
-import type { HeteroDispatchDeps, HeteroDispatchInput } from '.';
+import type { HeteroDispatchDeps } from '.';
 import { dispatchHeteroAgent } from '.';
+import { createCtx,createInput } from './dispatchFixtures';
 
 const NOT_BOUND = { errorType: 'DeviceNotBound', message: 'No bound device for hetero agent' };
 const DENIED = { errorType: 'DeviceAccessDenied', message: 'Device access denied' };
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   dispatchAgentRun: vi.fn(),
   isChannelEnabled: vi.fn(),
   executeToolCall: vi.fn(),
+  lifecycleMergeMetadata: vi.fn(),
   mergeOperationMetadata: vi.fn(),
   finalizeHeteroDispatchError: vi.fn(),
   planDeviceRun: vi.fn(),
@@ -42,6 +44,7 @@ vi.mock('@/server/services/agentRuntime/CompletionLifecycle', () => ({
   CompletionLifecycle: vi.fn().mockImplementation(function () {
     return {
       completeOperation: mocks.completeOperation,
+      mergeMetadata: mocks.lifecycleMergeMetadata,
       recordStart: mocks.recordStart,
       waitForVerifyPlan: mocks.waitForVerifyPlan,
     };
@@ -150,6 +153,7 @@ const createDeps = (overrides: Partial<HeteroDispatchDeps> = {}) => {
     db: {} as any,
     getMarketService: vi.fn().mockRejectedValue(new Error('market unavailable')),
     messageModel: {
+      listUnconsumedBackgroundSubAgentCallbackIds: vi.fn().mockResolvedValue([]),
       query: vi.fn().mockResolvedValue([]),
       updateMetadata: vi.fn().mockResolvedValue(undefined),
     } as any,
@@ -161,39 +165,6 @@ const createDeps = (overrides: Partial<HeteroDispatchDeps> = {}) => {
   } satisfies HeteroDispatchDeps;
   return { deps, topicModel };
 };
-
-const createCtx = (
-  agencyConfig: Record<string, unknown>,
-  overrides: Partial<ExecRunContext> = {},
-): ExecRunContext =>
-  ({
-    agentConfig: { agencyConfig, id: 'agent-1', userId: 'author-1' },
-    assistantMessageId: 'asst-1',
-    canUseDevice: true,
-    deviceAccessReason: 'owner',
-    model: 'model',
-    parentMessageId: 'parent-1',
-    persistAgentId: 'agent-1',
-    prompt: 'hello',
-    provider: 'provider',
-    resolvedAgentId: 'agent-1',
-    runFacts: {} as any,
-    topicId: 'topic-1',
-    userMessageId: 'user-msg-1',
-    ...overrides,
-  }) as ExecRunContext;
-
-const createInput = (
-  heteroType: HeteroDispatchInput['heteroType'],
-  overrides: Partial<HeteroDispatchInput> = {},
-): HeteroDispatchInput => ({
-  canManageAgent: true,
-  heteroType,
-  isPublicWorkspaceAgent: false,
-  runAttachments: { audioList: [], fileList: [], imageList: [], videoList: [] },
-  selfMessageIds: new Set(),
-  ...overrides,
-});
 
 const errorResult = (fields: Record<string, unknown>) => ({
   agentId: 'agent-1',
@@ -222,6 +193,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.isChannelEnabled.mockResolvedValue(false);
   mocks.recordStart.mockResolvedValue(true);
+  mocks.lifecycleMergeMetadata.mockResolvedValue(true);
   mocks.waitForVerifyPlan.mockResolvedValue(undefined);
   mocks.signHeteroOperationJWT.mockResolvedValue('op-jwt');
   mocks.signUserJWT.mockResolvedValue('user-jwt');
@@ -454,6 +426,9 @@ describe('dispatchHeteroAgent — external agents', () => {
 
   it('dispatches runHeteroTask to the bound device under the author principal', async () => {
     const { deps, topicModel } = createDeps({ workspaceId: 'ws-1' });
+    deps.messageModel.listUnconsumedBackgroundSubAgentCallbackIds.mockResolvedValue([
+      'subagent-cb-1',
+    ]);
 
     const result = await dispatchHeteroAgent(
       deps,
@@ -486,6 +461,13 @@ describe('dispatchHeteroAgent — external agents', () => {
         capabilities: ['agent:notify'],
         deviceId: 'dev-1',
         operationId: result.operationId,
+      }),
+    );
+    expect(mocks.recordStart).toHaveBeenCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          backgroundSubAgentCallbackIds: ['subagent-cb-1'],
+        }),
       }),
     );
     expect(topicModel.updateMetadata).toHaveBeenCalledWith(

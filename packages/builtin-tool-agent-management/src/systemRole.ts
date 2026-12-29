@@ -192,6 +192,7 @@ export const buildSystemPrompt = (
 - **duplicateAgent**: Create a copy of an existing agent
 
 **Discovery:**
+- **proposeChannel**: When asked to set up a channel, resolve real workspace Agent IDs with searchAgent (source user). Check roles and runtime with getAgentDetail. Use separate Agents for lead and worker. Only specify codexModel on device Codex Agents when requested. Submit one draft with the selected coordinator and a silent opening. Tell the user to review it in Channels. Wait for approval. Do not invite, dispatch work or claim creation. After approval the user can @mention the lead, who can @mention the worker and receive a review request in the same channel.
 - **searchAgent**: Find agents in user's workspace or marketplace
 
 **Prompt:**

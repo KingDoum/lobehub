@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { useGlobalStore } from '@/store/global';
 import { initialState } from '@/store/global/initialState';
 
+import home from '../../../../packages/locales/src/default/home';
 import {
   HOME_CUSTOMIZE_DEFAULTS,
   HOME_DEFAULTS_VERSION,
@@ -14,6 +15,7 @@ import {
   isHomeWidgetHidden,
   isUntouchedHomeDefault,
   isWidgetSectionVisible,
+  migrateHomeCustomization,
   resolveHomePreset,
 } from './config';
 import { clampHomeCount, toggleHiddenWidget, useHomeCustomization } from './useHomeCustomization';
@@ -131,6 +133,12 @@ describe('isHomeMinimalLayout', () => {
 });
 
 describe('HOME_WIDGET_GROUPS', () => {
+  it('provides a label for every customization switch', () => {
+    for (const key of HOME_WIDGET_GROUPS.flatMap((group) => group.widgets)) {
+      expect(home).toHaveProperty([`dashboard.customize.widget.${key}`]);
+    }
+  });
+
   const grouped = HOME_WIDGET_GROUPS.flatMap((group) => group.widgets);
 
   it('gives every widget exactly one group, so none can fall out of the panel', () => {
@@ -144,7 +152,7 @@ describe('HOME_WIDGET_GROUPS', () => {
   // panel now lies.
   it.each([
     ['agent', ['unread', 'needsYou', 'running', 'recents']],
-    ['rail', ['goals', 'news', 'usage', 'suggestions']],
+    ['rail', ['pendingDecisions', 'autonomy', 'goals', 'news', 'usage', 'suggestions']],
   ])('groups %s by where those sections render on Home', (key, widgets) => {
     expect(HOME_WIDGET_GROUPS.find((group) => group.key === key)?.widgets).toEqual(widgets);
   });
@@ -222,6 +230,19 @@ describe('useHomeCustomization marks the page as customized', () => {
     expect(homeCustomized()).toBe(true);
   });
 
+  it('opts into idle history without changing either widget and clears it on reset', () => {
+    const { result } = renderHook(() => useHomeCustomization());
+    act(() => result.current.applyPreset('full'));
+    expect(result.current.showExecutionHistory).toBe(false);
+    act(() => result.current.toggleExecutionHistory());
+    act(() => result.current.toggleWidget('pendingDecisions'));
+    expect(result.current.showExecutionHistory).toBe(true);
+    expect(result.current.isWidgetHidden('autonomy')).toBe(false);
+    expect(result.current.isWidgetHidden('pendingDecisions')).toBe(true);
+    act(() => result.current.reset());
+    expect(result.current.showExecutionHistory).toBe(false);
+  });
+
   it('clears the mark on Reset, so the page follows the defaults again', () => {
     const { result } = renderHook(() => useHomeCustomization());
 
@@ -266,7 +287,16 @@ describe('isUntouchedHomeDefault', () => {
   it('reads a version 1 status by the portrait-less Minimal defaults, in any stored order', () => {
     expect(
       isUntouchedHomeDefault({
-        hiddenHomeWidgets: [...HOME_WIDGET_KEYS].reverse(),
+        hiddenHomeWidgets: [
+          'goals',
+          'needsYou',
+          'unread',
+          'running',
+          'news',
+          'usage',
+          'suggestions',
+          'recents',
+        ].reverse(),
         homeDefaultsVersion: 1,
         homeRecentsCount: 5,
         showHomePortrait: false,
@@ -288,4 +318,14 @@ describe('isUntouchedHomeDefault', () => {
   it('treats a version it does not know as a choice', () => {
     expect(isUntouchedHomeDefault({ homeDefaultsVersion: 99 })).toBe(false);
   });
+});
+
+it('preserves a previously minimized dashboard and allows enabling only autonomy afterwards', () => {
+  const oldHidden = HOME_WIDGET_KEYS.filter((key) => key !== 'autonomy');
+  const old = { homeCustomized: true, homeDefaultsVersion: 3, hiddenHomeWidgets: oldHidden };
+  const migrated = migrateHomeCustomization(old);
+  expect(isHomeMinimalLayout(migrated.hiddenHomeWidgets)).toBe(true);
+  expect(
+    migrateHomeCustomization({ ...migrated, hiddenHomeWidgets: oldHidden }).hiddenHomeWidgets,
+  ).toEqual(oldHidden);
 });

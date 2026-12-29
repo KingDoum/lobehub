@@ -4,10 +4,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { optimizeDeps, resolveConfig } from 'vite';
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
+import { build, optimizeDeps, resolveConfig } from 'vite';
 import { expect, it } from 'vitest';
 
-import { sharedOptimizeDeps } from './sharedRendererConfig';
+import { sharedOptimizeDeps, sharedRendererPlugins } from './sharedRendererConfig';
 
 it('initializes CJK markdown after pre-bundling with its own mdast version', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'markdown-prebundle-'));
@@ -59,4 +61,50 @@ export const createProcessor = () => unified().use(remarkCjkFriendly).freeze();`
   } finally {
     await rm(root, { force: true, recursive: true });
   }
+});
+
+it('renders mobile UI Markdown when the bundled serializer lacks the attention API', async () => {
+  const root = path.resolve(import.meta.dirname, '../..');
+  const entry = path.join(root, 'node_modules/@lobehub/ui/es/hooks/useMarkdown/fixture.mjs');
+  const output = await build({
+    build: { lib: { entry, formats: ['es'] }, write: false },
+    configFile: false,
+    logLevel: 'silent',
+    plugins: [
+      ...sharedRendererPlugins({ platform: 'mobile' })
+        .flat(Number.POSITIVE_INFINITY)
+        .filter(
+          (plugin) =>
+            plugin &&
+            typeof plugin === 'object' &&
+            'name' in plugin &&
+            plugin.name === 'lobe-ui-cjk-parse-only',
+        ),
+      {
+        name: 'markdown-fixture',
+        resolveId(id) {
+          return id === entry ? entry : null;
+        },
+        load(id) {
+          if (id === entry)
+            return `import plugin from 'remark-cjk-friendly'; export default plugin;`;
+        },
+      },
+    ],
+    resolve: {
+      alias: {
+        'mdast-util-to-markdown': path.join(root, 'node_modules/mdast-util-to-markdown/index.js'),
+      },
+    },
+    root,
+  });
+  const { default: plugin } = await import(
+    /* @vite-ignore */ `data:text/javascript;base64,${Buffer.from([output].flat()[0].output[0].code).toString('base64')}`
+  );
+  const processor = unified().use(remarkParse).use(plugin);
+  expect(processor.parse('hello').children).toHaveLength(1);
+  expect(processor.parse('中文**加粗**测试').children[0]).toMatchObject({
+    children: [{ type: 'text' }, { type: 'strong' }, { type: 'text' }],
+  });
+  expect(processor.data()).not.toHaveProperty('toMarkdownExtensions');
 });

@@ -35,9 +35,36 @@ describe('chunk-load error listeners', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
     sessionStorage.clear();
     toastError.mockClear();
     reload.mockClear();
+  });
+
+  it('waits for connectivity and reloads only once across offline chunk failures', () => {
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    dispatchPreloadError(new Error('Failed to fetch dynamically imported module'));
+    dispatchRejection(new Error('Loading chunk 2 failed'));
+    expect(reload).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+    online.mockReturnValue(true);
+    window.dispatchEvent(new Event('online'));
+    window.dispatchEvent(new Event('online'));
+    expect(reload).toHaveBeenCalledOnce();
+    expect(sessionStorage.getItem('lobe-chunk-reload')).toBe('1');
+  });
+
+  it('rechecks connectivity when a delayed reload fires', () => {
+    vi.useFakeTimers();
+    sessionStorage.setItem('lobe-chunk-reload', '1');
+    dispatchPreloadError(new Error('Loading chunk 3 failed'));
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    vi.advanceTimersByTime(5000);
+    expect(reload).not.toHaveBeenCalled();
+    online.mockReturnValue(true);
+    window.dispatchEvent(new Event('online'));
+    expect(reload).toHaveBeenCalledOnce();
   });
 
   it('keeps vite:preloadError default so the preload helper rethrows to React.lazy', () => {

@@ -35,6 +35,9 @@ describe('agent signal nightly review prompt', () => {
   it('documents the structured self-review signal boundary', () => {
     const [system] = createAgentSignalNightlyReviewMessages({ selfReviewSignals: [] });
 
+    expect(system.content).toContain('maintenance and context cost');
+    expect(system.content).toContain('expertise extraction');
+    expect(system.content).not.toContain('do not return noop');
     expect(system.content).toContain('Start from selfReviewSignals');
     expect(system.content).toContain('proposalActivity');
     expect(system.content).toContain('Do not re-judge satisfaction');
@@ -85,7 +88,7 @@ describe('agent signal nightly review prompt', () => {
       'Do not use old proposal content as the only evidence for a mutation',
     );
     expect(system.content).toContain(
-      'Broad in-document rewrites can be auto-applied when they preserve resource identity',
+      'Broad in-document rewrites can be auto-applied only for non-conflicting changes',
     );
     expect(system.content).toContain(
       'value.bodyMarkdown must contain the complete replacement Markdown body',

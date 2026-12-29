@@ -1,7 +1,7 @@
 const path = require('node:path');
 const { app } = require('electron');
 
-const DOWNLOAD_URL = 'https://lobehub.com/downloads';
+const DOWNLOAD_URL = require('../package.json').downloadUrl || 'https://lobehub.com/downloads';
 
 // resolveCore counts every launch as a boot attempt; a secondary instance exits without ever
 // marking the core healthy, so it must leave before touching OTA state. Packaged only: dev

@@ -17,7 +17,7 @@ export interface ToolRuleDeviceFacts {
 export interface ToolRuleDeviceAccess {
   /** The run's access policy allows a device at all (external senders do not). */
   canUseDevice: boolean;
-  /** The run is committed to one device (routed, or bound but offline). */
+  /** The run has no device decision left; a switchable routed plan is not locked. */
   deviceLocked: boolean;
 }
 

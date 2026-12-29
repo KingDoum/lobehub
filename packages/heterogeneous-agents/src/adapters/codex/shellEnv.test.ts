@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildCodexLobeHubContextArgs,
+  buildCodexMcpConfigArgs,
+  CODEX_LOBEHUB_MCP_URL_ENV,
   createCodexJwtFile,
   LOBEHUB_JWT_FILE_ENV,
   refreshCodexJwtFiles,
@@ -67,6 +69,19 @@ describe('buildCodexLobeHubContextArgs', () => {
 
   it('returns nothing outside a LobeHub run', () => {
     expect(buildCodexLobeHubContextArgs({ PATH: '/usr/bin' })).toEqual([]);
+  });
+
+  it('mounts lobe_cc as a request-scoped MCP server without persisting it in user config', () => {
+    const url = 'http://127.0.0.1:4311/mcp?op=op_1';
+
+    expect(buildCodexMcpConfigArgs(url)).toEqual([
+      '-c',
+      `mcp_servers.lobe_cc.url=${JSON.stringify(url)}`,
+    ]);
+    expect(buildCodexLobeHubContextArgs({ [CODEX_LOBEHUB_MCP_URL_ENV]: url })).toEqual([
+      '-c',
+      `mcp_servers.lobe_cc.url=${JSON.stringify(url)}`,
+    ]);
   });
 });
 

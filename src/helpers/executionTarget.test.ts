@@ -1172,6 +1172,45 @@ describe('isDeviceLockedPlan', () => {
   });
 });
 
+describe('switchable execution plans', () => {
+  const base = {
+    agencyConfig: cfg({ executionTarget: 'auto' }),
+    clientExecutionAvailable: true,
+    onlineDeviceIds: ['nas', 'work'],
+  };
+
+  it('marks an unpinned native auto plan as switchable', () => {
+    expect(
+      resolveExecutionPlan({ ...base, allowDeviceSwitching: true, sourceDeviceId: 'nas' }),
+    ).toEqual({
+      deviceId: 'nas',
+      deviceSwitching: 'allowed',
+      kind: 'device',
+      target: 'auto',
+    });
+  });
+
+  it('does not open switching for an explicit device request or fixed policy', () => {
+    expect(
+      resolveExecutionPlan({
+        ...base,
+        allowDeviceSwitching: true,
+        requestedDeviceId: 'work',
+      }),
+    ).not.toHaveProperty('deviceSwitching');
+    expect(
+      resolveExecutionPlan({
+        ...base,
+        agencyConfig: cfg({
+          executionTarget: 'auto',
+          executionTargetSelectionPolicy: 'fixed',
+        }),
+        allowDeviceSwitching: true,
+      }),
+    ).not.toHaveProperty('deviceSwitching');
+  });
+});
+
 describe('isLocalSandboxEnabled', () => {
   it('fences a local run that opted in', () => {
     expect(

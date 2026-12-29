@@ -59,20 +59,24 @@ export const executionTargetToRuntimeMode = (target: DeviceExecutionTarget): Run
 export const isDeviceCapablePlan = (plan: ExecutionPlan): boolean =>
   plan.kind === 'device' || plan.kind === 'device-unrouted' || plan.kind === 'device-wakeable';
 
+/** Whether this native run may choose another device at a later model step. */
+export const isDeviceSwitchablePlan = (plan: ExecutionPlan): boolean =>
+  isDeviceCapablePlan(plan) && plan.deviceSwitching === 'allowed';
+
 /**
- * The run is committed to ONE device: either already routed (`device`, which
- * includes the opt-in `auto` single-online activation), bound to a managed
- * cloud device that is starting (`device-wakeable`), or locked to an explicit
- * binding that is currently offline (`bound-device-offline` waits for that
- * machine rather than hopping elsewhere). A locked run has no device
- * decision left, so the remote-device picker must not exist for it — not even
- * as an activator-discoverable manifest, since explicit activation bypasses
- * the rule-layer gates.
+ * The run has no device decision left. A routed switchable run keeps its
+ * picker so the model can choose a later target. A waking managed device is
+ * still locked because silently moving while it starts would execute on the
+ * wrong machine; legacy and explicitly bound runs remain locked as before.
  */
-export const isDeviceLockedPlan = (plan: ExecutionPlan): boolean =>
-  plan.kind === 'device' ||
-  plan.kind === 'device-wakeable' ||
-  (plan.kind === 'device-unrouted' && plan.reason === 'bound-device-offline');
+export const isDeviceLockedPlan = (plan: ExecutionPlan): boolean => {
+  if (isDeviceSwitchablePlan(plan)) return plan.kind === 'device-wakeable';
+  return (
+    plan.kind === 'device' ||
+    plan.kind === 'device-wakeable' ||
+    (plan.kind === 'device-unrouted' && plan.reason === 'bound-device-offline')
+  );
+};
 
 /**
  * What the model is told when it reaches for the remote-device picker on a

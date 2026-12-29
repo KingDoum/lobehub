@@ -1,19 +1,44 @@
-export interface ProjectDefaultChannelState {
-  /** The channel the project's conversation happens in; `undefined` when it has none to offer. */
-  channelId?: string;
-  /** Whether anyone has written in it yet. */
-  hasMessages: boolean;
-  /** Not known yet: the caller waits instead of showing a home it may replace. */
-  loading: boolean;
-}
+import type { ChannelListItem } from '@lobechat/types';
 
-const NONE: ProjectDefaultChannelState = { hasMessages: false, loading: false };
+import { useChannelsEnabled } from '@/hooks/useChannelsEnabled';
+import { channelActions, channelSelectors, useChannelStore } from '@/store/channel';
 
-/**
- * The default channel of a project, when its main agent answers there. The default has none, so a
- * project's home starts topics.
- */
-export const useProjectDefaultChannel = (
-  _projectId: string,
-  _mainAgentId: string,
-): ProjectDefaultChannelState => NONE;
+export const projectDefaultChannel = (
+  channels:
+    | Pick<
+        ChannelListItem,
+        | 'id'
+        | 'status'
+        | 'agentIds'
+        | 'hidden'
+        | 'joined'
+        | 'projectDefault'
+        | 'projectId'
+        | 'lastMessage'
+      >[]
+    | undefined,
+  projectId: string,
+  mainAgentId: string,
+) =>
+  channels?.find(
+    (c) =>
+      c.projectId === projectId &&
+      c.projectDefault &&
+      !c.hidden &&
+      c.joined !== false &&
+      c.status === 'active' &&
+      c.agentIds?.includes(mainAgentId),
+  );
+
+export const useProjectDefaultChannel = (projectId: string, mainAgentId: string) => {
+  const enabled = useChannelsEnabled() && !!projectId && !!mainAgentId;
+  const sync = channelActions.useFetchList(enabled);
+  const channels = useChannelStore(channelSelectors.list);
+  const channel =
+    enabled && !sync.error ? projectDefaultChannel(channels, projectId, mainAgentId) : undefined;
+  return {
+    channelId: channel?.id,
+    hasMessages: !!channel?.lastMessage,
+    loading: enabled && !channels && !sync.error,
+  };
+};

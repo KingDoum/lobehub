@@ -105,7 +105,10 @@ const diagnosticsBundleMock = vi.hoisted(() => ({
   })),
 }));
 vi.mock('@/modules/diagnostics/bundle', () => diagnosticsBundleMock);
-vi.mock('@/modules/updater/configs', () => ({ BUILD_CHANNEL: 'stable' }));
+vi.mock('@/modules/updater/configs', () => ({
+  AUTO_UPDATE_DISABLED: false,
+  BUILD_CHANNEL: 'stable',
+}));
 
 const remoteDebuggingMock = vi.hoisted(() => ({
   REMOTE_DEBUGGING_PORT: 9222,

@@ -26,7 +26,7 @@ export function isChunkLoadError(error: unknown): boolean {
 const RELOAD_KEY = 'lobe-chunk-reload';
 
 const notifiedErrors = new WeakSet<object>();
-let reloadScheduled = false;
+let reloadTimer: number | undefined;
 
 // One failed import() surfaces several times — `vite:preloadError`, then the
 // rethrown `unhandledrejection`, then the router ErrorBoundary render — all
@@ -39,11 +39,30 @@ function isAlreadyNotified(error: unknown): boolean {
   return false;
 }
 
+// An offline navigation replaces the running app with a browser error page.
+// Reuse one listener even when several lazy imports fail together.
+function reloadWhenOnline() {
+  window.clearTimeout(reloadTimer);
+  reloadTimer = undefined;
+  if (!navigator.onLine) {
+    window.addEventListener('online', reloadWhenOnline, { once: true });
+    return;
+  }
+  window.removeEventListener('online', reloadWhenOnline);
+  sessionStorage.setItem(RELOAD_KEY, '1');
+  window.location.reload();
+}
+
 /**
  * Reload immediately on the first chunk error, then delay subsequent attempts.
  */
 export function notifyChunkError(error?: unknown): void {
   if (isAlreadyNotified(error)) return;
+
+  if (!navigator.onLine) {
+    reloadWhenOnline();
+    return;
+  }
 
   // Persist the first attempt so subsequent failures show the update toast
   // for five seconds before retrying the reload.
@@ -52,13 +71,11 @@ export function notifyChunkError(error?: unknown): void {
       description: 'There is a new version for the web app. Refresh the page to update',
       id: 'lobe-chunk-error',
     });
-    if (!reloadScheduled) {
-      reloadScheduled = true;
-      window.setTimeout(() => window.location.reload(), 5000);
+    if (reloadTimer === undefined) {
+      reloadTimer = window.setTimeout(reloadWhenOnline, 5000);
     }
     return;
   }
 
-  sessionStorage.setItem(RELOAD_KEY, '1');
-  window.location.reload();
+  reloadWhenOnline();
 }

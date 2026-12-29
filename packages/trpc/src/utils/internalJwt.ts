@@ -44,6 +44,7 @@ export type HeteroOperationCapability =
    */
   | 'channel:owner'
   | 'channel:post'
+  | 'channel:delegated'
   | 'channel:read'
   | 'goal:manage'
   | 'hetero:finish'
@@ -190,6 +191,7 @@ export const validateHeteroOperationClaims = (
         'caller:act',
         'channel:message',
         'channel:post',
+        'channel:delegated',
         'channel:read',
         'goal:manage',
         'model:invoke',

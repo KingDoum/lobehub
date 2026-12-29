@@ -5,6 +5,7 @@ import { SidebarTabKey } from '@/store/global/initialState';
 
 const MOBILE_NAV_ROUTES = new Set([
   '/',
+  '/channels',
   '/marketplace',
   '/marketplace/agent',
   '/marketplace/connector',

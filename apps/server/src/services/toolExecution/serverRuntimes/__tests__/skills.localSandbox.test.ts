@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => {
       return sandboxService;
     }),
     executeToolCall: vi.fn(),
+    mintDeviceRunJwt: vi.fn(),
     fileService: {
       getFullFileUrl: vi.fn(),
     },

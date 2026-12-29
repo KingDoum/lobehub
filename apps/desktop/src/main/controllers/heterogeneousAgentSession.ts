@@ -170,6 +170,11 @@ export interface AgentSession {
   hostedProviderBinding?: HostedProviderBinding;
   /** Open input of a live CLI run (Claude Code). */
   liveInput?: ClaudeCodeLiveInput;
+  /**
+   * Whether this Codex conversation may contain text obtained through personal-memory tools.
+   * Dropping access must retire the native conversation so that text cannot remain in model context.
+   */
+  memoryContextMayBeExposed?: boolean;
   model?: string;
   modelSource?: string;
   modelVerificationLastAttemptAt?: number;
@@ -219,6 +224,8 @@ export interface AgentSession {
 /** Serialized trace writes for one desktop CLI run. */
 export interface CliTraceSession {
   dir: string;
+  /** The run offered personal memory, so transcript-bearing trace files must stay empty. */
+  redactContent: boolean;
   writeQueue: Promise<void>;
 }
 

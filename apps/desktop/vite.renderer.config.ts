@@ -270,6 +270,9 @@ export const createRendererConfig = ({ extendsOutput = false, inputs }: Renderer
       },
       define: {
         ...sharedRendererDefine({ isElectron: true, isMobile: false }),
+        'process.env.NEXT_PUBLIC_DESKTOP_REMOTE_SERVER_URL': JSON.stringify(
+          process.env.DESKTOP_REMOTE_SERVER_URL || process.env.NEXT_PUBLIC_DESKTOP_REMOTE_SERVER_URL,
+        ),
         __MAIN_VERSION__: JSON.stringify(desktopPackageJson.version),
       },
       envDir: __dirname,

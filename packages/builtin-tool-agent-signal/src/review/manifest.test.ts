@@ -34,6 +34,11 @@ describe('agentSignalReviewManifest', () => {
     for (const name of new Set(mentioned)) expect(names).toContain(name);
   });
 
+  it('limits proposal creation across argument changes without limiting evidence reads', () => {
+    const budgeted = agentSignalReviewManifest.api.filter((api) => api.maxCallsPerOperation);
+    expect(budgeted).toMatchObject([{ maxCallsPerOperation: 3, name: 'createSelfReviewProposal' }]);
+  });
+
   it('every tool api declares an object parameter schema with a description', () => {
     for (const api of agentSignalReviewManifest.api) {
       expect(api.parameters).toMatchObject({ type: 'object' });

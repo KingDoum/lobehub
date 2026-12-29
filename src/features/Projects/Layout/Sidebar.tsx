@@ -72,14 +72,12 @@ const ProjectSidebarContent = memo(() => {
       header={header}
       body={
         <Flexbox gap={1} paddingInline={4}>
-          {startsTopics && (
-            <NavItem
-              active={pathname === projectHomePath}
-              icon={HouseIcon}
-              title={t('sections.home')}
-              onClick={() => navigate(projectHomePath)}
-            />
-          )}
+          <NavItem
+            active={pathname === projectHomePath}
+            icon={HouseIcon}
+            title={t('sections.home')}
+            onClick={() => navigate(`${projectHomePath}?view=home`)}
+          />
           {/* Goals and scheduled tasks are tabs of the task page, so one entry covers all three. */}
           <NavItem
             active={pathname === projectTasksPath || pathname === projectGoalsPath}

@@ -53,6 +53,8 @@ export interface HeteroInflightRun {
   expired?: boolean;
   /** Desktop IPC session id (`AgentSession.sessionId`). */
   ipcSessionId: string;
+  /** A personal-memory turn may not persist its native session id for later replay. */
+  memoryContextMayBeExposed?: boolean;
   operationId: string;
   pid?: number;
   /**
@@ -128,7 +130,12 @@ export class HeteroInflightRunRegistry {
     const runs = this.list();
     const index = runs.findIndex((item) => item.ipcSessionId === ipcSessionId);
     if (index < 0) return;
-    runs[index] = { ...runs[index], ...update };
+    let safeUpdate = update;
+    if (runs[index].memoryContextMayBeExposed && 'agentSessionId' in update) {
+      const { agentSessionId: _, ...rest } = update;
+      safeUpdate = rest;
+    }
+    runs[index] = { ...runs[index], ...safeUpdate };
     this.write(runs);
   }
 

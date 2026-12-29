@@ -3,6 +3,10 @@ import debug from 'debug';
 
 import type { MessageModel } from '@/database/models/message';
 import type { LobeChatDatabase } from '@/database/type';
+import {
+  isDeviceApprovalIdentifier,
+  parseTrustedApprovalDeviceBinding,
+} from '@/server/modules/AgentRuntime/executors/resolveRunActiveDeviceId';
 
 import { hookDispatcher } from './hooks';
 
@@ -75,10 +79,47 @@ export class HumanInterventionHandler {
       return { newState: state, nextContext: undefined };
     }
 
+    const pendingToolCall = state.pendingToolsCalling?.find(
+      (tool: any) => tool.id === approvedToolCall.id,
+    );
+    let storedPlugin: any;
+    try {
+      storedPlugin = await this.readPlugin(toolMessageId);
+    } catch (error) {
+      log('failed to read the approved call snapshot: %O', error);
+      return { newState: state, nextContext: undefined };
+    }
+
+    if (storedPlugin?.toolCallId && storedPlugin.toolCallId !== approvedToolCall.id) {
+      log('blocked approval because the stored call does not match the approved tool call');
+      return { newState: state, nextContext: undefined };
+    }
+
+    const deviceBinding = parseTrustedApprovalDeviceBinding(storedPlugin?.state);
+    const isDeviceTool = [
+      storedPlugin?.identifier,
+      pendingToolCall?.identifier,
+      approvedToolCall.identifier,
+    ].some(isDeviceApprovalIdentifier);
+    if (
+      (isDeviceTool || state.binding?.device?.id || pendingToolCall?.deviceBinding) &&
+      !deviceBinding
+    ) {
+      log('blocked approval because no trusted device binding could be recovered');
+      return { newState: state, nextContext: undefined };
+    }
+
     await this.messageModel.updateMessagePlugin(toolMessageId, {
       intervention: { status: 'approved' },
     });
 
+    const approvedToolCallWithBinding = { ...approvedToolCall };
+    if (deviceBinding) {
+      approvedToolCallWithBinding.deviceBinding = deviceBinding;
+    } else {
+      // A caller-supplied copy is not an authoritative execution snapshot.
+      delete approvedToolCallWithBinding.deviceBinding;
+    }
     const newState = structuredClone(state);
     newState.lastModified = new Date().toISOString();
     newState.pendingToolsCalling = (state.pendingToolsCalling ?? []).filter(
@@ -106,7 +147,7 @@ export class HumanInterventionHandler {
       newState,
       nextContext: {
         payload: {
-          approvedToolCall,
+          approvedToolCall: approvedToolCallWithBinding,
           parentMessageId: toolMessageId,
           skipCreateToolMessage: true,
         },
@@ -228,15 +269,22 @@ export class HumanInterventionHandler {
     return { newState, nextContext: undefined };
   }
 
-  private async lookupToolCallId(toolMessageId: string): Promise<string | undefined> {
+  private async lookupPlugin(toolMessageId: string): Promise<any> {
     try {
-      const plugin = await this.serverDB.query.messagePlugins.findFirst({
-        where: (mp: any, { eq }: any) => eq(mp.id, toolMessageId),
-      });
-      return (plugin as any)?.toolCallId ?? undefined;
+      return await this.readPlugin(toolMessageId);
     } catch (error) {
       log('failed to look up tool plugin: %O', error);
       return undefined;
     }
+  }
+
+  private async readPlugin(toolMessageId: string): Promise<any> {
+    return this.serverDB.query.messagePlugins.findFirst({
+      where: (mp: any, { eq }: any) => eq(mp.id, toolMessageId),
+    });
+  }
+
+  private async lookupToolCallId(toolMessageId: string): Promise<string | undefined> {
+    return (await this.lookupPlugin(toolMessageId))?.toolCallId ?? undefined;
   }
 }

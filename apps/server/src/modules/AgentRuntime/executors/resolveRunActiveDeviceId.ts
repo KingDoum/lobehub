@@ -1,6 +1,35 @@
 import type { AgentState } from '@lobechat/agent-runtime';
+import { isDeviceToolIdentifier } from '@lobechat/mecha';
+import type { ChatToolPayload } from '@lobechat/types';
 
 import { isDeviceCapablePlan } from '@/helpers/executionTarget';
+
+export type TrustedApprovalDeviceBinding = NonNullable<ChatToolPayload['deviceBinding']> & {
+  deviceId: string;
+};
+
+export const isDeviceApprovalIdentifier = (identifier?: string): boolean =>
+  !!identifier && isDeviceToolIdentifier(identifier);
+
+export const parseTrustedApprovalDeviceBinding = (
+  state?: { deviceBinding?: unknown } | null,
+): TrustedApprovalDeviceBinding | undefined => {
+  const value = state?.deviceBinding;
+  if (!value || typeof value !== 'object') return;
+
+  const binding = value as Record<string, unknown>;
+  if (typeof binding.deviceId !== 'string' || !binding.deviceId.trim()) return;
+
+  return {
+    deviceId: binding.deviceId,
+    ...(binding.deviceScope === 'personal' || binding.deviceScope === 'workspace'
+      ? { deviceScope: binding.deviceScope }
+      : {}),
+    ...(typeof binding.workingDirectory === 'string'
+      ? { workingDirectory: binding.workingDirectory }
+      : {}),
+  };
+};
 
 /**
  * Single-track device gate shared by the run executors: the execution plan
@@ -36,3 +65,27 @@ export const runMayUseDevice = (state: Pick<AgentState, 'plan' | 'principal'>): 
 export const resolveRunActiveDeviceId = (
   state: Pick<AgentState, 'binding' | 'plan' | 'principal'>,
 ): string | undefined => (runMayUseDevice(state) ? state.binding?.device?.id : undefined);
+
+/** An approved call keeps its captured target even if the run has moved on. */
+export const resolveToolDeviceContext = (
+  state: Pick<AgentState, 'binding' | 'plan' | 'principal'>,
+  captured?: {
+    deviceId?: string;
+    deviceScope?: 'personal' | 'workspace';
+    workingDirectory?: string;
+  },
+) => {
+  if (captured) {
+    const allowed = runMayUseDevice(state);
+    return {
+      activeDeviceId: allowed ? captured.deviceId : undefined,
+      activeDeviceScope: allowed ? captured.deviceScope : undefined,
+      workingDirectory: allowed ? captured.workingDirectory : undefined,
+    };
+  }
+  return {
+    activeDeviceId: resolveRunActiveDeviceId(state),
+    activeDeviceScope: state.principal?.actor?.deviceScope,
+    workingDirectory: state.binding?.device?.systemInfo?.workingDirectory,
+  };
+};

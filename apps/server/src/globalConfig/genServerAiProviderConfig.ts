@@ -6,6 +6,8 @@ import { loadModels } from '@/business/client/model-bank/loadModels';
 import { getLLMConfig } from '@/envs/llm';
 import { extractEnabledModels, transformToAiModelList } from '@/utils/server/parseModels';
 
+import { getExtraImageModels } from './extraImageModels';
+
 export interface ProviderSpecificConfig {
   enabled?: boolean;
   enabledKey?: string;
@@ -66,14 +68,36 @@ export const genServerAiProvidersConfig = async (
         }),
       ]);
 
+      // P-19: append image cards declared through `LOBE_EXTRA_IMAGE_MODELS`. They are added to
+      // `serverModelLists` (the list the creation page reads) and, only when an allowlist already
+      // exists, to `enabledModels` — appending to an `undefined` allowlist would turn it into a
+      // one-model allowlist.
+      const extraImageModels = getExtraImageModels().filter(
+        (model) => model.providerId === provider,
+      );
+      const mergedServerModelLists = extraImageModels.length
+        ? [
+            ...new Map(
+              [...(serverModelLists ?? aiModels ?? []), ...extraImageModels].map((model) => [
+                model.id,
+                model,
+              ]),
+            ).values(),
+          ]
+        : serverModelLists;
+      const mergedEnabledModels =
+        enabledModels && extraImageModels.length
+          ? [...new Set([...enabledModels, ...extraImageModels.map((model) => model.id)])]
+          : enabledModels;
+
       return {
         config: {
           enabled:
             typeof providerConfig.enabled !== 'undefined'
               ? providerConfig.enabled
               : llmConfig[providerConfig.enabledKey || `ENABLED_${providerUpperCase}`],
-          enabledModels,
-          serverModelLists,
+          enabledModels: mergedEnabledModels,
+          serverModelLists: mergedServerModelLists,
           ...(providerConfig.fetchOnClient !== undefined && {
             fetchOnClient: providerConfig.fetchOnClient,
           }),

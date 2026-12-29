@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 
+import DesktopPetSettings from '@/features/DesktopPet/DesktopPetSettings';
 import SettingHeader from '@/features/Settings/features/SettingHeader';
 
 import Appearance from '../common/features/Appearance';
@@ -19,6 +20,7 @@ const Page = ({ showSettingHeader = true }: PageProps) => {
       <Common />
       <Appearance />
       <Desktop />
+      <DesktopPetSettings />
       <Font />
     </>
   );

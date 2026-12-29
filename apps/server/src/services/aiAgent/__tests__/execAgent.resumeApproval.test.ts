@@ -1,5 +1,6 @@
+import './resumeApprovalMocks';
+
 import type { LobeChatDatabase } from '@lobechat/database';
-import type * as ModelBankModule from 'model-bank';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -94,28 +95,6 @@ vi.mock('@/database/models/message', () => ({
   }),
 }));
 
-vi.mock('@/database/models/agent', () => ({
-  AgentModel: vi.fn().mockImplementation(function () {
-    return { queryAgents: vi.fn().mockResolvedValue([]) };
-  }),
-}));
-
-vi.mock('@/server/services/agent', () => ({
-  AgentService: vi.fn().mockImplementation(function () {
-    return {
-      getAgentConfig: vi.fn().mockResolvedValue({
-        chatConfig: {},
-        id: 'agent-1',
-        knowledgeBases: [],
-        model: 'gpt-4',
-        plugins: [],
-        provider: 'openai',
-        systemRole: 'You are a helpful assistant',
-      }),
-    };
-  }),
-}));
-
 vi.mock('@/database/models/plugin', () => ({
   PluginModel: vi.fn().mockImplementation(function () {
     return { query: vi.fn().mockResolvedValue([]) };
@@ -192,57 +171,6 @@ vi.mock('@/database/models/agentOperation', () => ({
   }),
 }));
 
-vi.mock('@/server/services/market', () => ({
-  MarketService: vi.fn().mockImplementation(function () {
-    return {
-      getLobehubSkillManifests: vi.fn().mockResolvedValue([]),
-    };
-  }),
-}));
-
-vi.mock('@/server/services/composio', () => ({
-  ComposioService: vi.fn().mockImplementation(function () {
-    return {
-      getComposioManifests: vi.fn().mockResolvedValue([]),
-    };
-  }),
-}));
-
-vi.mock('@/server/services/file', () => ({
-  FileService: vi.fn().mockImplementation(function () {
-    return { uploadFromUrl: vi.fn() };
-  }),
-}));
-
-vi.mock('@/server/modules/Mecha', () => ({
-  createServerAgentToolsEngine: vi.fn().mockReturnValue({
-    generateToolsDetailed: vi.fn().mockReturnValue({ enabledToolIds: [], tools: [] }),
-    getEnabledPluginManifests: vi.fn().mockReturnValue(new Map()),
-  }),
-}));
-
-vi.mock('@/server/services/deviceGateway', () => ({
-  deviceGateway: { isConfigured: false, queryDeviceList: vi.fn().mockResolvedValue([]) },
-}));
-
-vi.mock('@/server/modules/ModelRuntime', () => ({
-  initModelRuntimeFromDB: vi.fn(),
-}));
-
-vi.mock('model-bank', async (importOriginal) => {
-  const actual = await importOriginal<typeof ModelBankModule>();
-  return {
-    ...actual,
-    LOBE_DEFAULT_MODEL_LIST: [
-      {
-        abilities: { functionCall: true, vision: true },
-        id: 'gpt-4',
-        providerId: 'openai',
-      },
-    ],
-  };
-});
-
 describe('AiAgentService.execAgent - resumeApproval', () => {
   let service: AiAgentService;
 
@@ -263,6 +191,13 @@ describe('AiAgentService.execAgent - resumeApproval', () => {
     arguments: '{"command":"echo"}',
     identifier: 'lobe-local-system',
     intervention: { status: 'pending' },
+    state: {
+      deviceBinding: {
+        deviceId: 'nas',
+        deviceScope: 'personal' as const,
+        workingDirectory: '/vol1/1000/docker',
+      },
+    },
     toolCallId: 'call_xyz',
     type: 'builtin',
   };
@@ -338,6 +273,17 @@ describe('AiAgentService.execAgent - resumeApproval', () => {
     );
 
     it('persists intervention=approved and seeds initialContext for human_approved_tool', async () => {
+      mockFindMessagePlugin.mockResolvedValue({
+        ...pendingToolPlugin,
+        state: {
+          deviceBinding: {
+            deviceId: 'nas',
+            deviceScope: 'personal',
+            workingDirectory: '/vol1/1000/docker',
+          },
+        },
+      });
+
       await service.execAgent({
         ...baseParams,
         resumeApproval: approvedResumeInput(),
@@ -366,6 +312,11 @@ describe('AiAgentService.execAgent - resumeApproval', () => {
               approvedToolCall: expect.objectContaining({
                 apiName: 'runCommand',
                 arguments: '{"command":"echo"}',
+                deviceBinding: {
+                  deviceId: 'nas',
+                  deviceScope: 'personal',
+                  workingDirectory: '/vol1/1000/docker',
+                },
                 id: 'call_xyz',
                 identifier: 'lobe-local-system',
               }),
@@ -400,14 +351,28 @@ describe('AiAgentService.execAgent - resumeApproval', () => {
     });
 
     it('retires the authoritative parked operation only after scheduling its continuation', async () => {
-      mockFindMessagePlugin.mockResolvedValue({
+      mockFindMessagePlugin.mockImplementation(async (messageId: string) => ({
         ...pendingToolPlugin,
         intervention: {
           batchId: 'batch-parked',
           operationId: 'op-parked',
           status: 'pending',
         },
-      });
+        state: {
+          deviceBinding:
+            messageId === 'tool-msg-1'
+              ? {
+                  deviceId: 'nas',
+                  deviceScope: 'personal',
+                  workingDirectory: '/vol1/1000/docker',
+                }
+              : {
+                  deviceId: 'work',
+                  deviceScope: 'workspace',
+                  workingDirectory: '/srv/work',
+                },
+        },
+      }));
       mockFindOperationById.mockResolvedValue({
         id: 'op-parked',
         status: 'waiting_for_human',
@@ -619,7 +584,13 @@ describe('AiAgentService.execAgent - resumeApproval', () => {
         id: 'tool-msg-1',
         intervention: { status: 'pending' },
         pluginError: null,
-        pluginState: null,
+        pluginState: {
+          deviceBinding: {
+            deviceId: 'nas',
+            deviceScope: 'personal',
+            workingDirectory: '/vol1/1000/docker',
+          },
+        },
         replacePluginState: true,
       },
     ]);
@@ -1060,6 +1031,55 @@ describe('AiAgentService.execAgent - resumeApproval', () => {
         }),
       ).rejects.toThrow(/toolCallId mismatch/);
     });
+
+    it.each([
+      [
+        'single',
+        {
+          resumeApproval: approvedResumeInput(),
+        },
+      ],
+      [
+        'batch',
+        {
+          resumeApprovals: [
+            {
+              decision: 'approved' as const,
+              parentMessageId: 'tool-msg-1',
+              toolCallId: 'call_xyz',
+            },
+            {
+              decision: 'approved' as const,
+              parentMessageId: 'tool-msg-2',
+              toolCallId: 'call_xyz',
+            },
+          ],
+        },
+      ],
+    ])(
+      'blocks %s approval recovery when a device call has no trusted binding',
+      async (format, request) => {
+        mockFindById.mockImplementation(async (id: string) => ({
+          ...pendingToolMessage,
+          id,
+          parentId: 'assistant-1',
+        }));
+        mockFindMessagePlugin.mockResolvedValue({
+          ...pendingToolPlugin,
+          state: undefined,
+        });
+
+        await expect(
+          service.execAgent({
+            ...baseParams,
+            ...request,
+          }),
+        ).rejects.toThrow(/trusted device binding/);
+
+        expect(mockResolveHumanApproval).not.toHaveBeenCalled();
+        expect(mockCreateOperation).not.toHaveBeenCalled();
+      },
+    );
 
     it('throws when no plugin row exists for the target message', async () => {
       mockFindMessagePlugin.mockResolvedValue(undefined);

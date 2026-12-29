@@ -1,11 +1,8 @@
-import type { SandboxStorageClaim } from '@lobechat/builtin-tool-cloud-sandbox';
 import { getLegacyDisabledBuiltinToolIds } from '@lobechat/builtin-tools';
 import { ChannelIdentifier } from '@lobechat/const';
-import type { LobeChatDatabase } from '@lobechat/database';
 import { getLegacyDisabledBuiltinSkillIds } from '@lobechat/mecha/builtinSkillGate';
 import { buildSentAt } from '@lobechat/prompts';
 import type {
-  AgentSenderMetadata,
   ExecAgentResult,
   UIChatMessage,
   UserInterventionConfig,
@@ -24,28 +21,18 @@ import {
   deriveAgentInterventionContinuationOperationId,
 } from '@/business/server/agent-run/agentInterventionIdentity';
 import { resolveShareAutoAgentGrants } from '@/business/server/agent-share/runtime';
-import type { AgentModel } from '@/database/models/agent';
-import type { AgentOperationModel } from '@/database/models/agentOperation';
-import type { ConnectorModel } from '@/database/models/connector';
-import type { ConnectorToolModel } from '@/database/models/connectorTool';
 import type { MessageModel } from '@/database/models/message';
-import type { PluginModel } from '@/database/models/plugin';
-import type { TopicModel } from '@/database/models/topic';
 import { appEnv } from '@/envs/app';
-import type { AgentConfigWithId } from '@/server/services/agent';
-import type { AgentDocumentsService } from '@/server/services/agentDocuments';
-import type { AgentRuntimeService } from '@/server/services/agentRuntime';
 import { getAbortError, throwIfAborted } from '@/server/services/agentRuntime/abort';
 import { visitorRunOwnerOf } from '@/server/services/agentRuntime/runOwner';
 import { scheduleAgentSpaceMigration } from '@/server/services/agentSpace';
-import type { ComposioService } from '@/server/services/composio';
+import { eligibleTrigger } from '@/server/services/autonomy/supervision/policy';
 import { DocumentService } from '@/server/services/document';
 import {
   WEBHOOK_ROUTE_TOOL_UNAVAILABLE,
   webhookRouteGrantKey,
 } from '@/server/services/inboundWebhook/routeGrant';
 import { approvedCredentialReferences } from '@/server/services/managedDeviceCredential/approval';
-import type { MarketService } from '@/server/services/market';
 
 import { createRunFacts, type RunFacts } from '../runFacts';
 import { resolveSentAt } from '../sentAt';
@@ -54,6 +41,7 @@ import type { ExecRunContext, InternalExecAgentParams } from '../types';
 import type { ApprovalClaimState } from './approvalResume';
 import { claimApprovalResume, tryReuseInterventionContinuation } from './approvalResume';
 import { shouldDeferOperationInit } from './deferInitGate';
+import type { ExecAgentTurnDeps } from './execTurnDeps';
 import { dispatchHeteroAgent } from './heteroDispatch';
 import {
   buildOperationInitRequest,
@@ -74,42 +62,7 @@ import { setupTurn } from './turnSetup';
 
 const log = debug('lobe-server:ai-agent-service');
 
-/**
- * Everything one {@link execAgentTurn} reads from its owning `AiAgentService`:
- * the user/workspace-scoped models and services, plus the service methods the
- * turn calls back into.
- */
-export interface ExecAgentTurnDeps {
-  agentDocumentsService: AgentDocumentsService;
-  agentModel: AgentModel;
-  agentOperationModel: AgentOperationModel;
-  agentRuntimeService: AgentRuntimeService;
-  composioService: ComposioService;
-  connectorModel: ConnectorModel;
-  connectorToolModel: ConnectorToolModel;
-  db: LobeChatDatabase;
-  getMarketService: (
-    runFacts?: RunFacts,
-    options?: { sandboxStorage: SandboxStorageClaim },
-  ) => Promise<MarketService>;
-  messageModel: MessageModel;
-  pluginModel: PluginModel;
-  resolveAgentConfigOrThrow: (
-    identifier: string,
-    runFacts?: Pick<RunFacts, 'userSettings'>,
-  ) => Promise<AgentConfigWithId>;
-  resolveDeviceWorkspaceId: (deviceId: string | undefined) => Promise<string | undefined>;
-  resolveOperationTaskId: (idOrIdentifier?: string | null) => Promise<string | undefined>;
-  resolveSourceAgentSnapshot: (
-    destinationAgentId: string,
-    sourceOperationId?: string,
-  ) => Promise<AgentSenderMetadata | undefined>;
-  retirePendingApprovalOperation: (operationId: string) => Promise<void>;
-  topicModel: TopicModel;
-  userId: string;
-  withholdGatewayToken: boolean;
-  workspaceId?: string;
-}
+export type { ExecAgentTurnDeps } from './execTurnDeps';
 
 /**
  * Run one agent turn once the topic-start reservation (if any) is held: resolve
@@ -582,6 +535,26 @@ export const execAgentTurn = async (
       !(await deps.agentOperationModel.mergeMetadata(id, { mcpInvocationSources: sources }))
     )
       throw new Error('Could not persist MCP continuation identity');
+    if (process.env.AUTONOMY_ENABLED === '1' && approvalSourceOperationId && !shareGate) {
+      const sourceId = approvalSourceOperationId;
+      await import('@/server/services/autonomy/records')
+        .then(({ trackApproval }) =>
+          trackApproval(
+            deps.db,
+            { userId: deps.userId, workspaceId: deps.workspaceId },
+            topicId,
+            resolvedAgentId,
+            sourceId,
+            id,
+          ),
+        )
+        .catch(() => log('Autonomy approval tracking deferred'));
+    }
+    if (autonomy?.reconsider && turn.userMessageId)
+      await deps.agentOperationModel
+        .mergeMetadata(id, { autonomyCandidate: turn.userMessageId })
+        .catch(() => log('Autonomy candidate tracking skipped'));
+    await autonomy?.bind(id).catch(() => log('Unable to register autonomy execution'));
     await params.onOperationCreated?.(id);
   };
 
@@ -814,6 +787,61 @@ export const execAgentTurn = async (
     shareGate
   );
 
+  const source =
+    trigger === 'channel'
+      ? 'channel'
+      : trigger === 'task'
+        ? 'task'
+        : turn.projectId
+          ? 'project'
+          : 'chat';
+  const autonomy =
+    process.env.AUTONOMY_ENABLED === '1' &&
+    (turn.userMessageId || trigger === 'channel') &&
+    !shareGate &&
+    !effectiveResume &&
+    !apiKeyId &&
+    !externalOrigin &&
+    !webhookRouteGrant &&
+    !cronJobId &&
+    eligibleTrigger(trigger, hasOrchestration, taskId ?? appContext?.taskId)
+      ? await import('@/server/services/autonomy')
+          .then(({ prepare }) =>
+            prepare(
+              deps.db,
+              {
+                userId: deps.userId,
+                workspaceId: deps.workspaceId,
+                agentId: resolvedAgentId,
+                topicId,
+                goal: prompt,
+                source,
+              },
+              turn.assistantMessageId,
+              params.reservedOperationId,
+            ),
+          )
+          .catch(() => undefined)
+      : undefined;
+  const contexts: InternalExecAgentParams['additionalContexts'] =
+    autonomy?.hits.length || autonomy?.batch
+      ? [
+          ...(additionalContexts ?? []),
+          {
+            placement: 'virtual_tail',
+            presentation: 'tool_result',
+            wrapper: { tag: 'prior_experience' },
+            content: {
+              type: 'text',
+              text: JSON.stringify({
+                guidance: autonomy.hits,
+                executeOnlyThisBatch: autonomy.batch,
+              }),
+            },
+          },
+        ]
+      : additionalContexts;
+
   if (isHeteroAgent) {
     // External harnesses do not execute this server builtin. Use the actual
     // dispatch decision (including a reused topic's model), not the agent default.
@@ -840,7 +868,7 @@ export const execAgentTurn = async (
         {
           apiKeyId,
           builtinTools,
-          callerContexts: additionalContexts,
+          callerContexts: contexts,
           callerTools: functionTools,
           canManageAgent,
           effectiveRequestedDeviceId: turn.effectiveRequestedDeviceId,
@@ -1115,9 +1143,10 @@ export const execAgentTurn = async (
         botPlatformContext,
         clientIp,
         disabledPluginIds,
+        disableLocalSystem,
         discordContext,
         enableExpertise,
-        additionalContexts,
+        additionalContexts: contexts,
         evalContext,
         evalRuntime,
         runtimePrompt,

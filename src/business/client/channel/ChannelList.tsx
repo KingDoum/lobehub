@@ -1,10 +1,6 @@
-import type { DropdownItem } from '@lobehub/ui';
-import type { ComponentType } from 'react';
-
-/** The home sidebar's channel section; it receives the section's layout menu items. */
-const ChannelList: ComponentType<{ layoutMenuItems?: DropdownItem[] }> = () => null;
-
-/** One project's channels in its sidebar. */
-export const ChannelSection: ComponentType<{ itemKey: string; projectId: string }> = () => null;
-
-export default ChannelList;
+/**
+ * Fork note: upstream replaced the OSS Channel list with empty slots (lobehub/lobehub#24256).
+ * This build restores the real implementation that still ships in this repository under
+ * `@/features/Channels`.
+ */
+export { ChannelSection, default } from '@/features/Channels/ChannelList';

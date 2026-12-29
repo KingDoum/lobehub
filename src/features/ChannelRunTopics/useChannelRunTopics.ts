@@ -1,6 +1,7 @@
 import { CHANNEL_IDLE_REFRESH_MS } from '@lobechat/const';
 
 import { fetchChannelRunTopics } from '@/business/client/channel/channelRunTopics';
+import { useActiveWorkspaceId } from '@/business/client/hooks/useActiveWorkspaceId';
 import { useClientPollingSWR } from '@/libs/swr';
 
 /**
@@ -11,8 +12,9 @@ import { useClientPollingSWR } from '@/libs/swr';
  * firing staggered duplicate polls.
  */
 export const useChannelRunTopics = (agentId: string | undefined, enabled: boolean) => {
+  const workspaceId = useActiveWorkspaceId();
   const { data, error, isLoading, mutate } = useClientPollingSWR(
-    enabled && agentId ? ['agentTopicManager', 'channelRunTopics', agentId] : null,
+    enabled && agentId ? ['agentTopicManager', 'channelRunTopics', workspaceId, agentId] : null,
     () => fetchChannelRunTopics(agentId!),
     { refreshInterval: CHANNEL_IDLE_REFRESH_MS },
   );

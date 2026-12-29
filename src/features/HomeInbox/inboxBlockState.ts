@@ -4,6 +4,7 @@ export type InboxBlockState = 'error' | 'skeleton' | null;
 
 interface InboxBlockStateInput {
   hasError: boolean;
+  hasProposalContent?: boolean;
   hiddenWidgets: string[];
   hideNeedsYou?: boolean;
   isBriefsInit: boolean;
@@ -24,13 +25,14 @@ const isBriefsBlockVisible = (hiddenWidgets: string[], hideNeedsYou?: boolean): 
 
 export const resolveInboxBlockState = ({
   hasError,
+  hasProposalContent,
   hiddenWidgets,
   hideNeedsYou,
   isBriefsInit,
   isLoading,
   isMain,
 }: InboxBlockStateInput): InboxBlockState => {
-  if (isMain) return null;
+  if (isMain || hasProposalContent) return null;
   if (!isBriefsBlockVisible(hiddenWidgets, hideNeedsYou)) return null;
   if (isBriefsInit) return null;
 
