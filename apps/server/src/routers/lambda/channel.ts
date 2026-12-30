@@ -256,7 +256,9 @@ export const channelRouter = router({
       z.object({
         channelId,
         memberId: z.uuid().optional(),
-        wake: WakeConfigInputSchema.nullable(),
+        wake: WakeConfigInputSchema.extend({
+          ackPolicy: z.enum(['auto', 'user', 'long', 'off']).optional(),
+        }).nullable(),
       }),
     )
     .mutation(async ({ ctx, input }) => ({

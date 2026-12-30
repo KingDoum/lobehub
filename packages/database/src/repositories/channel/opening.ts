@@ -78,6 +78,7 @@ export interface ChannelOpeningThread {
 
 /** A queued job that may still open its reply, with what the opener needs to decide. */
 export interface ChannelOpeningCandidate {
+  ackPolicy?: 'auto' | 'user' | 'long' | 'off';
   /**
    * Whether someone addressed the Agent (owed answer). False for a follow-up its own rules woke:
    * the opener then acknowledges only a clear request for work.
@@ -240,7 +241,11 @@ export const findOpeningCandidate = async (
           .where(eq(channelThreads.id, job.threadId))
       : [],
     db
-      .select({ agentId: channels.agentId, workspaceId: channels.workspaceId })
+      .select({
+        agentId: channels.agentId,
+        config: channels.config,
+        workspaceId: channels.workspaceId,
+      })
       .from(channels)
       .where(eq(channels.id, channelId)),
   ]);
@@ -282,7 +287,9 @@ export const findOpeningCandidate = async (
     : undefined;
   const coAddressed = await coAddressedJobs(db, job);
 
+  const policy = channel.config?.wake?.ackPolicy;
   return {
+    ...(policy === 'user' || policy === 'long' || policy === 'off' ? { ackPolicy: policy } : {}),
     addressed: owesAnswer(job),
     agent: { id: row.agentId, name: row.agentName, title: row.agentTitle },
     canOpenThread: !job.threadId,

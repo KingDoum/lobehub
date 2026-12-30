@@ -14,6 +14,7 @@ import { applyWakeForm, toWakeForm, WAKE_TEXT_MAX_LENGTH, type WakeFormValues } 
 
 /** The blocks with a Save of their own, as on an IM bot's reply settings. */
 const MODULES = {
+  ack: ['ackPolicy'],
   judgement: ['duties', 'customInstructionsEnabled', 'customInstructions'],
   pace: ['pace'],
 } satisfies Record<string, (keyof WakeFormValues)[]>;
@@ -138,6 +139,26 @@ function ReplyForm({ channelId, stored }: { channelId: string; stored: ChannelWa
             onChange={toggle}
           />
         </Field>
+      </Form.Group>
+      <Form.Group
+        collapsible={false}
+        desc={t('settings.reply.ackHint')}
+        extra={saveBar('ack')}
+        keyValue="channel-reply-ack"
+        title={t('settings.reply.ack')}
+        variant="filled"
+      >
+        <Flexbox paddingBlock={8}>
+          <ChoiceList
+            aria-label={t('settings.reply.ack')}
+            value={form.ackPolicy}
+            options={(['auto', 'user', 'long', 'off'] as const).map((value) => ({
+              label: t(`settings.reply.ackMode.${value}`),
+              value,
+            }))}
+            onChange={(ackPolicy) => update({ ackPolicy })}
+          />
+        </Flexbox>
       </Form.Group>
       {form.enabled && (
         <>

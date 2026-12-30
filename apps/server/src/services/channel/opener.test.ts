@@ -55,6 +55,21 @@ describe('createChannelReplyOpener', () => {
     expect(payload.messages[1].content).toContain('T1: 表情包实现方案');
   });
 
+  it('adds the duration estimate only for the long-task policy', async () => {
+    mockGenerateObject.mockResolvedValue(answer);
+    for (const longOnly of [false, true]) {
+      await createChannelReplyOpener({ db: {} as never, longOnly, userId: 'u1' })(
+        { canOpenThread: false, message: '检查' },
+        new AbortController().signal,
+      );
+    }
+    const [normal, long] = mockGenerateObject.mock.calls.map(([payload]) => payload.messages);
+    expect(long[0].content).toContain(normal[0].content);
+    expect(long[0].content).toContain('at least one minute');
+    expect(normal[0].content).not.toContain('at least one minute');
+    expect(long[1]).toEqual(normal[1]);
+  });
+
   it('rejects a malformed answer, so the caller starts in place', async () => {
     mockGenerateObject.mockResolvedValue({ placement: 'sideways' });
 
@@ -223,5 +238,33 @@ describe('normalizeChannelReplyOpening', () => {
         { canOpenThread: false },
       ),
     ).toEqual({ ack: '好', placement: 'channel' });
+  });
+});
+
+describe('channel acknowledgement artifacts', () => {
+  it.each([
+    'ack',
+    'ACK.',
+    'true',
+    'false',
+    'null',
+    'placement',
+    'ack" string="true">收到',
+    '{"ack":"ack"}',
+  ])('discards %s without losing placement', (ack) => {
+    expect(
+      normalizeChannelReplyOpening(
+        { ...answer, ack, acknowledge: true, placement: 'thread', title: 'Report' },
+        { canOpenThread: true },
+      ),
+    ).toEqual({ placement: 'thread', title: 'Report' });
+  });
+  it('keeps an actual sentence about ack', () => {
+    expect(
+      normalizeChannelReplyOpening(
+        { ...answer, acknowledge: true, ack: 'Checking ack handling.' },
+        { canOpenThread: false },
+      ),
+    ).toMatchObject({ ack: 'Checking ack handling.' });
   });
 });

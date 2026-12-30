@@ -514,6 +514,13 @@ export default {
   'settings.reply.section.judgement': 'Duties',
   'settings.reply.section.judgementDesc':
     'What agents are responsible for, so they can step in without being called, and the instructions they follow.',
+  'settings.reply.ack': 'Task acknowledgements',
+  'settings.reply.ackHint':
+    'Controls the initial confirmation only. Agents can still reply and hand off tasks.',
+  'settings.reply.ackMode.auto': 'Automatic',
+  'settings.reply.ackMode.long': 'Only for tasks estimated to take at least a minute',
+  'settings.reply.ackMode.off': 'Off',
+  'settings.reply.ackMode.user': 'Only for requests from people',
   'settings.reply.duties': 'What agents handle',
   'settings.reply.dutiesHint':
     'In your own words, one duty per line. Agents may step in when a message falls within them. Leave empty to turn this off.',

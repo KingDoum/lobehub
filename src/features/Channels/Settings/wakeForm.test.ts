@@ -5,6 +5,7 @@ import { applyWakeForm, toWakeForm } from './wakeForm';
 describe('toWakeForm', () => {
   it('reads a Channel with no strategy as the defaults', () => {
     expect(toWakeForm(null)).toEqual({
+      ackPolicy: 'auto',
       customInstructions: '',
       customInstructionsEnabled: false,
       duties: '',
@@ -44,4 +45,9 @@ describe('applyWakeForm', () => {
   it('adds no duties block to a Channel that never had duties', () => {
     expect(applyWakeForm(null, toWakeForm(null))).not.toHaveProperty('duties');
   });
+});
+
+it('preserves acknowledgement policy when editing duties', () => {
+  const stored = { ackPolicy: 'user' as const, enabled: false };
+  expect(applyWakeForm(stored, { ...toWakeForm(stored), duties: 'review' })).toMatchObject(stored);
 });

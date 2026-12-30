@@ -667,3 +667,11 @@ NAS 上 Agent 继续调用 `lh`，只在具备会话标识的 zsh 中把明确�
 - 聊天生图工具与 CLI 保留显式参数。业务路由未接管且参数不全时，以账号偏好补齐相符的请求。若偏好组合不可用，计费、入队前拒绝，不自动改用同名模型或其他供应商。访客沿用托管模型范围。未设置偏好时保留原默认规则。
 - 生图页初始化时账号偏好优先于设备历史，仍能手动更换。对话模型、助手提示词和系统默认值不变。设置生图偏好不能保证网关免费。
 - 隔离验收需分别核对已配置和未配置账号、单独指定模型、完整显式指定、停用模型、手动切换及重置偏好。检查生成批次的供应商和原始模型 ID，停用时确认无计费、无新批次。
+
+## P-30 Channel ACK 策略与异常确认过滤（2026-12-30，待部署）
+
+- Channel 级新增 ACK 策略：自动判断、仅用户发起、仅预计至少一分钟的任务、关闭。关闭策略仍执行正式回复和任务交接。按任务时长判断由开场模型估计，不是运行时计时器。
+- 开场消息规范化丢弃独立 schema 字段、布尔值、JSON 残片和畸形工具参数，保留合法自然语言确认。无需 ACK 的线程内任务直接开工，不调用合成开场模型。
+- 设置界面与 API 支持该策略。策略只读取 Channel 配置，不读取成员配置覆盖。
+- 验证：相关 Vitest 4 个文件 54 项通过；涉及 TypeScript 文件定向 oxlint 通过；频道设置 lobe-design 检查 0 FAIL、0 WARN。NAS 未运行全仓类型检查，真实界面与生产行为待部署后验收。
+- 文件：`apps/server/src/routers/lambda/{channel.ts,__tests__/channel.wakeConfig.test.ts}`、`apps/server/src/services/channel/{opener.ts,opener.test.ts,replyOpening.ts,replyOpening.test.ts}`、`packages/database/src/repositories/channel/opening.ts`、`packages/locales/src/default/channel.ts`、`locales/{en-US,zh-CN}/channel.json`、`src/features/Channels/Settings/{ReplySection.tsx,wakeForm.ts,wakeForm.test.ts}`、`src/services/channel.ts`。

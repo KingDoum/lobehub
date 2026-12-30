@@ -22,9 +22,9 @@ export interface OpenChannelReplyDeps {
   ) => Promise<boolean>;
   /** Builds the opener for a candidate; defaults to the Channel's, run as the requester. */
   createOpener?: (candidate: ChannelOpeningCandidate) => ChannelReplyOpener;
+  mainFirst?: boolean;
   /** When the Agent's usage window reopens, if a known one is still closed; see `knownQuotaReset`. */
   quotaReset?: (candidate: ChannelOpeningCandidate) => Promise<number | undefined>;
-  mainFirst?: boolean;
   timeoutMs?: number;
 }
 
@@ -61,6 +61,7 @@ const defaultOpener =
   (db: LobeChatDatabase, channelId: string) => (candidate: ChannelOpeningCandidate) =>
     createChannelReplyOpener({
       agentId: candidate.agent.id,
+      longOnly: candidate.ackPolicy === 'long',
       channelId,
       db,
       userId: candidate.requesterUserId,
@@ -157,6 +158,15 @@ export const openChannelReply = async (
       return;
     }
 
+    const suppressAck =
+      candidate.ackPolicy === 'off' ||
+      (candidate.ackPolicy === 'user' && candidate.request.author.type !== 'user');
+    // Inside a Thread placement is fixed. Still record the opening exactly once.
+    if (suppressAck && !candidate.canOpenThread) {
+      await executions.open(channelId, jobId, {});
+      return;
+    }
+
     // The Agent's last reply on the same login was refused by a usage window that is still
     // closed: an acknowledgement would promise work the run cannot do. It opens with nothing and
     // starts where it was asked, so the refusal shows as its failure instead; a window that
@@ -185,7 +195,7 @@ export const openChannelReply = async (
         ? candidate.threads.find((_, index) => threadLabel(index) === opening.thread)
         : undefined;
     const opened = await executions.open(channelId, jobId, {
-      ack: opening?.ack,
+      ack: suppressAck ? undefined : opening?.ack,
       ...(continued && { threadId: continued.id }),
       threadTitle: opening?.placement === 'thread' ? opening.title : undefined,
     });
@@ -194,7 +204,7 @@ export const openChannelReply = async (
       jobId,
       opened,
       opening?.placement ?? 'fallback',
-      !!opening?.ack,
+      !suppressAck && !!opening?.ack,
       Date.now() - startedAt,
     );
   } catch (error) {

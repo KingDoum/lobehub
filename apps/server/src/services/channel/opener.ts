@@ -52,6 +52,7 @@ export interface CreateChannelReplyOpenerOptions {
   agentId?: string;
   channelId?: string;
   db: LobeChatDatabase;
+  longOnly?: boolean;
   /** Model override; defaults to the deployment's mini model. */
   model?: string;
   provider?: string;
@@ -65,6 +66,10 @@ const NESTED_ACK = /"ack"\s*:\s*"((?:[^"\\]|\\.)*)"/;
 
 /** An acknowledgement says something only with a letter or digit in it, in any script. */
 const HAS_WORDS = /[\p{L}\p{N}]/u;
+
+// Reject leaked schema tokens and malformed tool arguments before an optional wake commits.
+const ACK_ARTIFACT =
+  /^(?:[\s\p{P}]*\b(?:ack|acknowledge|title|thread|placement|true|false|null)\b[\s\p{P}]*$|(?:<[^>]*?\b)?ack["']?\s+string\s*=)/iu;
 
 const isStructuredOutputError = (error: unknown) =>
   error instanceof Error && error.name === 'StructuredOutputError';
@@ -106,7 +111,7 @@ export const normalizeChannelReplyOpening = (
     ? oneLine(ackSentence(answer.ack), CHANNEL_REPLY_OPENER_MAX_ACK_LENGTH)
     : '';
   // A lone ":" or "…" reads as a stray message, so an acknowledgement without words posts nothing.
-  const opening = { ...(HAS_WORDS.test(ack) && { ack }) };
+  const opening = { ...(HAS_WORDS.test(ack) && !ACK_ARTIFACT.test(ack) && { ack }) };
   if (!input.canOpenThread) return { ...opening, placement: 'channel' };
 
   if (answer.placement === 'existing_thread' && !input.coAddressed?.length) {
@@ -137,6 +142,7 @@ export const createChannelReplyOpener = ({
   agentId,
   channelId,
   db,
+  longOnly,
   model = DEFAULT_MINI_MODEL,
   provider = DEFAULT_MINI_PROVIDER,
   userId,
@@ -168,6 +174,12 @@ export const createChannelReplyOpener = ({
     );
     const runtime = await getRuntime();
     const { messages } = chainChannelReplyOpener(input);
+    if (longOnly) {
+      messages[0] = {
+        ...messages[0],
+        content: `${messages[0].content}\nChannel override: keep placement rules, but acknowledge only work likely to take at least one minute. For short tasks or uncertain duration, even in a thread, set acknowledge=false and ack="".`,
+      };
+    }
 
     const metadata = { ...(channelId && { channelId }), trigger: 'channel' } as const;
     const tracing = {

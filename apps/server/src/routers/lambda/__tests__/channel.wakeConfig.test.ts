@@ -38,11 +38,14 @@ describe('channelRouter reply strategy', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('writes the channel’s strategy, or a member’s own with its id', async () => {
-    await caller.updateWakeConfig({ channelId, wake: { pace: 'calm' } });
+    await caller.updateWakeConfig({ channelId, wake: { ackPolicy: 'user', pace: 'calm' } });
     await caller.updateWakeConfig({ channelId, memberId, wake: { rules: { scope: 'none' } } });
     await caller.updateWakeConfig({ channelId, memberId, wake: null });
 
-    expect(repository.updateChannelWakeConfig).toHaveBeenCalledWith(channelId, { pace: 'calm' });
+    expect(repository.updateChannelWakeConfig).toHaveBeenCalledWith(channelId, {
+      ackPolicy: 'user',
+      pace: 'calm',
+    });
     expect(repository.updateMemberWakeConfig).toHaveBeenNthCalledWith(1, channelId, memberId, {
       rules: { scope: 'none' },
     });
@@ -53,6 +56,7 @@ describe('channelRouter reply strategy', () => {
     { classifier: { threshold: 2 } },
     { rules: { scope: 'everywhere' } },
     { pace: 'fast' },
+    { ackPolicy: 'invalid' },
     { scheduler: { mode: 'enforce' } },
     { unknown: true },
   ])('refuses an invalid strategy instead of storing it: %j', async (wake) => {

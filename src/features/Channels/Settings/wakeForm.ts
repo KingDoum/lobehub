@@ -3,6 +3,7 @@ import type { ChannelWakeConfig } from '@/services/channel';
 export const WAKE_TEXT_MAX_LENGTH = 4000;
 
 export interface WakeFormValues {
+  ackPolicy: NonNullable<ChannelWakeConfig['ackPolicy']>;
   customInstructions: string;
   customInstructionsEnabled: boolean;
   duties: string;
@@ -15,6 +16,7 @@ export interface WakeFormValues {
  * without a pace reads as custom, so numbers somebody tuned by hand are not overridden.
  */
 export const toWakeForm = (stored: ChannelWakeConfig | null): WakeFormValues => ({
+  ackPolicy: stored?.ackPolicy ?? 'auto',
   customInstructions: stored?.customInstructions ?? '',
   // Older strategies hold the text without the switch: having text meant it was on.
   customInstructionsEnabled: stored?.customInstructionsEnabled ?? !!stored?.customInstructions,
@@ -31,6 +33,7 @@ export const applyWakeForm = (
   const duties = form.duties.trim();
   return {
     ...stored,
+    ackPolicy: form.ackPolicy,
     customInstructions: form.customInstructions.trim(),
     customInstructionsEnabled: form.customInstructionsEnabled,
     enabled: form.enabled,

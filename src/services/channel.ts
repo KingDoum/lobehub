@@ -24,6 +24,7 @@ export interface ChannelAgentSelection {
 
 /** The fields of a stored reply strategy this client edits; any others are written back as read. */
 export type ChannelWakeConfig = Record<string, unknown> & {
+  ackPolicy?: 'auto' | 'user' | 'long' | 'off';
   customInstructions?: string;
   customInstructionsEnabled?: boolean;
   duties?: Record<string, unknown> & { text?: string };

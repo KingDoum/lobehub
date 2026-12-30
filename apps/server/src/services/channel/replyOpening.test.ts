@@ -290,3 +290,44 @@ describe('openChannelReply', () => {
     expect(error).toHaveBeenCalled();
   });
 });
+
+describe('channel acknowledgement policy', () => {
+  it.each([
+    ['user', 'agent', false, false],
+    ['off', 'user', false, false],
+    ['user', 'user', false, true],
+    ['auto', 'agent', false, true],
+    ['long', 'user', false, true],
+  ] as const)(
+    'handles %s for %s inside a thread',
+    async (ackPolicy, type, canOpenThread, called) => {
+      vi.resetAllMocks();
+      executions.openingCandidate.mockResolvedValue({
+        ...candidate,
+        ackPolicy,
+        canOpenThread,
+        request: { ...candidate.request, author: { ...candidate.request.author, type } },
+      });
+      const opener = vi.fn().mockResolvedValue({ ack: 'Checking', placement: 'channel' });
+      await openChannelReply({} as never, 'channel', 'job', { createOpener: () => opener });
+      expect(opener).toHaveBeenCalledTimes(called ? 1 : 0);
+      expect(executions.open).toHaveBeenCalledWith(
+        'channel',
+        'job',
+        called ? { ack: 'Checking' } : {},
+      );
+    },
+  );
+  it('retains thread routing on the main timeline without posting an acknowledgement', async () => {
+    vi.resetAllMocks();
+    executions.openingCandidate.mockResolvedValue({ ...candidate, ackPolicy: 'off' });
+    const opener = vi
+      .fn()
+      .mockResolvedValue({ ack: 'Checking', placement: 'thread', title: 'Report' });
+    await openChannelReply({} as never, 'channel', 'job', { createOpener: () => opener });
+    expect(executions.open).toHaveBeenCalledWith('channel', 'job', {
+      ack: undefined,
+      threadTitle: 'Report',
+    });
+  });
+});
