@@ -1,4 +1,5 @@
 import { LOBE_DEFAULT_MODEL_LIST, ModelProvider } from 'model-bank';
+import { senseNovaLite } from 'model-bank/newapi';
 import urlJoin from 'url-join';
 
 import { createRouterRuntime } from '../../core/RouterRuntime';
@@ -187,7 +188,11 @@ export const params = {
       }
     });
 
-    return processMultiProviderModelList([...enrichedModelList, ...additionalModels], 'newapi');
+    // The gateway may return only an id, or a stale chat type, from either catalog.
+    const models = [...enrichedModelList, ...additionalModels].map((model) =>
+      model.id === senseNovaLite.id ? { ...model, ...senseNovaLite } : model,
+    );
+    return processMultiProviderModelList(models, 'newapi');
   },
   routers: (options, runtimeContext?: { model?: string }) => {
     const userBaseURL = options.baseURL?.replace(/\/v\d+[a-z]*\/?$/, '') || '';

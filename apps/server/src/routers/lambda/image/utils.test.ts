@@ -1,3 +1,4 @@
+import { senseNovaLite } from 'model-bank/newapi';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -279,6 +280,30 @@ describe('findUnsupportedImageParams', () => {
     quality: { default: 'auto', enum: ['auto', 'high'] },
     size: { default: 'auto', enum: ['auto', '1024x1024'] },
   };
+
+  it('keeps SenseNova CLI wire fields scoped to the exact New API target', () => {
+    const target = { provider: 'newapi', model: senseNovaLite.id };
+    const wire = {
+      output_format: 'png',
+      response_format: 'url',
+      self_correction: true,
+      prompt_extend: false,
+    };
+    const schema = senseNovaLite.parameters!;
+    expect(
+      findUnsupportedImageParams(
+        { ...wire, size: '2720x1536', watermark: true, imageUrls: ['ref'] },
+        schema,
+        target,
+      ),
+    ).toEqual(['imageUrls']);
+    for (const other of [
+      { ...target, provider: 'openai' },
+      { ...target, model: 'other' },
+    ]) {
+      expect(findUnsupportedImageParams(wire, schema, other)).toEqual(Object.keys(wire));
+    }
+  });
 
   it('reports keys the model does not declare', () => {
     expect(

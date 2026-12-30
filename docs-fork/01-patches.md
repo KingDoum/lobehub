@@ -651,3 +651,19 @@ NAS 上 Agent 继续调用 `lh`，只在具备会话标识的 zsh 中把明确�
 - 仅撤销 `263faa7a5d` 的私有恢复逻辑。NAS 官方 `lh` 0.0.337 不接受 `--memory-resume`。服务端不再生成、匹配或保存指纹；旧绑定仅作清理。可读个人记忆时新建原生会话，CLI 保留隐私脱敏；普通续聊、子线程隔离、记忆权限、团队学习和频道逻辑不变。不迁移历史数据。
 - 独立配置：NAS Codex 助手关闭个人记忆，因 Codex 0.177.3 在 `exec resume` 后拒绝 `--profile`，以 `-c features.apps=false` 等价替代仅关闭 apps 的 `--profile p0-codex-lite`，不改官方适配器。原话题连续三次回复并核实同一原生会话；单次新会话成功不能验证 resume。
 - 回归：服务端并发准备、会话持久化及 CLI 隐私、分发、MCP 生命周期共 53 项通过。后续发布先确认服务端不再发私有参数，再考虑 CLI。源码回退仅反向应用本次差异，勿整体回退频道提交；恢复旧参数会重现续聊错误。
+
+## P-29 New API 的 SenseNova U1.6 Lite 文生图（2026-12-30，源码未部署）
+
+`lh gen image` 显式传入 `newapi/sensenova-u1.6-lite` 可以生成图片，聊天工具查询参数却报 `ImageModelNotFound`。P-19 会追加 `:image`，把 OpenAI 兼容请求送往聊天接口。商汤文生图使用原始 ID 和 `/v1/images/generations`。
+
+- `packages/model-bank/src/aiModels/newapi.ts` 定义尺寸、输出格式和水印。`packages/model-runtime/src/providers/newapi/index.ts` 在刷新模型时补齐类型和参数。保留账号启停选择，首次使用需在 New API 下启用该图片模型。不要将其指定为对话模型。
+- `packages/database/src/repositories/aiInfra/index.ts` 读取时纠正旧聊天类型，不改库。`apps/server/src/routers/lambda/image/{index,utils}.ts` 仅为此组合兼容原有 CLI 参数。不支持参考图编辑，未更改计费策略。
+- 验证时在隔离环境启用该模型，调用聊天内置工具 `getImageModelParameters` 和 `generateImage`，明确指定供应商及原始 ID。核对聊天卡片、最终回复、批次和下载尺寸，再复测 CLI 的 `output_format`、`response_format`、`self_correction`。禁用后应无法通过聊天工具选中该模型。回滚代码无需数据迁移。
+
+### P1 账号默认生图模型
+
+部署本补丁并启用商汤图片模型后，在目标账号使用 `lh user preferences --data '{"defaultImageModel":{"provider":"newapi","model":"sensenova-u1.6-lite"}}'`，刷新生图页。该命令合并个人偏好，跨工作区使用当前账号各自可见的模型列表。旧版服务端可能静默丢弃新字段，须核对偏好回读和实际批次。撤销时用 `lh user preferences --data '{"defaultImageModel":null}'` 并刷新。回滚版本前先清除偏好，无需数据库迁移。
+
+- 聊天生图工具与 CLI 保留显式参数。业务路由未接管且参数不全时，以账号偏好补齐相符的请求。若偏好组合不可用，计费、入队前拒绝，不自动改用同名模型或其他供应商。访客沿用托管模型范围。未设置偏好时保留原默认规则。
+- 生图页初始化时账号偏好优先于设备历史，仍能手动更换。对话模型、助手提示词和系统默认值不变。设置生图偏好不能保证网关免费。
+- 隔离验收需分别核对已配置和未配置账号、单独指定模型、完整显式指定、停用模型、手动切换及重置偏好。检查生成批次的供应商和原始模型 ID，停用时确认无计费、无新批次。

@@ -30,20 +30,31 @@ export interface ImageModelSelection {
  * This is the single source of the default-image-model rule shared by the image page and the
  * `image.createImage` endpoint (used by `lh gen image` without `-m` / `-p`):
  *
+ * An account default fills compatible missing fields. A disabled preference must never
+ * silently switch the caller to another provider. Without an applicable preference:
  * 1. With `model` given, the first enabled provider (restricted to `provider` if given) serving it.
  * 2. Otherwise `DEFAULT_AI_IMAGE_MODEL`, preferring `DEFAULT_AI_IMAGE_PROVIDER`, then any other
  *    enabled provider that serves it (on Cloud this is usually the `lobehub` provider).
  * 3. Otherwise the first enabled image model.
  *
- * The image page additionally tries the user's last selection first; that preference is stored
- * on the client only, so it stays in `useFetchAiImageConfig`.
+ * Without an account default the image page also remembers the last local selection.
  *
  * @returns `undefined` when no enabled model matches.
  */
 export const resolveImageModelSelection = (
   providers: EnabledImageProviderModels[],
   { model, provider }: { model?: string; provider?: string } = {},
+  preferred?: ImageModelSelection | null,
 ): ImageModelSelection | undefined => {
+  if (
+    preferred &&
+    (!model || model === preferred.model) &&
+    (!provider || provider === preferred.provider)
+  ) {
+    model = preferred.model;
+    provider = preferred.provider;
+  }
+
   const candidates = provider ? providers.filter((item) => item.id === provider) : providers;
   const servesModel = (item: EnabledImageProviderModels, id: string) =>
     item.children.some((child) => child.id === id);

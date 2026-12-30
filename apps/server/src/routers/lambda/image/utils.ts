@@ -1,6 +1,7 @@
 import { getModelParameters, getModelPricing } from '@lobechat/model-runtime';
 import { isPlainRecord } from '@lobechat/utils/object';
 import { IMAGE_TASK_LAYERS } from 'model-bank/imageParameters';
+import { senseNovaLite } from 'model-bank/newapi';
 
 /**
  * Fill model-card parameter defaults into `generationParams` for parameters
@@ -172,13 +173,24 @@ export const normalizeDynamicImageReferenceParams = <T extends Record<string, un
 export const findUnsupportedImageParams = (
   params: Record<string, unknown>,
   parametersSchema: Record<string, unknown>,
-): string[] =>
-  Object.entries(params)
+  target?: { model: string; provider: string },
+): string[] => {
+  // Existing CLI requests use provider wire keys, not image-page controls.
+  const allowWireKeys = target?.provider === 'newapi' && target.model === senseNovaLite.id;
+  return Object.entries(params)
     .filter(
       ([key, value]) =>
-        key !== 'prompt' && value !== undefined && value !== null && !(key in parametersSchema),
+        key !== 'prompt' &&
+        value !== undefined &&
+        value !== null &&
+        !(key in parametersSchema) &&
+        !(
+          allowWireKeys &&
+          ['output_format', 'response_format', 'self_correction', 'prompt_extend'].includes(key)
+        ),
     )
     .map(([key]) => key);
+};
 
 const ASPECT_RATIO_RE = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/;
 

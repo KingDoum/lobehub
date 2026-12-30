@@ -3,6 +3,17 @@ import { describe, expect, it } from 'vitest';
 import { UserPreferenceSchema } from './preference';
 
 describe('UserPreferenceSchema', () => {
+  it('accepts a complete image preference or a reset, never a partial pair', () => {
+    const defaultImageModel = { model: 'sensenova-u1.6-lite', provider: 'newapi' };
+    expect(UserPreferenceSchema.parse({ defaultImageModel })).toEqual({ defaultImageModel });
+    expect(UserPreferenceSchema.parse({ defaultImageModel: null })).toEqual({
+      defaultImageModel: null,
+    });
+    for (const invalid of [{ model: 'x' }, { model: ' ', provider: 'x' }]) {
+      expect(UserPreferenceSchema.safeParse({ defaultImageModel: invalid }).success).toBe(false);
+    }
+  });
+
   // `user.updatePreference` validates its input with this schema, and zod
   // strips unknown keys rather than rejecting them. A field that exists on the
   // TypeScript interface but is missing here therefore fails silently: the

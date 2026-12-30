@@ -366,6 +366,8 @@ export interface UserWorkspacePreference {
 }
 
 export interface UserPreference {
+  /** Exact provider/model for image generation. Null clears the account preference. */
+  defaultImageModel?: { model: string; provider: string } | null;
   /** Last-used app for "Open working directory in…" split button. Empty/unknown values fall back to platform default. */
   defaultOpenInApp?: string;
   /**
@@ -544,6 +546,12 @@ export interface SSOProvider {
 
 export const UserPreferenceSchema = z
   .object({
+    defaultImageModel: z
+      .object({
+        model: z.string().trim().min(1).max(512),
+        provider: z.string().trim().min(1).max(512),
+      })
+      .nullish(),
     defaultOpenInApp: z.string().optional(),
     fontFamily: z.string().optional(),
     guide: UserGuideSchema.optional(),

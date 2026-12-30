@@ -37,6 +37,22 @@ const getMergedModels = (
 
 describe('AiInfraRepos', () => {
   describe('getEnabledModels', () => {
+    it('uses the New API image card for a stale chat row without enabling disabled models', async () => {
+      const id = 'sensenova-u1.6-lite';
+      const providers = [{ enabled: true, id: 'newapi' }] as AiProviderListItem[];
+      const row = { abilities: {}, enabled: true, id, providerId: 'newapi', type: 'chat' as const };
+      vi.spyOn(repo, 'getAiProviderList').mockResolvedValue(providers);
+      const getRows = vi.spyOn(repo.aiModelModel, 'getAllModels').mockResolvedValue([row]);
+      vi.spyOn(repo.aiModelModel, 'getModelListByProviderId').mockResolvedValue([row]);
+      const expected = { id, parameters: { size: { default: '2048x2048' } }, type: 'image' };
+      expect(await repo.getEnabledModels()).toMatchObject([expected]);
+      expect(
+        await repo.getAiProviderModelList('newapi', { enabled: true, type: 'image' }),
+      ).toMatchObject([expected]);
+      getRows.mockResolvedValue([{ ...row, enabled: false }]);
+      expect(await repo.getEnabledModels()).toEqual([]);
+    });
+
     it('should merge and filter enabled models', async () => {
       const mockProviders = [{ id: 'openai', enabled: true }] as AiProviderListItem[];
       const mockAllModels = [

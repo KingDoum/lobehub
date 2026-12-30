@@ -1,3 +1,4 @@
+import { LOBE_DEFAULT_MODEL_LIST } from 'model-bank';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { imageGenerationRuntime } from '../imageGeneration';
@@ -178,6 +179,58 @@ describe('imageGenerationRuntime', () => {
 
     const [callerContext] = callerMocks.image.mock.calls.at(-1)!;
     expect(callerContext.spendOrigin).toBeUndefined();
+  });
+
+  it('discovers SenseNova Lite and sends its exact image id and provider to the image router', async () => {
+    const model = 'sensenova-u1.6-lite';
+    const provider = 'newapi';
+    const cards = LOBE_DEFAULT_MODEL_LIST.filter(
+      (card) => card.providerId === provider && card.type === 'image' && card.id === model,
+    );
+    callerMocks.aiProvider.mockReturnValue({
+      getAiProviderRuntimeState: vi.fn().mockResolvedValue({
+        enabledImageAiProviders: [{ id: provider, name: 'New API' }],
+      }),
+    });
+    callerMocks.aiModel.mockReturnValue({
+      getAiProviderModelList: vi.fn().mockResolvedValue(cards),
+    });
+    callerMocks.generationTopic.mockReturnValue({
+      createTopic: vi.fn().mockResolvedValue('topic'),
+    });
+    const createImage = vi.fn().mockResolvedValue({
+      data: {
+        batch: { id: 'batch', model, provider },
+        generations: [{ asyncTaskId: 'task', id: 'gen' }],
+      },
+      success: true,
+    });
+    callerMocks.image.mockReturnValue({ createImage });
+    const url = 'https://cdn.example.com/cover.png';
+    callerMocks.generation.mockReturnValue({
+      getGenerationStatus: vi.fn().mockResolvedValue({
+        generation: { asset: { type: 'image', url } },
+        status: 'success',
+      }),
+    });
+    const runtime = imageGenerationRuntime.factory({ toolManifestMap: {}, userId: 'user-1' });
+    expect(await runtime.getImageModelParameters({ model, provider })).toMatchObject({
+      state: { defaultValues: { size: '2048x2048', watermark: true } },
+      success: true,
+    });
+    const parameters = { size: '2720x1536', watermark: true };
+    const result = await runtime.generateImage({
+      model,
+      parameters,
+      prompt: 'Cover',
+      provider,
+      waitUntilComplete: true,
+    });
+    expect(result.success).toBe(true);
+    expect(result.content).toContain(url);
+    expect(createImage).toHaveBeenCalledWith(
+      expect.objectContaining({ model, params: { ...parameters, prompt: 'Cover' }, provider }),
+    );
   });
 
   it('preserves public agent visibility for generated image topics', async () => {

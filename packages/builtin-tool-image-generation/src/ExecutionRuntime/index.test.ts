@@ -246,33 +246,37 @@ describe('ImageGenerationExecutionRuntime', () => {
     );
   });
 
-  it('resolves the provider for an explicitly requested model', async () => {
-    const service = createService({
-      listImageModels: vi.fn().mockResolvedValue({
-        providers: [
-          {
-            id: 'provider-2',
-            models: [{ id: 'requested-model' }],
-          },
-        ],
-        totalModels: 1,
-      }),
-    });
-    const runtime = new ImageGenerationExecutionRuntime(service);
+  it.each([undefined, 'provider-2'])(
+    'delegates model selection with provider %s unchanged',
+    async (provider) => {
+      const service = createService({
+        listImageModels: vi.fn().mockResolvedValue({
+          providers: [
+            {
+              id: 'provider-2',
+              models: [{ id: 'requested-model' }],
+            },
+          ],
+          totalModels: 1,
+        }),
+      });
+      const runtime = new ImageGenerationExecutionRuntime(service);
 
-    const result = await runtime.generateImage({
-      model: 'requested-model',
-      prompt: 'A compact workbench UI',
-    });
-
-    expect(result.success).toBe(true);
-    expect(service.createImage).toHaveBeenCalledWith(
-      expect.objectContaining({
+      const result = await runtime.generateImage({
         model: 'requested-model',
-        provider: 'provider-2',
-      }),
-    );
-  });
+        provider,
+        prompt: 'A compact workbench UI',
+      });
+
+      expect(result.success).toBe(true);
+      expect(service.createImage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: 'requested-model',
+          provider,
+        }),
+      );
+    },
+  );
 
   it('passes through a server-routed virtual model without requiring a concrete card match', async () => {
     const service = createService({

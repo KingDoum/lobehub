@@ -392,19 +392,23 @@ export class GenerationConfigActionImpl {
     lastSelectedImageProvider?: string,
   ): void => {
     const { _initializeDefaultImageConfig } = this.#get();
-    const { defaultImageNum } = settingsSelectors.currentImageSettings(useUserStore.getState());
+    const user = useUserStore.getState();
+    const { defaultImageNum } = settingsSelectors.currentImageSettings(user);
+    const preferred = isLogin ? user.preference.defaultImageModel : undefined;
+    const model = preferred?.model ?? lastSelectedImageModel;
+    const provider = preferred?.provider ?? lastSelectedImageProvider;
 
-    if (isLogin && lastSelectedImageModel && lastSelectedImageProvider) {
+    if (isLogin && model && provider) {
       try {
         const { defaultValues, parametersSchema, initialActiveRatio } = prepareModelConfigState(
-          lastSelectedImageModel,
-          lastSelectedImageProvider,
+          model,
+          provider,
         );
 
         this.#set(
           {
-            model: lastSelectedImageModel,
-            provider: lastSelectedImageProvider,
+            model,
+            provider,
             parameters: defaultValues,
             parametersSchema,
             isAspectRatioLocked: false,
@@ -413,9 +417,28 @@ export class GenerationConfigActionImpl {
             isInit: true,
           },
           false,
-          `initializeImageConfig/${lastSelectedImageModel}/${lastSelectedImageProvider}`,
+          `initializeImageConfig/${model}/${provider}`,
         );
       } catch {
+        if (preferred) {
+          // No explicit pair: the server rechecks the preference before charging. The
+          // user can still pick an enabled model manually without changing the default.
+          this.#set(
+            {
+              model: '',
+              provider: '',
+              isInit: true,
+              imageNum: defaultImageNum,
+              parameters: { prompt: '' },
+              parametersSchema: { prompt: { default: '' } },
+              activeAspectRatio: null,
+              isAspectRatioLocked: false,
+            },
+            false,
+            'initializeImageConfig/unavailable',
+          );
+          return;
+        }
         _initializeDefaultImageConfig();
       }
     } else {

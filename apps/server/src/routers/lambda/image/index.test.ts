@@ -25,6 +25,7 @@ const {
   mockBusinessFeatures,
 } = vi.hoisted(() => ({
   mockServerDB: {
+    getUserPreference: vi.fn(),
     transaction: vi.fn(),
   },
   mockGetKeyFromFullUrl: vi.fn(),
@@ -44,17 +45,14 @@ const {
   mockBusinessFeatures: { value: true },
 }));
 
-// Mock debug
 vi.mock('debug', () => ({
   default: () => () => {},
 }));
 
-// Mock database adaptor
 vi.mock('@/database/core/db-adaptor', () => ({
   getServerDB: vi.fn(async () => mockServerDB),
 }));
 
-// Mock FileService
 vi.mock('@/server/services/file', () => ({
   FileService: vi.fn(function () {
     return {
@@ -64,7 +62,6 @@ vi.mock('@/server/services/file', () => ({
   }),
 }));
 
-// Mock AsyncTaskModel
 vi.mock('@/database/models/asyncTask', () => ({
   AsyncTaskModel: vi.fn(function () {
     return {
@@ -82,9 +79,12 @@ vi.mock('@/database/models/generationTopic', () => ({
 }));
 
 vi.mock('@/database/models/user', () => ({
-  UserModel: {
-    findById: mockFindUserById,
-  },
+  UserModel: Object.assign(
+    vi.fn(function () {
+      return mockServerDB;
+    }),
+    { findById: mockFindUserById },
+  ),
 }));
 
 vi.mock('@/database/repositories/aiInfra', () => ({
@@ -105,7 +105,6 @@ vi.mock('@/server/globalConfig', () => ({
   getServerGlobalConfig: vi.fn(async () => ({ aiProvider: {} })),
 }));
 
-// Mock chargeBeforeGenerate
 vi.mock('@/business/server/image-generation/chargeBeforeGenerate', () => ({
   chargeBeforeGenerate: (params: any) => mockChargeBeforeGenerate(params),
 }));
@@ -144,12 +143,10 @@ vi.mock('@lobechat/business-model-bank/model-config', () => ({
   ) => mockIsLobeHubModelAvailable(...args),
 }));
 
-// Mock async caller
 vi.mock('@/server/routers/async/caller', () => ({
   createAsyncCaller: mockCreateAsyncCaller,
 }));
 
-// Mock drizzle-orm
 vi.mock('drizzle-orm', () => ({
   and: vi.fn(function (...args) {
     return args;
@@ -159,7 +156,6 @@ vi.mock('drizzle-orm', () => ({
   }),
 }));
 
-// Mock database schemas
 vi.mock('@/database/schemas', () => ({
   asyncTasks: { id: 'asyncTasks.id', userId: 'asyncTasks.userId' },
   generationBatches: { id: 'generationBatches.id' },
@@ -192,7 +188,6 @@ describe('imageRouter', () => {
     vi.clearAllMocks();
     mockInsertValues.length = 0;
 
-    // Default mock implementations
     mockResolveBusinessModelMapping.mockImplementation(
       async (_provider: string, model: string) => ({
         resolvedModelId: model,
@@ -208,7 +203,6 @@ describe('imageRouter', () => {
     mockGetAiProviderModelList.mockResolvedValue([]);
     mockGenerationTopicFindById.mockResolvedValue({ id: 'topic-1' });
 
-    // Setup default transaction mock
     const mockBatch = {
       id: 'batch-1',
       generationTopicId: 'topic-1',
@@ -315,6 +309,7 @@ describe('imageRouter', () => {
     );
 
     describe('default model selection', () => {
+      const sense = { model: 'sensenova-u1.6-lite', provider: 'newapi' };
       const imageModel = (providerId: string, id: string) => ({
         abilities: {},
         enabled: true,
@@ -326,26 +321,36 @@ describe('imageRouter', () => {
       beforeEach(() => {
         mockGetAiProviderRuntimeState.mockResolvedValue({
           enabledAiModels: [
+            imageModel(sense.provider, sense.model),
             imageModel('openai', 'gpt-image-2'),
             imageModel('lobehub', 'gpt-image-2'),
             imageModel('lobehub', 'gemini-3.1-flash-image:image'),
             { ...imageModel('lobehub', 'chat-model'), type: 'chat' },
           ],
-          enabledImageAiProviders: [{ id: 'openai' }, { id: 'lobehub' }],
+          enabledImageAiProviders: [{ id: 'openai' }, { id: 'lobehub' }, { id: 'newapi' }],
         });
       });
 
-      it('uses the image page default model when model and provider are omitted', async () => {
+      const generateDefault = () => {
         const caller = imageRouter.createCaller(createMockCtx());
-        await caller.createImage(createDefaultInput({ model: undefined, provider: undefined }));
+        return caller.createImage(createDefaultInput({ model: undefined, provider: undefined }));
+      };
+      const system = { model: 'gemini-3.1-flash-image:image', provider: 'lobehub' };
+      it.each([undefined, sense])('resolves account preference %j', async (defaultImageModel) => {
+        mockServerDB.getUserPreference.mockResolvedValueOnce({ defaultImageModel });
+        const expected = defaultImageModel ?? system;
+        await generateDefault();
+        expect(mockInsertValues[0]).toMatchObject(expected);
+        expect(mockChargeBeforeGenerate).toHaveBeenCalledWith(expect.objectContaining(expected));
+      });
 
-        expect(mockInsertValues[0]).toMatchObject({
-          model: 'gemini-3.1-flash-image:image',
-          provider: 'lobehub',
+      it('rejects a disabled default before charging', async () => {
+        mockServerDB.getUserPreference.mockResolvedValueOnce({
+          defaultImageModel: { ...sense, provider: 'disabled' },
         });
-        expect(mockChargeBeforeGenerate).toHaveBeenCalledWith(
-          expect.objectContaining({ model: 'gemini-3.1-flash-image:image', provider: 'lobehub' }),
-        );
+        await expect(generateDefault()).rejects.toThrow('disabled/sensenova-u1.6-lite');
+        expect(mockChargeBeforeGenerate).not.toHaveBeenCalled();
+        expect(mockServerDB.transaction).not.toHaveBeenCalled();
       });
 
       it('uses the first enabled provider serving an explicit model', async () => {

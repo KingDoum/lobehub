@@ -210,6 +210,23 @@ describe('NewAPI Runtime - 100% Branch Coverage', () => {
       mockProcessMultiProviderModelList.mockReturnValue([]);
     });
 
+    it('restores the Lite image schema when the gateway lists only a model id', async () => {
+      mockFetch.mockResolvedValue({ ok: false });
+      const actual = await vi.importActual<typeof modelParseModule>('../../utils/modelParse');
+      mockProcessMultiProviderModelList.mockImplementationOnce(
+        actual.processMultiProviderModelList,
+      );
+      const id = 'sensenova-u1.6-lite';
+      const result = await params.models({ client: createModelsClient(id) as any });
+      expect(result).toMatchObject([
+        {
+          id,
+          parameters: { size: { enum: expect.arrayContaining(['2720x1536', '4096x4096']) } },
+          type: 'image',
+        },
+      ]);
+    });
+
     it('should fetch models and process with processMultiProviderModelList', async () => {
       const mockClient = createModelsClient();
 

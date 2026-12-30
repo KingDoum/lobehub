@@ -205,10 +205,23 @@ export const imageRouter = router({
         }
         log('Resolved business image model selection: %s/%s', provider, model);
       } else if (!model || !provider) {
-        const enabledProviderModels = await getEnabledProviderModels();
-        const selection = resolveImageModelSelection(enabledProviderModels, { model, provider });
+        const [enabledProviderModels, preference] = await Promise.all([
+          getEnabledProviderModels(),
+          visitor ? undefined : new UserModel(serverDB, userId).getUserPreference(),
+        ]);
+        const preferred = preference?.defaultImageModel;
+        const selection = resolveImageModelSelection(
+          enabledProviderModels,
+          { model, provider },
+          preferred,
+        );
         if (!selection) {
-          const requested = [provider, model].filter(Boolean).join('/');
+          const requested =
+            preferred &&
+            (!model || model === preferred.model) &&
+            (!provider || provider === preferred.provider)
+              ? `${preferred.provider}/${preferred.model}`
+              : [provider, model].filter(Boolean).join('/');
           throw new TRPCError({
             code: 'BAD_REQUEST',
             message: requested
@@ -270,7 +283,10 @@ export const imageRouter = router({
           }
         }
 
-        const unsupportedParams = findUnsupportedImageParams(params, parametersSchema);
+        const unsupportedParams = findUnsupportedImageParams(params, parametersSchema, {
+          model,
+          provider,
+        });
         if (unsupportedParams.length > 0) {
           if (isDynamicallyRouted) {
             // Dynamically routed callers cannot predict optional formatting/sizing keys ahead of

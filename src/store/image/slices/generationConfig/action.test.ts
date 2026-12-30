@@ -8,6 +8,7 @@ import { extractDefaultValues, fluxSchnellParamsSchema } from 'model-bank';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useImageStore } from '@/store/image';
+import { useUserStore } from '@/store/user';
 
 const localStorageMock = vi.hoisted(() => {
   let store: Record<string, string> = {};
@@ -711,6 +712,30 @@ describe('GenerationConfigAction', () => {
           getState: () => ({ user: { id: 'test' } }),
         },
       }));
+    });
+
+    it('prefers the account model over device history and still allows manual changes', () => {
+      const user = useUserStore.getState();
+      const defaultImageModel = { model: 'flux/schnell', provider: 'fal' };
+      vi.spyOn(useUserStore, 'getState').mockReturnValueOnce({
+        ...user,
+        preference: { ...user.preference, defaultImageModel },
+      });
+      useImageStore.getState().initializeImageConfig(true, 'size-only-model', 'size-only-provider');
+      expect(useImageStore.getState()).toMatchObject(defaultImageModel);
+      useImageStore.getState().setModelAndProviderOnSelect('size-only-model', 'size-only-provider');
+      expect(useImageStore.getState().model).toBe('size-only-model');
+    });
+
+    it('does not submit a different explicit model when the account default is unavailable', () => {
+      const user = useUserStore.getState();
+      const defaultImageModel = { model: 'disabled', provider: 'newapi' };
+      vi.spyOn(useUserStore, 'getState').mockReturnValueOnce({
+        ...user,
+        preference: { ...user.preference, defaultImageModel },
+      });
+      useImageStore.getState().initializeImageConfig(true, 'flux/schnell', 'fal');
+      expect(useImageStore.getState()).toMatchObject({ isInit: true, model: '', provider: '' });
     });
 
     it('should initialize with remembered model when user is logged in', () => {

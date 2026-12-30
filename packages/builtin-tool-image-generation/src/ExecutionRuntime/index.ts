@@ -460,7 +460,8 @@ export class ImageGenerationExecutionRuntime {
           fallbackModel: model,
           fallbackProvider: matchedProvider.id,
           model,
-          provider: matchedProvider.id,
+          // Only the server knows the account default when multiple providers serve this id.
+          provider,
         };
       }
 

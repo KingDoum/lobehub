@@ -52,6 +52,29 @@ describe('createOpenAICompatibleImage', () => {
     vi.clearAllMocks();
   });
 
+  it('uses Images API for SenseNova Lite with native and CLI controls', async () => {
+    const model = 'sensenova-u1.6-lite';
+    const imageUrl = 'https://example.com/cover.png';
+    vi.mocked(mockClient.images.generate).mockResolvedValue({
+      created: 1,
+      data: [{ url: imageUrl }],
+    });
+    const params = { prompt: 'Cover', size: '2720x1536', watermark: true };
+    const wire = { ...params, output_format: 'png', response_format: 'url', self_correction: true };
+    for (const input of [{ ...params, outputFormat: 'png' }, wire]) {
+      expect(
+        await createOpenAICompatibleImage(mockClient, { model, params: input }, 'newapi'),
+      ).toMatchObject({ imageUrl });
+    }
+    expect(mockClient.images.generate).toHaveBeenNthCalledWith(1, {
+      model,
+      ...params,
+      output_format: 'png',
+    });
+    expect(mockClient.images.generate).toHaveBeenNthCalledWith(2, { model, ...wire });
+    expect(mockClient.chat.completions.create).not.toHaveBeenCalled();
+  });
+
   describe('chat model mode (model with :image suffix)', () => {
     describe('processImageUrlForChat function', () => {
       it('should process base64 data URI correctly', async () => {

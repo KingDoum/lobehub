@@ -65,3 +65,37 @@ describe('resolveImageModelSelection', () => {
     expect(resolveImageModelSelection(providers, { provider: 'openai' })).toBeUndefined();
   });
 });
+
+describe('account image default', () => {
+  const preferred = { model: 'sensenova-u1.6-lite', provider: 'newapi' };
+  const providers = [
+    provider('first', 'other', preferred.model),
+    provider('newapi', 'other', preferred.model),
+  ];
+
+  it('uses only the enabled account pair and never silently changes providers', () => {
+    expect(resolveImageModelSelection(providers, {}, preferred)).toEqual(preferred);
+    expect(resolveImageModelSelection(providers.slice(0, 1), {}, preferred)).toBeUndefined();
+    expect(resolveImageModelSelection(providers, {}, null)).toEqual({
+      model: 'other',
+      provider: 'first',
+    });
+  });
+
+  it('honors explicit choices and fills compatible partial requests', () => {
+    expect(resolveImageModelSelection(providers, { provider: 'newapi' }, preferred)).toEqual(
+      preferred,
+    );
+    expect(resolveImageModelSelection(providers, { model: preferred.model }, preferred)).toEqual(
+      preferred,
+    );
+    expect(resolveImageModelSelection(providers, { model: 'other' }, preferred)).toEqual({
+      model: 'other',
+      provider: 'first',
+    });
+    expect(resolveImageModelSelection(providers, { provider: 'first' }, preferred)).toEqual({
+      model: 'other',
+      provider: 'first',
+    });
+  });
+});

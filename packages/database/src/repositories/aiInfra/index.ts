@@ -16,6 +16,7 @@ import {
   resolveModelSearchDefaultSettings,
 } from 'model-bank';
 import { getDefaultModelProviderList } from 'model-bank/modelProviders';
+import { senseNovaLite } from 'model-bank/newapi';
 import pMap from 'p-map';
 
 import { merge, mergeArrayById } from '@/utils/merge';
@@ -183,7 +184,12 @@ export class AiInfraRepos {
                 ? item.settings
                 : merge(item.settings || {}, user.settings || {}),
               sort: user.sort ?? undefined,
-              type: normalizeAiModelType(user.type || item.type),
+              // As in getAiProviderModelList, an old chat row must not hide a bundled
+              // New API image model from enabledImageAiProviders.
+              type:
+                provider.id === 'newapi' && item.id === senseNovaLite.id && user.type === 'chat'
+                  ? item.type
+                  : normalizeAiModelType(user.type || item.type),
             };
             return injectSearchSettings(provider.id, mergedModel); // User modified local model, check search settings
           })
