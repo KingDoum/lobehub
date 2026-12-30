@@ -375,7 +375,6 @@ const dispatchHeteroAgentImpl = async (
             .then(() => true),
           completionLifecycle.mergeMetadata(operationId, {
             personalMemoryReadApis: prepared.personalMemoryReadApis,
-            personalMemoryResumeFingerprint: prepared.personalMemoryResumeFingerprint,
             personalMemoryToolsExposed: prepared.personalMemoryToolsExposed,
           }),
         ]),

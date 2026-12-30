@@ -659,9 +659,8 @@ export class HeterogeneousAgentService {
     let assistantMessageId = seedAssistantMessageId;
     let isolationThreadId: string | undefined;
     let orchestrationRole: 'member' | 'supervisor' | undefined;
-    // Unknown provenance cannot authorize either resume path.
+    // Unknown provenance cannot authorize native resume.
     let personalMemoryToolsExposed = true;
-    let fingerprint: string | undefined;
     let staleActiveOperationId: string | undefined;
     // Where the user's follow-ups queue: unknown (and never drained) until the
     // operation row says this is a top-level run.
@@ -683,15 +682,6 @@ export class HeterogeneousAgentService {
       }
       if (typeof metadata?.personalMemoryToolsExposed === 'boolean') {
         personalMemoryToolsExposed = metadata.personalMemoryToolsExposed;
-      }
-      if (
-        metadata?.personalMemoryToolsExposed === true &&
-        agentType === 'codex' &&
-        !operation?.parentOperationId &&
-        !operation?.threadId &&
-        typeof metadata.personalMemoryResumeFingerprint === 'string'
-      ) {
-        fingerprint = metadata.personalMemoryResumeFingerprint;
       }
       isolationThreadId = operation?.threadId ?? undefined;
       operationStartedAt = operation?.startedAt ?? operation?.createdAt ?? undefined;
@@ -782,7 +772,7 @@ export class HeterogeneousAgentService {
     }
 
     const resumeBindingUpdate = personalMemoryToolsExposed
-      ? memorySessionUpdate(fingerprint, result === 'success' ? sessionId : undefined)
+      ? memorySessionUpdate()
       : sessionId
         ? {
             heteroMemorySession: undefined,

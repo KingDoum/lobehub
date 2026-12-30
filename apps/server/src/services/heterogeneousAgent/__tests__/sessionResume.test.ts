@@ -154,9 +154,7 @@ describe('HeterogeneousAgentService — phase 2c session id persistence + resume
         });
 
         expect(updateMetadata).toHaveBeenCalledWith('topic-memory', {
-          heteroMemorySession: fingerprint
-            ? { fingerprint, sessionId: 'session-that-saw-memory' }
-            : undefined,
+          heteroMemorySession: undefined,
           heteroSessionId: undefined,
         });
       },

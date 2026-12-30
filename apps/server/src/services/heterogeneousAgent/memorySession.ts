@@ -1,9 +1,5 @@
-/** A private binding can only replace the ordinary one after a successful finish. */
-export const memorySessionUpdate = (fingerprint?: string, sessionId?: string) => {
-  const binding = fingerprint && sessionId ? { fingerprint, sessionId } : undefined;
-  return {
-    heteroMemorySession: binding,
-    ...(binding && { heteroSessionCarryover: undefined }),
-    heteroSessionId: undefined,
-  };
-};
+/** Clear ordinary and legacy private bindings without retaining a memory-bearing session. */
+export const memorySessionUpdate = () => ({
+  heteroMemorySession: undefined,
+  heteroSessionId: undefined,
+});

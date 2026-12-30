@@ -361,3 +361,117 @@ it('vetoes a positive verdict when the reply contradicts evidence', async () => 
   judge.consistent = false;
   expect((await review(db, buildInput())).action).toBe('rework');
 });
+it('recognizes successful foreground Codex checks but rejects shell chains and background jobs', async () => {
+  await addArtifact();
+  await addSuccessfulToolResult();
+  for (const [command, isBackground, action] of [
+    ["/usr/bin/zsh -lc 'bunx vitest run report.test.ts'", false, 'passed'],
+    ['vitest run; true', false, 'rework'],
+    ['vitest run', true, 'rework'],
+  ] as const) {
+    await db
+      .update(messagePlugins)
+      .set({
+        apiName: 'command_execution',
+        identifier: 'codex',
+        arguments: JSON.stringify({ command }),
+        state: { exitCode: 0, success: true, isBackground },
+      })
+      .where(eq(messagePlugins.id, 'autonomy-review-tool-result'));
+    expect((await review(db, buildInput())).action).toBe(action);
+  }
+});
+it('keeps evidence for human acceptance without a model call at the cap', async () => {
+  await addArtifact();
+  await addSuccessfulToolResult();
+  const { initModelRuntimeForRequest } =
+    await import('@/server/modules/AgentRuntime/llmRelay/oneShot');
+  vi.mocked(initModelRuntimeForRequest).mockClear();
+  const result = await review(db, { ...buildInput(), evidenceOnly: true });
+  expect(result.action).toBe('decision');
+  expect(result.evidence.map((e) => e.criterionId)).toEqual(
+    expect.arrayContaining(['deliverable', 'verified']),
+  );
+  expect(initModelRuntimeForRequest).not.toHaveBeenCalled();
+});
+it('requires a matching persisted answer and an inspection for diagnostic work', async () => {
+  const goal = '请排查日志并分析根因';
+  const criteria = criteriaFor(goal);
+  const input = { ...buildInput(), criteria, goal, reply: '日志显示磁盘已满' };
+  await db
+    .update(autonomyExecutions)
+    .set({ state: { goal, criteria, startedAt, version: 1 } })
+    .where(eq(autonomyExecutions.id, executionId));
+  await db.insert(messages).values({
+    id: 'autonomy-review-assistant',
+    userId,
+    topicId,
+    agentId,
+    role: 'assistant',
+    content: input.reply,
+    metadata: { operationId },
+  });
+  expect((await review(db, input)).action).toBe('rework');
+  await addSuccessfulToolResult();
+  await db
+    .update(messages)
+    .set({ content: 'disk full' })
+    .where(eq(messages.id, 'autonomy-review-tool-result'));
+  await db
+    .update(messagePlugins)
+    .set({
+      apiName: 'command_execution',
+      identifier: 'codex',
+      arguments: JSON.stringify({ command: "/usr/bin/zsh -lc 'rg disk server.log'" }),
+      state: { exitCode: 0, success: true, isBackground: false },
+    })
+    .where(eq(messagePlugins.id, 'autonomy-review-tool-result'));
+  expect((await review(db, input)).action).toBe('passed');
+  expect((await review(db, { ...input, reply: '别的结论' })).action).toBe('rework');
+  await db
+    .update(messages)
+    .set({ content: 'Authorization: Bearer private-value' })
+    .where(eq(messages.id, 'autonomy-review-tool-result'));
+  expect((await review(db, input)).action).toBe('rework');
+});
+it('requires completed Codex file changes for delivery evidence', async () => {
+  const goal = '修复登录';
+  const criteria = criteriaFor(goal);
+  const input = { ...buildInput(), goal, criteria };
+  await db
+    .update(autonomyExecutions)
+    .set({ state: { goal, criteria, startedAt, version: 1 } })
+    .where(eq(autonomyExecutions.id, executionId));
+  await db.insert(messages).values({
+    id: 'autonomy-review-assistant',
+    userId,
+    topicId,
+    agentId,
+    role: 'assistant',
+    metadata: { operationId },
+  });
+  await addSuccessfulToolResult();
+  await db.insert(messages).values({
+    id: 'file-result',
+    userId,
+    topicId,
+    agentId,
+    role: 'tool',
+    parentId: 'autonomy-review-assistant',
+    content: 'File changes failed.',
+  });
+  await db.insert(messagePlugins).values({
+    id: 'file-result',
+    apiName: 'file_change',
+    identifier: 'codex',
+    toolCallId: 'change',
+    userId,
+    state: { changes: [{ kind: 'update', path: 'login.ts' }] },
+  });
+  expect((await review(db, input)).action).toBe('rework');
+  await db
+    .update(messages)
+    .set({ content: 'File changes applied.' })
+    .where(eq(messages.id, 'file-result'));
+  expect((await review(db, input)).action).toBe('passed');
+});

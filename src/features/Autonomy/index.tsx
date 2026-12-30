@@ -52,6 +52,40 @@ function Execution({
   const [confirm, setConfirm] = useState<Action>();
   const [failed, setFailed] = useState(false);
   const { state: s } = item;
+  const reasonLabel = (reason: string) => {
+    switch (reason) {
+      case 'budget': {
+        return t('autonomy.stop.budget');
+      }
+      case 'dispatch outcome unknown': {
+        return t('autonomy.stop.dispatchUnknown');
+      }
+      case 'dispatch device offline': {
+        return t('autonomy.stop.offline');
+      }
+      case 'dispatch unavailable': {
+        return t('autonomy.stop.unavailable');
+      }
+      case 'dispatch verification pending': {
+        return t('autonomy.stop.checking');
+      }
+      case 'interrupted': {
+        return t('autonomy.metric.interrupted');
+      }
+      case 'superseded': {
+        return t('autonomy.metric.superseded');
+      }
+      case 'light completion': {
+        return t('autonomy.lightDone');
+      }
+      case 'external wait requires full mode': {
+        return t('autonomy.lightWait');
+      }
+      default: {
+        return reason;
+      }
+    }
+  };
   const counters = executionCounters(s, item.limits);
   const title = executionTitle(s.goal) || t('autonomy.task');
   const actions: Action[] =
@@ -123,13 +157,7 @@ function Execution({
         </Text>
         {s.levelReason && <Text>{t(`autonomy.why.${s.levelReason}`)}</Text>}
         {counters && <Text type={'secondary'}>{t('autonomy.counters', counters)}</Text>}
-        <Text>
-          {s.reason === 'light completion'
-            ? t('autonomy.lightDone')
-            : s.reason === 'external wait requires full mode'
-              ? t('autonomy.lightWait')
-              : s.reason}
-        </Text>
+        <Text>{reasonLabel(s.reason)}</Text>
         {s.batches?.slice(s.batch ?? 0).map((batch) => (
           <Text key={batch}>{batch}</Text>
         ))}
@@ -199,7 +227,7 @@ function Execution({
           {s.history.map((event, i) => (
             <div key={i}>
               {new Date(event.at).toLocaleString()} · {t(`autonomy.${event.status}`)} ·{' '}
-              {event.reason}
+              {reasonLabel(event.reason)}
             </div>
           ))}
           {s.hits.map((hit) => (

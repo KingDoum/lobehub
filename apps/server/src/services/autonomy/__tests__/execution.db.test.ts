@@ -612,3 +612,101 @@ it('locks the current automatic level and pauses rather than escalating an expli
   await sweep(db);
   expect(send).not.toHaveBeenCalled();
 });
+
+it('keeps progress questions from replacing an active task', async () => {
+  await register(db, input, [], []);
+  await (await prepare(db, { ...input, goal: '帮我看看现在的进度' }, 'anchor')).bind('followup');
+  expect((await current()).id).toBe(operationId);
+  expect((await current()).state.status).toBe('running');
+});
+it('records a light completion even at the spending limit', async () => {
+  await (await prepare(db, { ...input, goal: '/L1 检查磁盘' }, 'anchor')).bind(operationId);
+  vi.stubEnv('AUTONOMY_TOKENS', '0');
+  await finish(db, { operationId, reason: 'done', reply: '剩余 10 GB', toolCalls: 1 });
+  expect((await current()).state.status).toBe('completed');
+});
+it('collects full-mode evidence at the cap without dispatching more work', async () => {
+  vi.stubEnv('AUTONOMY_REVIEW', '1');
+  vi.stubEnv('AUTONOMY_TOKENS', '0');
+  const operationId = 'op-capped-review';
+  await register(db, { ...input, operationId }, [], []);
+  await db
+    .insert(agentOperations)
+    .values({ id: operationId, userId, topicId, agentId, status: 'done', trigger: 'chat' });
+  await finish(db, { operationId, reason: 'done', reply: '已完成', toolCalls: 1 });
+  await sweep(db);
+  expect((await current()).state).toMatchObject({
+    status: 'decision',
+    reason: 'budget',
+    decisionMode: 'review',
+    evidence: [expect.objectContaining({ criterionId: 'execution-record' })],
+  });
+  expect(send).not.toHaveBeenCalled();
+});
+it('retires an unstarted transient reservation once and schedules bounded recovery', async () => {
+  await register(db, input, [], []);
+  await change(
+    db,
+    await current(),
+    { status: 'waiting', pending: 'dispatch', reason: 'continue' },
+    0,
+  );
+  send.mockImplementationOnce(async (_db, { operationId: id }) => {
+    await db
+      .insert(agentOperations)
+      .values({ id, userId, topicId, agentId, status: 'idle', trigger: 'chat' });
+    throw new Error('DEVICE_OFFLINE');
+  });
+  await Promise.all([sweep(db), sweep(db)]);
+  const row = await current();
+  expect(row.state).toMatchObject({
+    status: 'waiting',
+    pending: 'dispatch',
+    retries: 1,
+    reason: 'dispatch device offline',
+  });
+  expect(
+    (await db.select().from(agentOperations).where(eq(agentOperations.id, row.operationId)))[0]
+      .status,
+  ).toBe('abandoned');
+  expect(send).toHaveBeenCalledTimes(1);
+});
+it('does not replay a transient failure if the operation already started', async () => {
+  await register(db, input, [], []);
+  await change(
+    db,
+    await current(),
+    { status: 'waiting', pending: 'dispatch', reason: 'continue' },
+    0,
+  );
+  send.mockImplementationOnce(async (_db, { operationId: id }) => {
+    await db.insert(agentOperations).values({
+      id,
+      userId,
+      topicId,
+      agentId,
+      status: 'running',
+      startedAt: new Date(),
+      trigger: 'chat',
+    });
+    throw new Error('DEVICE_OFFLINE');
+  });
+  await sweep(db);
+  const row = await current();
+  expect(row.state).toMatchObject({ status: 'running', pending: 'watch', retries: 0 });
+  await finish(db, { operationId: row.operationId, reason: 'done', reply: '已完成', toolCalls: 1 });
+  expect((await current()).state.status).toBe('reviewing');
+  expect(send).toHaveBeenCalledTimes(1);
+});
+it('keeps watching a running operation when no further tokens can be spent', async () => {
+  vi.stubEnv('AUTONOMY_TOKENS', '0');
+  const id = 'op-capped-running';
+  await register(db, { ...input, operationId: id }, [], []);
+  await db
+    .insert(agentOperations)
+    .values({ id, userId, topicId, agentId, status: 'running', trigger: 'chat' });
+  await change(db, await current(), { status: 'running', pending: 'watch', reason: 'started' }, 0);
+  await sweep(db);
+  expect((await current()).state.pending).toBe('watch');
+  expect(send).not.toHaveBeenCalled();
+});

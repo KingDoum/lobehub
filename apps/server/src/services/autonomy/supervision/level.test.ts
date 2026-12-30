@@ -42,3 +42,10 @@ it('reserves standalone controls for existing work', () => {
   expect(classify('停止自治')).toEqual({ action: 'terminate' });
   expect(classify('帮我弄清楚这件事')).toEqual({ ambiguous: true });
 });
+it.each([
+  '你去看一下夜间回顾是否顺畅，然后自主决策你去研究一下',
+  '帮我深入研究自治机制',
+  '请排查日志并分析根因',
+])('tracks complex investigations: %s', (goal) =>
+  expect(classify(goal)).toMatchObject({ level: 2 }),
+);

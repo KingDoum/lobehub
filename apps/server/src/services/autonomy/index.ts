@@ -329,8 +329,6 @@ export async function finish(db: LobeChatDatabase, event: Completion) {
       120000,
     );
   const cap = limits();
-  if (exhausted({ ...s, ...progress }))
-    return change(db, row, { ...progress, status: 'decision', reason: 'budget' });
   const outcome = decide({
     ...s,
     ...cap,
@@ -350,6 +348,11 @@ export async function finish(db: LobeChatDatabase, event: Completion) {
     reason: outcome.reason,
     ...(promote ? { level: 2 as const, levelReason: 'progress' as const } : {}),
   };
+  if (
+    (outcome.action === 'continue' || outcome.action === 'wait') &&
+    exhausted({ ...s, ...progress })
+  )
+    return change(db, row, { ...base, status: 'decision', reason: 'budget' });
   if (s.level === 1 && !promote && event.reason === 'done' && outcome.action === 'wait') {
     return change(db, row, {
       ...base,
@@ -415,7 +418,7 @@ async function processRow(db: LobeChatDatabase, row: Row) {
     await change(db, lease, { status: 'completed', reason: s.reason, ...lesson });
     return;
   }
-  if (exhausted(s)) return decision(db, row, 'budget');
+  if (s.pending === 'dispatch' && exhausted(s)) return decision(db, row, 'budget');
   if (s.pending === 'judging') return decision(db, row, 'review outcome unknown');
   if (s.pending === 'watch') {
     const [op] = await db
@@ -465,6 +468,8 @@ async function processRow(db: LobeChatDatabase, row: Row) {
         error: op.error?.message,
       });
     }
+    // Observing an already running operation does not consume the token budget.
+    if (Date.now() - s.startedAt >= limits().minutes * 60000) return decision(db, row, 'budget');
     await db
       .update(runs)
       .set({ dueAt: new Date(Date.now() + 120000) })
@@ -472,6 +477,7 @@ async function processRow(db: LobeChatDatabase, row: Row) {
     return;
   }
   if (s.pending === 'review') {
+    const evidenceOnly = exhausted(s);
     if (process.env.AUTONOMY_REVIEW !== '1') return decision(db, row, 'review disabled');
     // A crashed or timed-out judge cannot incur a second charge without consent.
     if (!(await checkWait(db, row))) return;
@@ -491,6 +497,7 @@ async function processRow(db: LobeChatDatabase, row: Row) {
         usage.cost += Number.isFinite(cost) ? Math.max(0, cost) : 0;
       },
       ...context,
+      evidenceOnly: evidenceOnly || exhausted(s),
       criteria: s.criteria,
       operationId: row.operationId,
       reply: s.checkpoint ?? '',
@@ -592,8 +599,54 @@ async function processRow(db: LobeChatDatabase, row: Row) {
   ].join('\n');
   try {
     await dispatch(db, { ...identity(row), operationId, prompt });
-  } catch {
-    await decision(db, claim, 'dispatch outcome unknown');
+  } catch (error) {
+    // Never persist provider messages or retry an operation that may have started.
+    const code = error instanceof Error ? error.message.replace(/ \(HTTP 5\d\d\)$/u, '') : '';
+    const reason =
+      code === 'DEVICE_OFFLINE'
+        ? 'dispatch device offline'
+        : /^(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|DEVICE_UNAVAILABLE|DEVICE_CHANNEL_UNAVAILABLE)$/u.test(
+              code,
+            )
+          ? 'dispatch unavailable'
+          : undefined;
+    console.warn('[autonomy] dispatch', operationId, reason ?? 'dispatch outcome unknown');
+    if (reason && s.retries < limits().maxRetries && !exhausted(s)) {
+      // recordStart also claims by idle status. Only one of these updates can win.
+      const [retired] = await db
+        .update(ops)
+        .set({ status: 'abandoned', completedAt: new Date() })
+        .where(
+          and(
+            eq(ops.id, operationId),
+            eq(ops.userId, row.userId),
+            eq(ops.topicId, row.topicId),
+            eq(ops.agentId, row.agentId),
+            row.workspaceId ? eq(ops.workspaceId, row.workspaceId) : isNull(ops.workspaceId),
+            eq(ops.status, 'idle'),
+            isNull(ops.startedAt),
+          ),
+        )
+        .returning({ id: ops.id });
+      if (retired)
+        return change(
+          db,
+          claim,
+          { status: s.status, pending: 'dispatch', reason, retries: s.retries + 1 },
+          Math.min(900000, 15000 * 2 ** s.retries),
+        );
+    }
+    // Keep watching the same reservation so a late start or completion is observed.
+    await change(
+      db,
+      claim,
+      {
+        status: details(claim).status,
+        pending: 'watch',
+        reason: reason ?? 'dispatch verification pending',
+      },
+      120000,
+    );
   }
 }
 export async function sweep(db: LobeChatDatabase) {

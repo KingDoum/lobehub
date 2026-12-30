@@ -112,13 +112,7 @@ const exec = async (options: ExecOptions, askMcpLifecycle: AskUserMcpLifecycle):
 
   const operationId = options.operationId || randomUUID();
   const protectLocalTraceContent = resolved.describe().includes(HETERO_PERSONAL_MEMORY_TOOLS_TAG);
-  // Only the server dispatch supplies a matching private binding. Keep trace redaction on.
-  const privateResume =
-    serverIngest &&
-    process.env.LOBEHUB_JWT &&
-    options.type === 'codex' &&
-    options.memoryResume === options.resume;
-  const resume = protectLocalTraceContent && !privateResume ? undefined : options.resume;
+  const resume = protectLocalTraceContent ? undefined : options.resume;
 
   // Optional raw stream dump (pre-adapter stdout/stderr) for debugging.
   let rawDump: RawStreamDump | undefined;
@@ -1106,7 +1100,6 @@ export function registerHeteroCommand(program: Command) {
       'Read full multimodal prompt as JSON content blocks from a file. Use `-` for stdin.',
     )
     .option('--codex-app-server', 'Run Codex through its native app-server protocol')
-    .option('--memory-resume <sessionId>', 'Server-selected private Codex session for this run')
     .option('-r, --resume <sessionId>', 'Resume an existing agent session by its native id')
     .option('-d, --cwd <path>', 'Working directory for the spawned agent (default: process.cwd())')
     .option('--mode <mode>', 'Forward a resolved Amp agent mode selection to the agent CLI')

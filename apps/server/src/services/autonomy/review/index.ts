@@ -40,6 +40,7 @@ interface ReviewInput {
   agentId: string;
   criteria: Criterion[];
   currentBatch?: string;
+  evidenceOnly?: boolean;
   executionId: string;
   goal: string;
   maxReworks: number;
@@ -75,6 +76,27 @@ export const criteriaFor = (goal: string): Criterion[] => {
         evidenceKinds: ['assistant_answer'],
         description:
           'Independently solve the self-contained request. The persisted answer must be correct, complete and in the requested format. No tool use is required.',
+      },
+    ];
+  const investigation =
+    /研究|排查|诊断|调查/u.test(goal) &&
+    !/修改|修复|实现|部署|发布|生成|保存|写入|提交|导出|安装|创建|交付|删除|升级|发送|执行|构建|测试|验收|开发|\b(?:build|fix|write|deploy|test|create|update)\b/iu.test(
+      goal,
+    );
+  if (investigation)
+    return [
+      {
+        id: 'findings',
+        required: true,
+        evidenceKinds: ['assistant_answer'],
+        description:
+          'The persisted answer reports the findings and their limits. Verify each conclusion against inspection results.',
+      },
+      {
+        id: 'result-verified',
+        required: true,
+        evidenceKinds: ['tool_result'],
+        description: 'Inspection results directly support the findings in this operation.',
       },
     ];
   const normalized = goal.toLowerCase();
@@ -409,6 +431,7 @@ export const review = async (
       content: messages.content,
       createdAt: messages.createdAt,
       messageError: messages.error,
+      identifier: messagePlugins.identifier,
       toolName: messagePlugins.apiName,
       toolArgs: messagePlugins.arguments,
       toolError: messagePlugins.error,
@@ -486,21 +509,21 @@ export const review = async (
   const requestedCriteria = input.criteria.length ? input.criteria : criteriaFor(input.goal);
   const batchGoal = state.batches?.[state.batch ?? 0] ?? input.goal;
   const isText = requestedCriteria.some((item) => item.id === 'text-answer');
+  const findings = requestedCriteria.some((item) => item.id === 'findings');
   const latest = operationAssistantMessages[0];
   // Web chat creates a placeholder before the operation and writes its answer afterwards.
   const answerWrittenAt = latest?.updatedAt.getTime();
   if (
-    isText &&
+    ((isText && textDelivery(batchGoal)) || findings) &&
     latest &&
     !latest.error &&
     answerWrittenAt !== undefined &&
     answerWrittenAt >= operationStartedAt &&
     input.reply.trim() &&
-    latest.content?.trim() === input.reply.trim() &&
-    textDelivery(batchGoal)
+    latest.content?.trim() === input.reply.trim()
   ) {
     evidence.push({
-      criterionId: 'text-answer',
+      criterionId: findings ? 'findings' : 'text-answer',
       source: 'messages',
       reference: latest.id,
       observedAt: answerWrittenAt,
@@ -508,6 +531,7 @@ export const review = async (
     });
   }
   if (
+    linkedFiles.length > 0 &&
     requestedCriteria.some(
       (criterion) => criterion.required && criterion.evidenceKinds.includes('artifact'),
     )
@@ -563,23 +587,53 @@ export const review = async (
     const toolState = message.toolState as Record<string, unknown> | null;
     if (toolState?.error || toolState?.isError || toolState?.success === false) continue;
     let tool = message.toolName;
-    if (/^(?:runCommand|execCommand|exec_command|shell)$/iu.test(tool)) {
+    const codex = message.identifier === 'codex';
+    if (
+      tool === 'file_change' &&
+      (!codex ||
+        !Array.isArray(toolState?.changes) ||
+        !toolState.changes.length ||
+        !/^File changes applied(?: \(.+\))?\.$/u.test(message.content ?? ''))
+    )
+      continue;
+    if (
+      tool === 'command_execution' ||
+      /^(?:runCommand|execCommand|exec_command|shell)$/iu.test(tool)
+    ) {
+      if (
+        tool === 'command_execution' &&
+        (!codex || toolState?.success !== true || toolState.isBackground !== false)
+      )
+        continue;
       if (toolState?.exitCode !== 0) continue;
       try {
         const args = JSON.parse(message.toolArgs ?? '{}');
-        const command = args?.command ?? args?.cmd;
-        if (typeof command !== 'string' || /[;&|`]/u.test(command)) continue;
+        const raw = args?.command ?? args?.cmd;
+        if (typeof raw !== 'string') continue;
+        const command =
+          /^(?:\/usr)?\/bin\/(?:zsh|bash|sh) -lc (['"])([^'"\n]+)\1$/u.exec(raw)?.[2] ?? raw;
+        if (/[;&|`$<>\n\r]/u.test(command)) continue;
         const match =
           /^(?:(?:bunx?|pnpm|npx|npm) +)?(?:run +)?(vitest|jest|test|pytest|playwright|build|compile|check|lint|verify|type-check)(?: |$)/iu.exec(
             command.trim(),
           );
-        if (!match) continue;
-        tool = match[1];
+        if (match) tool = match[1];
+        else if (
+          findings &&
+          !/(?:\.env\b|authorization:|bearer |password|api[_-]?key|secret|private key|token["']?\s*[:=])/iu.test(
+            `${command} ${message.content}`,
+          ) &&
+          /^(?:rg|grep|head|tail|stat|df|journalctl|docker (?:logs|ps)|git (?:log|show|diff|status)) +\S/u.test(
+            command.trim(),
+          )
+        )
+          tool = 'inspect';
+        else continue;
       } catch {
         continue;
       }
     }
-    const summary = `Successful persisted tool result (${message.toolName}): ${String(message.content).slice(0, 1000)}`;
+    const summary = `Successful persisted tool result (${tool}): ${String(message.content).slice(0, 1000)}`;
     for (const criterion of requiredCriteria) {
       if (
         criterion.evidenceKinds.includes('tool_result') &&
@@ -629,6 +683,7 @@ export const review = async (
     };
   }
 
+  if (input.evidenceOnly) return { action: 'decision', reason: 'budget', evidence };
   if (process.env.AUTONOMY_JUDGE !== '1') {
     return {
       action: 'decision',

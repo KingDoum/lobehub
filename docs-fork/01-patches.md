@@ -19,26 +19,26 @@
 
 ## 一览
 
-| 编号 | 补丁                                                          | 文件数 | 状态              |
-| ---- | ------------------------------------------------------------- | ------ | ----------------- |
-| P-01 | 工具结果截断上限可配（`TOOL_RESULT_MAX_LENGTH`）              | 2      | 已部署            |
-| P-02 | 网页抓取大页面（`MAX_HTML_SIZE`）+ title 回退                 | 2      | 已部署            |
-| P-03 | 频道路由 / mini 模型默认值改指本部署可用的 `newapi/deepseek-flash` | 1      | 已部署            |
-| P-04 | `runCommand` 默认超时 600s                                    | 1      | 已部署            |
-| P-05 | Agent Signal 开关 + 内置 agent 覆盖                           | 6      | 已部署            |
-| P-06 | 定时任务原子锁（防并发 QStash 投递）                          | 1      | 已部署            |
-| P-07 | 记忆抽取改为同步执行                                          | 1      | 已部署            |
-| P-08 | downstash 不支持 QStash schedule API → 跳过                   | 1      | 已部署            |
-| P-09 | Gotify 通知桩充填（5 个事件）                                 | 6      | 已部署            |
-| P-10 | 站内通知 inbox 投递                                           | 2      | 已部署            |
-| P-11 | mirror persist（成员事件写入 supervisor stream）              | 2      | 已部署            |
-| P-12 | 自定义构建 CI（GHA → GHCR + Windows Desktop）                 | 1      | 已部署            |
-| P-13 | MCP 连接器描述透传                                            | 2      | 已部署 / 已验证   |
-| P-14 | 定时任务成功推送独立开关（`GOTIFY_NOTIFY_SCHEDULED_TASK_OK`） | 1      | 已部署            |
-| P-15 | 恢复开源版「频道（Channel）」                                 | 483    | 已部署            |
-| P-16 | AIHubMix 补 Nano Banana 2.1 图片模型卡                        | 1      | 已被 P-19 取代    |
-| P-17 | 搜索 provider 网络级失败重试（含回归测试）                    | 2      | 已部署 / 已验证   |
-| P-18 | Channel 多 Agent 圆桌（Thread 持久编排）                      | 23     | 已部署 / 部分验收 |
+| 编号 | 补丁                                                                | 文件数 | 状态              |
+| ---- | ------------------------------------------------------------------- | ------ | ----------------- |
+| P-01 | 工具结果截断上限可配（`TOOL_RESULT_MAX_LENGTH`）                    | 2      | 已部署            |
+| P-02 | 网页抓取大页面（`MAX_HTML_SIZE`）+ title 回退                       | 2      | 已部署            |
+| P-03 | 频道路由 /mini 模型默认值改指本部署可用的 `newapi/deepseek-flash`   | 1      | 已部署            |
+| P-04 | `runCommand` 默认超时 600s                                          | 1      | 已部署            |
+| P-05 | Agent Signal 开关 + 内置 agent 覆盖                                 | 6      | 已部署            |
+| P-06 | 定时任务原子锁（防并发 QStash 投递）                                | 1      | 已部署            |
+| P-07 | 记忆抽取改为同步执行                                                | 1      | 已部署            |
+| P-08 | downstash 不支持 QStash schedule API → 跳过                         | 1      | 已部署            |
+| P-09 | Gotify 通知桩充填（5 个事件）                                       | 6      | 已部署            |
+| P-10 | 站内通知 inbox 投递                                                 | 2      | 已部署            |
+| P-11 | mirror persist（成员事件写入 supervisor stream）                    | 2      | 已部署            |
+| P-12 | 自定义构建 CI（GHA → GHCR + Windows Desktop）                       | 1      | 已部署            |
+| P-13 | MCP 连接器描述透传                                                  | 2      | 已部署 / 已验证   |
+| P-14 | 定时任务成功推送独立开关（`GOTIFY_NOTIFY_SCHEDULED_TASK_OK`）       | 1      | 已部署            |
+| P-15 | 恢复开源版「频道（Channel）」                                       | 483    | 已部署            |
+| P-16 | AIHubMix 补 Nano Banana 2.1 图片模型卡                              | 1      | 已被 P-19 取代    |
+| P-17 | 搜索 provider 网络级失败重试（含回归测试）                          | 2      | 已部署 / 已验证   |
+| P-18 | Channel 多 Agent 圆桌（Thread 持久编排）                            | 23     | 已部署 / 部分验收 |
 | P-19 | 图片模型卡改由 `LOBE_EXTRA_IMAGE_MODELS` 声明（取代 P-16 硬编码卡） | 6      | 代码已改 / 待部署 |
 
 ---
@@ -61,7 +61,7 @@
 - **commit**：`42d432d89f`
 - **文件**：`packages/web-crawler/src/crawImpl/browserless.ts`、`packages/web-crawler/src/utils/htmlToMarkdown.ts`
 
-**动机**：两件事——① SPA 大页面被默认 HTML 体积上限截断，抽出空内容；改为 `MAX_HTML_SIZE` 可配。② Readability 解析失败时回退取 `<title>`，至少让模型知道页面是什么，而不是返回空。
+**动机**：两件事 ——① SPA 大页面被默认 HTML 体积上限截断，抽出空内容；改为 `MAX_HTML_SIZE` 可配。② Readability 解析失败时回退取 `<title>`，至少让模型知道页面是什么，而不是返回空。
 
 **验证**：抓一个已知的大 SPA 页面，确认返回非空且含标题。
 
@@ -77,10 +77,10 @@
 **动机**：上游把两个「后台小任务」的默认模型指向本部署跑不通的 provider，改成本部署实际启用的
 `newapi/deepseek-flash`。当前值与上游默认的差异：
 
-| 常量 | 上游默认（v2.3.7 / v2.3.9） | 本 fork | 不改会怎样 |
-|-|-|-|-|
-| `DEFAULT_CHANNEL_ROUTING_MODEL` / `_PROVIDER` | `jev-1.14.0` / `typesafe`（v2.3.9 仍未变） | `deepseek-flash` / `newapi` | 云版专用决策模型，自部署无此 provider → 频道消息 `400 matched user group has no available model instance`，`routing_status=unassigned` |
-| `DEFAULT_MINI_MODEL` / `_PROVIDER` | `gpt-5.6-luna` / `openai`（v2.3.9 改为 `lobebase`） | `deepseek-flash` / `newapi` | 本部署 `ai_providers` 里 `openai` 是 `enabled=false`；`newapi` 的频道开场白工具调用会返回 `StructuredOutputError`，开场器随后用同一模型读取普通文本 JSON |
+| 常量                                          | 上游默认（v2.3.7 /v2.3.9）                          | 本 fork                     | 不改会怎样                                                                                                                                               |
+| --------------------------------------------- | --------------------------------------------------- | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DEFAULT_CHANNEL_ROUTING_MODEL` / `_PROVIDER` | `jev-1.14.0` / `typesafe`（v2.3.9 仍未变）          | `deepseek-flash` / `newapi` | 云版专用决策模型，自部署无此 provider → 频道消息 `400 matched user group has no available model instance`，`routing_status=unassigned`                   |
+| `DEFAULT_MINI_MODEL` / `_PROVIDER`            | `gpt-5.6-luna` / `openai`（v2.3.9 改为 `lobebase`） | `deepseek-flash` / `newapi` | 本部署 `ai_providers` 里 `openai` 是 `enabled=false`；`newapi` 的频道开场白工具调用会返回 `StructuredOutputError`，开场器随后用同一模型读取普通文本 JSON |
 
 ⚠️ `DEFAULT_MODEL` / `DEFAULT_PROVIDER`（`deepseek-v4-flash` / `deepseek`）**不是本 fork 的补丁**，是 v2.3.7 上游原值；
 v2.3.9 上游把它改成了 `deepseek-flash` / `lobebase`（LobeBase 是官方网关，需要 lobebase.com 的 key）。
@@ -110,7 +110,7 @@ v2.3.9 上游把它改成了 `deepseek-flash` / `lobebase`（LobeBase 是官方�
 - **commit**：`26a500eb56`
 - **文件**：`apps/server/src/services/agentSignal/services/selfIteration/{feedback,reflection,review}/server.ts`、`packages/builtin-agents/src/agents/{nightly-review,self-feedback-intent,self-reflection}/index.ts`
 
-**动机**：让 Agent Signal 的三条自迭代链路可用环境变量开关，并允许覆盖内置 agent 的提示词/模型，便于自部署按需关闭或调整。
+**动机**：让 Agent Signal 的三条自迭代链路可用环境变量开关，并允许覆盖内置 agent 的提示词 / 模型，便于自部署按需关闭或调整。
 
 **验证**：改 env 后观察对应 selfIteration 任务是否按开关跳过。
 
@@ -123,7 +123,7 @@ v2.3.9 上游把它改成了 `deepseek-flash` / `lobebase`（LobeBase 是官方�
 - **commits**：`9d0850e5d8`（主）、`3f8ddfb838`（标题写模型，实际改这里）
 - **文件**：`apps/server/src/services/taskRunner/scheduleTick.ts`
 
-**动机**：`runScheduleTick` 在多实例/重复投递下会并发执行，导致同一任务被触发多次。加原子锁保证单次执行。
+**动机**：`runScheduleTick` 在多实例 / 重复投递下会并发执行，导致同一任务被触发多次。加原子锁保证单次执行。
 
 **验证**：并发触发两次 tick，确认只有一个真正执行（看日志 / 任务执行记录不重复）。
 
@@ -177,7 +177,7 @@ v2.3.9 上游把它改成了 `deepseek-flash` / `lobebase`（LobeBase 是官方�
 - **commit**：`1a7a7b176b`
 - **文件**：`apps/server/src/services/notification/deliverInbox.ts`（新增 138 行）、`agentRuntime/CompletionLifecycle/recall.ts`
 
-**动机**：只填 Gotify 后手机能弹，但站内通知中心永远是空的——`notifications` / `notification_deliveries` 两张表 0 行，缺的是 cloud 侧的 `NotificationService`（写侧）。补一个 OSS 版本：写 `notifications`（按 `dedupeKey` 幂等）→ 调 PushChannel → 写 deliveries，全程不抛错。
+**动机**：只填 Gotify 后手机能弹，但站内通知中心永远是空的 ——`notifications` / `notification_deliveries` 两张表 0 行，缺的是 cloud 侧的 `NotificationService`（写侧）。补一个 OSS 版本：写 `notifications`（按 `dedupeKey` 幂等）→ 调 PushChannel → 写 deliveries，全程不抛错。
 
 **核心取舍**：**写表无条件，推送有门槛**（`duration >= GOTIFY_MIN_DURATION_MS`）。
 
@@ -267,7 +267,7 @@ v2.3.9 上游把它改成了 `deepseek-flash` / `lobebase`（LobeBase 是官方�
 
 **改动**：
 
-1. 按"删除前最后版本"恢复被删源码：前端 `src/features/Channels`、`src/store/channel`、`src/services/channel.ts`、路由页、`packages/builtin-tool-channel`、`packages/database/src/repositories/channel`、`apps/server/src/services/channel` 等
+1. 按 "删除前最后版本" 恢复被删源码：前端 `src/features/Channels`、`src/store/channel`、`src/services/channel.ts`、路由页、`packages/builtin-tool-channel`、`packages/database/src/repositories/channel`、`apps/server/src/services/channel` 等
 2. 填槽（不是改调用点）：
    - 前端 `src/business/client/channel/`：`capability=true`、`ChannelList`、`useChannelList`、`routes`、`storeHooks`、`actions`、`shareVisitors`
    - 服务端 `packages/business-server/src/channel/`：11 个 hook 改为 re-export `@/server/services/channel/*`；`deliveryChannels` / `onAgentRenamed` 取 `e415f32329^` 版本
@@ -276,7 +276,7 @@ v2.3.9 上游把它改成了 `deepseek-flash` / `lobebase`（LobeBase 是官方�
 
 **验证**：import 解析 480 文件 0 断裂；19 个槽位导出符号与全部调用点一致；DB schema 与 `@lobechat/types` 频道类型上游保留，无需迁移。
 
-**部署必做**：`FEATURE_FLAGS=+channel`。注意 `parseFeatureFlag` 只认 `+key` / `-key` 逗号分隔的命令行式写法，**不是 JSON**；写成 `{"channel":true}` 会被静默忽略（实测踩过）。白名单/多开关：`FEATURE_FLAGS=+channel,+some_flag`。
+**部署必做**：`FEATURE_FLAGS=+channel`。注意 `parseFeatureFlag` 只认 `+key` / `-key` 逗号分隔的命令行式写法，**不是 JSON**；写成 `{"channel":true}` 会被静默忽略（实测踩过）。白名单 / 多开关：`FEATURE_FLAGS=+channel,+some_flag`。
 
 **rebase 风险**：高。上游持续把开源功能搬云，`v2.3.6..v2.3.7` 之间还有 54 个 channel 提交被一并删除，每次 rebase 需重放本补丁（配方见知识库《LobeHub Fork 升级历史记录》§14.2）。
 
@@ -287,7 +287,7 @@ v2.3.9 上游把它改成了 `deepseek-flash` / `lobebase`（LobeBase 是官方�
 | #   | 症状                                                                                       | 根因                                                                                                                                                    | 修复                                         |
 | --- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
 | 1   | `build:docker` 报 module not found                                                         | 根 `package.json` 的 `@lobechat/builtin-tool-channel` 依赖也随源文件一起被删                                                                            | 补回 workspace 依赖                          |
-| 2   | 构建报 `Export xxx was not found in module`                                                | 聚合文件导出行未恢复（`prompts/src/chains/index.ts`、`serverRuntimes/index.ts`、`builtin-tools/src/index.ts`）                                          | 逐条补回 export/注册项                       |
+| 2   | 构建报 `Export xxx was not found in module`                                                | 聚合文件导出行未恢复（`prompts/src/chains/index.ts`、`serverRuntimes/index.ts`、`builtin-tools/src/index.ts`）                                          | 逐条补回 export / 注册项                     |
 | 3   | `[channel:dispatch] TypeError: Cannot read properties of undefined (reading 'length')`     | `types.ts` 与 `manifest.ts` 取自不同快照，`ChannelApiName` 缺 `addReaction`/`postMessage`/`removeReaction` → `api.name` 为 undefined                    | 补齐常量表，校验「引用集 ⊆ 定义集」          |
 | 4   | `400 matched user group has no available model instance`，消息 `routing_status=unassigned` | `business/const/src/llm.ts` 的 `DEFAULT_CHANNEL_ROUTING_MODEL/PROVIDER` 指向云版 `typesafe`/`jev-1.14.0`；`DEFAULT_MINI_MODEL` 指向 `deepseek-v4-flash` | 两处改本部署可服务的 `newapi/deepseek-flash` |
 
@@ -312,12 +312,12 @@ v2.3.9 上游把它改成了 `deepseek-flash` / `lobebase`（LobeBase 是官方�
 **根因**（三层，缺一不可）：
 
 1. `providers/aihubmix/index.ts` 的 `TYPE_MAP[m.types]` 只做单值精确匹配，`"image_generation,llm"` 整串查不到 → type 回落成 chat；
-2. 图片模型只有两个入口——provider 静态卡（`aihubmixImageModels`）与 `IMAGE_GENERATION_MODEL_WHITELIST` 自动生成 `:image` 变体——2.1 两条都不占；
+2. 图片模型只有两个入口 ——provider 静态卡（`aihubmixImageModels`）与 `IMAGE_GENERATION_MODEL_WHITELIST` 自动生成 `:image` 变体 ——2.1 两条都不占；
 3. `ai_models` 表里该模型 `enabled=false`（远程新模型无内置卡时默认不启用），所以连聊天里默认也看不到。
 
-**改动**：在 `aihubmix/image.ts` 追加 `gemini-nano-banana-2.1:image` 卡（置首）：`type: 'image'`、`enabled: true`、参数复用 `nanoBanana2Parameters` 并把 `resolution` 收窄为 `1K/2K/4K`（2.1 无 512）、定价按 AIHubMix 接口实值（input $1.5 / output $7.5 per M）+ Google 官方单图 $0.0336。
+**改动**：在 `aihubmix/image.ts` 追加 `gemini-nano-banana-2.1:image` 卡（置首）：`type: 'image'`、`enabled: true`、参数复用 `nanoBanana2Parameters` 并把 `resolution` 收窄为 `1K/2K/4K`（2.1 无 512）、定价按 AIHubMix 接口实值（input $1.5 /output $7.5 per M）+ Google 官方单图 $0.0336。
 
-**为什么不用方案 B（把 id 加进 `IMAGE_GENERATION_MODEL_WHITELIST`）**：白名单是全局的，会让**所有** provider 的 `gemini-nano-banana-2.1` 都多出一个 `:image` 变体，外溢到 openai 兼容 / newapi / openrouter；静态卡只影响 AIHubMix。另外**不要只改 `TYPE_MAP` 支持逗号多值**：那会让 2.1 直接判成 image，而 `processModelCard` 对「image 但无 parameters 且 knownModel 无 parameters」的模型返回 `undefined`，模型会从列表里彻底消失（连 chat 都不能用）。
+**为什么不用方案 B（把 id 加进 `IMAGE_GENERATION_MODEL_WHITELIST`）**：白名单是全局的，会让**所有** provider 的 `gemini-nano-banana-2.1` 都多出一个 `:image` 变体，外溢到 openai 兼容 /newapi/openrouter；静态卡只影响 AIHubMix。另外**不要只改 `TYPE_MAP` 支持逗号多值**：那会让 2.1 直接判成 image，而 `processModelCard` 对「image 但无 parameters 且 knownModel 无 parameters」的模型返回 `undefined`，模型会从列表里彻底消失（连 chat 都不能用）。
 
 **验证**：
 
@@ -400,7 +400,7 @@ docker exec lobe-database sh -c 'echo $CRAWLER_IMPLS'  → browserless,tavily,na
 ## 抓正文顺序（配套配置，P-17 同批上线）
 
 - **改动**：`docker-compose.yml` 增加 `CRAWLER_IMPLS=browserless,tavily,naive`（不改代码）。原默认链路首项是 `jina`，长期 401 且日志刷错误。
-- **为什么不是 `naive` 第一**：naive 是直连 `fetch`，对 JS 渲染站只拿到壳。实测 `sspai.com/post/78961` 在 `naive,browserless,tavily` 顺序下只返回 76 字符并被判成功（阈值 100），不触发回退——**静默残缺比失败更糟**。
+- **为什么不是 `naive` 第一**：naive 是直连 `fetch`，对 JS 渲染站只拿到壳。实测 `sspai.com/post/78961` 在 `naive,browserless,tavily` 顺序下只返回 76 字符并被判成功（阈值 100），不触发回退 ——**静默残缺比失败更糟**。
 - **为什么不是 `tavily` 第一**：extract 已有额度成本，且对 CF 站点同样空结果。
 - **实测结论**：`browserless` 对 JS 站内容完整（GitHub release 页 9815 字符、wiki 25864 字符），偶发 500 由 `crawlWithRetry` 兜住。`npmjs.com` / `sspai.com` 抓不到是站点反爬（Cloudflare `Just a moment...` / 前端壳），链路顺序无法解决，属上游限制，不视为缺陷。
 
@@ -415,14 +415,14 @@ docker exec lobe-database sh -c 'echo $CRAWLER_IMPLS'  → browserless,tavily,na
 - **证据优先**：圆桌首轮强制要求现场使用项目工具或网页来源，并要求在回复开头列出 `Evidence checked`；知识库只作为线索。圆桌 turn 额外注入 `lobe-local-system`，普通 Channel 不受影响。
 - **硬限制**：最多 6 轮、最长 120 分钟；可选美元成本上限。超时或超预算进入终态，不再排队。停止时先写 `stopped`，再取消 Thread 内开放 job，晚到回调不能复活讨论；只有发起人或频道管理员可以停止。
 - **幂等**：每轮和总结使用确定性的 `requestKey`；重复 completion callback 不会重复创建 job。
-- **UI**：频道主输入框“更多操作”提供“开始圆桌”；创建后打开 Thread。Thread 顶部显示状态、轮次、主持人、成本和排队/运行中/已回复/失败/已停止计数，并向发起人或管理员提供停止操作。总结回复带“圆桌结论”标记。
+- **UI**：频道主输入框 “更多操作” 提供 “开始圆桌”；创建后打开 Thread。Thread 顶部显示状态、轮次、主持人、成本和排队 / 运行中 / 已回复 / 失败 / 已停止计数，并向发起人或管理员提供停止操作。总结回复带 “圆桌结论” 标记。
 - **验证**：
   - `apps/server/src/services/channel/ChannelRoundtableService.test.ts`
   - `src/features/Channels/Roundtable/form.test.ts`
   - 既有 `ChannelCoordinator.test.ts`、`ChannelMessage.test.tsx`、channel repository `view.test.ts`
   - 定向测试 `5 files / 50 tests passed`；Lobe Design lint `0 FAIL / 0 WARN`。
   - 真实产品验收 4 pass / 1 blocked / 0 fail：入口、Thread 持久化、进度与停止、请求标记通过；主持人 synthesis 因本地 `InvalidProviderAPIKey` 阻塞。
-  - 验收：https://lobe.113096.xyz:4443/acceptance/803f0ec2-479c-455b-8b20-d10460dfd379
+  - 验收：<https://lobe.113096.xyz:4443/acceptance/803f0ec2-479c-455b-8b20-d10460dfd379>
   - 全仓 `type-check` 仅剩仓库原有 3 个无关错误（`userMemory` 两处、connector GitHub 一处）。
 - **部署记录（2026-12-07）**：
   - GHA run `47766320236`，commit `f46d1d6dd1a60e2b7192a8cd0b01ca1bc28d6cb4`，Docker job 18m16s success。
@@ -448,9 +448,9 @@ docker exec lobe-database sh -c 'echo $CRAWLER_IMPLS'  → browserless,tavily,na
 
 **为什么现成机制不够**（三条，均已核对源码）：
 
-1. `AIHUBMIX_MODEL_LIST` 只控制启用/禁用，`src/utils/server/parseModels.ts` 的语法支持 `id=显示名` 与 `id<上下文:reasoning:vision:fc:file:video:search:imageOutput>`，**不能指定 `type`，也不能带 `parameters`**；
-2. `IMAGE_GENERATION_MODEL_WHITELIST` 是硬编码 `as const`，且派生卡只带 `CHAT_MODEL_IMAGE_GENERATION_PARAMS`（prompt + imageUrls），没有分辨率/画幅；
-3. 图片页数据源是 `enabledAiModels`（`src/store/aiInfra/slices/aiProvider/action.ts` 的 `getImageModelList`），它按 `type==='image'` 过滤，而该列表由 `packages/database/src/repositories/aiInfra/index.ts` 的 `fetchBuiltinModels` 从 `providerConfigs[provider].serverModelLists` 合并得出——所以注入点是 `genServerAiProviderConfig`，不是 runtime 的 `postProcessModelList`。
+1. `AIHUBMIX_MODEL_LIST` 只控制启用 / 禁用，`src/utils/server/parseModels.ts` 的语法支持 `id=显示名` 与 `id<上下文:reasoning:vision:fc:file:video:search:imageOutput>`，**不能指定 `type`，也不能带 `parameters`**；
+2. `IMAGE_GENERATION_MODEL_WHITELIST` 是硬编码 `as const`，且派生卡只带 `CHAT_MODEL_IMAGE_GENERATION_PARAMS`（prompt + imageUrls），没有分辨率 / 画幅；
+3. 图片页数据源是 `enabledAiModels`（`src/store/aiInfra/slices/aiProvider/action.ts` 的 `getImageModelList`），它按 `type==='image'` 过滤，而该列表由 `packages/database/src/repositories/aiInfra/index.ts` 的 `fetchBuiltinModels` 从 `providerConfigs[provider].serverModelLists` 合并得出 —— 所以注入点是 `genServerAiProviderConfig`，不是 runtime 的 `postProcessModelList`。
 
 **机制**：
 
@@ -465,7 +465,7 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 
 **两处必须守住的边界**：
 
-1. `enabledModels === undefined` 表示"没有允许清单、全部启用"。此时**不能**追加，否则会把 provider 变成"只启用这一张图"。代码只在 `enabledModels` 已存在时追加。
+1. `enabledModels === undefined` 表示 "没有允许清单、全部启用"。此时**不能**追加，否则会把 provider 变成 "只启用这一张图"。代码只在 `enabledModels` 已存在时追加。
 2. 参数 preset 表必须**惰性求值**：`genServerAiProviderConfig.test.ts` 里 `vi.mock('model-bank')` 是完整 mock，模块顶层展开 `gptImage2Schema` 会在 import 阶段直接抛 `No "gptImage2Schema" export`，把无关测试全部带挂。
 
 **验证**：
@@ -478,11 +478,11 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 
 **rebase 风险**：低。主体是新增文件；`genServerAiProviderConfig.ts` 只加一段合并逻辑；`aihubmix/image.ts` 删到与上游一致，反而减少冲突面。
 
-**回退**：删掉 `.env` 里的 `LOBE_EXTRA_IMAGE_MODELS` 并重启容器即可回到"无 env 卡"状态；代码回退只需 revert 本补丁 commit。
+**回退**：删掉 `.env` 里的 `LOBE_EXTRA_IMAGE_MODELS` 并重启容器即可回到 "无 env 卡" 状态；代码回退只需 revert 本补丁 commit。
 
 ## P-20 移动端频道列表页与「Agent 之间」只读
 
-**动机**：上游恢复 Channel 功能后，移动端只有 `/channels/:channelId` 单页（P-15 之后补的），没有列表入口——手机上要看频道只能记 URL 或从别处绕；而 `list()` 用 `isNull(agentPairKey)` 把「Agent 之间」的对话整个排除，这些内容在两端都看不到归属。频道与线程的真实层级在 `channel_threads`（`channels` 表没有 parent 字段），列表不展示线程就表达不出归属关系。
+**动机**：上游恢复 Channel 功能后，移动端只有 `/channels/:channelId` 单页（P-15 之后补的），没有列表入口 —— 手机上要看频道只能记 URL 或从别处绕；而 `list()` 用 `isNull(agentPairKey)` 把「Agent 之间」的对话整个排除，这些内容在两端都看不到归属。频道与线程的真实层级在 `channel_threads`（`channels` 表没有 parent 字段），列表不展示线程就表达不出归属关系。
 
 **改动**：
 
@@ -501,7 +501,7 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 - `oxlint` 在当前设备报 `Illegal instruction`，本地未跑 lint，以 CI 为准。
 - **未做**：构建与真机验证。五个分组、只读提示、底部标签高亮均只在代码层验证过。
 
-**rebase 风险**：低-中。`mobileWorkspaceRoutes.tsx` 是本仓库自己新增的文件；`ChannelRepository.list()` 的签名变化是加可选参数，上游改这个方法时需手动合并 where 条件。
+**rebase 风险**：低 - 中。`mobileWorkspaceRoutes.tsx` 是本仓库自己新增的文件；`ChannelRepository.list()` 的签名变化是加可选参数，上游改这个方法时需手动合并 where 条件。
 
 **回退**：revert 本补丁 commit。`list()` 的默认值保证桌面不受影响，所以回退只影响移动端列表与只读。
 
@@ -509,15 +509,15 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 
 - **文件**：`packages/database/src/repositories/channel/policy.ts`（新）、`policy.test.ts`（新）、`discussion.ts`、`replyMentions.ts`、`execution.ts`、`invite.ts`、`resumeDiscussion.ts`、`channel/index.ts`、`packages/prompts/src/chains/channel.ts`（+test）、`apps/server/src/services/channel/ChannelCoordinator.ts`、`__tests__/replyMentions.test.ts`、`__tests__/invite.test.ts`
 
-**动机**：协作策略散落在 `discussion.ts` 与 `replyMentions.ts`，各自读 `channels.metadata`，没有单一解析入口；协调者只能逐频道写死 `inviterAgentId`；提示词没有交接语义；某 Agent 的回复答了别人的提问却没 @ 时，提问者拿不到答案，也没有任何确定性补偿。`proactiveCollaboration`、`autoWrapUp`、`handoffDetection` 三个字段在基线源码中零命中——本期是从零新增，不是补默认值。
+**动机**：协作策略散落在 `discussion.ts` 与 `replyMentions.ts`，各自读 `channels.metadata`，没有单一解析入口；协调者只能逐频道写死 `inviterAgentId`；提示词没有交接语义；某 Agent 的回复答了别人的提问却没 @ 时，提问者拿不到答案，也没有任何确定性补偿。`proactiveCollaboration`、`autoWrapUp`、`handoffDetection` 三个字段在基线源码中零命中 —— 本期是从零新增，不是补默认值。
 
 **改动**：
 
-1. `policy.ts`：唯一策略解析入口，优先级 **频道 metadata → 服务端环境变量 → 代码默认值**。布尔项显式 `false` 覆盖全局 `true`；无效/越界值回退默认（hop 1–50 夹取，时长 ≤240、任务数 ≤200，沿用原 `positive()` 语义）；`discussionEnabled` 沿用原排除判据（`agentPairKey` / 单 Agent / `peerUserId` / `projectId` 不启用）。环境变量 `CHANNEL_MAIN_FIRST`、`CHANNEL_MAX_MENTION_HOPS`、`CHANNEL_MAX_DISCUSSION_TASKS`、`CHANNEL_MAX_DISCUSSION_MINUTES`、`CHANNEL_STOP_REPEATED_QUESTIONS`、`CHANNEL_DEFAULT_COORDINATOR_AGENT_ID`、`CHANNEL_HANDOFF_DETECTION` 直接读 `process.env`（`packages/database` 不能依赖 `@lobechat/env`；测试可注入第二参数）。
+1. `policy.ts`：唯一策略解析入口，优先级 **频道 metadata → 服务端环境变量 → 代码默认值**。布尔项显式 `false` 覆盖全局 `true`；无效 / 越界值回退默认（hop 1–50 夹取，时长 ≤240、任务数 ≤200，沿用原 `positive()` 语义）；`discussionEnabled` 沿用原排除判据（`agentPairKey` / 单 Agent / `peerUserId` / `projectId` 不启用）。环境变量 `CHANNEL_MAIN_FIRST`、`CHANNEL_MAX_MENTION_HOPS`、`CHANNEL_MAX_DISCUSSION_TASKS`、`CHANNEL_MAX_DISCUSSION_MINUTES`、`CHANNEL_STOP_REPEATED_QUESTIONS`、`CHANNEL_DEFAULT_COORDINATOR_AGENT_ID`、`CHANNEL_HANDOFF_DETECTION` 直接读 `process.env`（`packages/database` 不能依赖 `@lobechat/env`；测试可注入第二参数）。
 2. 默认协调者：`advance`、`settleDiscussion`、`inviteExpert` 统一走 policy；环境变量的默认协调者**只在已是活跃成员时生效**，频道 metadata 显式 `null`/`''` 关闭；不授予成员资格，权限、人数上限、工作区校验原样保留。
-3. 提示词：`collaborationHint` 写入交接语义（有效 @ 才唤醒、完成后 @ 原发起人、新证据可再 @、同任务不重复催促、自然结束、收口期不重开、不凭问号/第二人称推断责任人）；新增 `channel_handoff` 块注入 `requesterType/requesterName/coordinatorName/currentHop/maxHops/remainingHops/discussionMode`，全部取自真实消息与成员记录。
-4. `handoffDetection`（默认关闭）：窄口径补唤醒——仅当回复 `replyToId` 指向的消息由 Agent 发出、该消息 @ 了本人、本人回复未解析出任何有效 @、仍在同一讨论预算内时补一次唤醒，审计 `handoff_detected`；`deliver` 冲突即忽略，重试幂等；私聊、项目、线程与收口消息都不触发。
-5. `resumeDiscussion` 回溯议题根的深度改用频道 hop 预算（原固定 3），旧版"审计第 4 跳"标记保持不变。
+3. 提示词：`collaborationHint` 写入交接语义（有效 @ 才唤醒、完成后 @ 原发起人、新证据可再 @、同任务不重复催促、自然结束、收口期不重开、不凭问号 / 第二人称推断责任人）；新增 `channel_handoff` 块注入 `requesterType/requesterName/coordinatorName/currentHop/maxHops/remainingHops/discussionMode`，全部取自真实消息与成员记录。
+4. `handoffDetection`（默认关闭）：窄口径补唤醒 —— 仅当回复 `replyToId` 指向的消息由 Agent 发出、该消息 @ 了本人、本人回复未解析出任何有效 @、仍在同一讨论预算内时补一次唤醒，审计 `handoff_detected`；`deliver` 冲突即忽略，重试幂等；私聊、项目、线程与收口消息都不触发。
+5. `resumeDiscussion` 回溯议题根的深度改用频道 hop 预算（原固定 3），旧版 "审计第 4 跳" 标记保持不变。
 
 **验证**：
 
@@ -527,8 +527,8 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 - `vitest run src/chains/channel.test.ts`：33 passed（新增 2 条）
 - 频道仓储全量 `vitest run src/repositories/channel`：83 files / 705 tests，698 passed；5 failed 里 3 条是并行超时（串行重跑通过），2 条（`displayTitle`、`viewLock`）在 stash 后的 HEAD 基线上同样失败 → 既有问题。
 - `tsrs --noEmit -p tsconfig.type-check.json`：全仓 46 个错误全部是前端 csstype 版本漂移等既有问题，本补丁文件零错误。
-- `oxlint` 在本机报 `Illegal instruction`；本机无 `bun`，`bun run check` 无法执行，改为直接跑 vitest / tsrs，以 CI 为准。
-- **未验证**：AC07–AC11 等模型行为——提示词已写入，但未用真实对话验收。
+- `oxlint` 在本机报 `Illegal instruction`；本机无 `bun`，`bun run check` 无法执行，改为直接跑 vitest /tsrs，以 CI 为准。
+- **未验证**：AC07–AC11 等模型行为 —— 提示词已写入，但未用真实对话验收。
 
 **rebase 风险**：中。`policy.ts` 为新增；`discussion.ts` / `replyMentions.ts` / `execution.ts` 是上游活跃文件，冲突集中在 `budgets()`、`channelMentionHopLimit()`、`recordMentions()`；`ChannelCoordinator.dispatch()` 参数由位置参数改为 options 对象，rebase 时需手工合并调用点。
 
@@ -538,15 +538,15 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 
 - **文件**：`packages/database/src/repositories/channel/{policy,execution,discussion}.ts`、`policy.test.ts`、`__tests__/replyMentions.test.ts`、`packages/prompts/src/chains/channel.ts`(+test)、`apps/server/src/services/channel/ChannelCoordinator.ts`、`docs-fork/09-channel-collaboration-phase2.md`
 
-**动机**：Codex 对 P-21 的审计发现 7 条实质缺陷，其中 3 条严重：补唤醒与收口顺序颠倒、补唤醒丢失 hop 计数、补唤醒绕过时间/任务/重复预算。
+**动机**：Codex 对 P-21 的审计发现 7 条实质缺陷，其中 3 条严重：补唤醒与收口顺序颠倒、补唤醒丢失 hop 计数、补唤醒绕过时间 / 任务 / 重复预算。
 
 **改动**：
 
 1. 顺序：补唤醒判定移入 `recordMentions`，在 `settleDiscussion` 之前完成；补唤醒成功后不再收口，避免 CEO 先总结、专家又被唤醒。
 2. 计数：`mentionHops` 写入条件加入 `handoff`，补唤醒后的下一跳仍按预算停止。
-3. 预算：补唤醒复用 `discussionStop(root, 1)`，与显式 @ 同一条时间/任务/重复检查。
+3. 预算：补唤醒复用 `discussionStop(root, 1)`，与显式 @ 同一条时间 / 任务 / 重复检查。
 4. 判据收紧：父消息必须只 @ 当前回复者一人；广播、致谢类多地址消息不再补唤醒（仍无法区分致谢，故默认关闭）。
-5. 隔离：排除频道（Agent 之间/单 Agent/私聊/项目）不再读取环境层，`handoffDetection` 强制 false。
+5. 隔离：排除频道（Agent 之间 / 单 Agent / 私聊 / 项目）不再读取环境层，`handoffDetection` 强制 false。
 6. 注入：`channel_handoff` 只在 `discussionEnabled` 且主时间线、非 share、非圆桌时注入；Thread 不再出现与真实预算不符的跳数。
 7. 收口：`discussion.ts` 与 `channel_discussion_wrapup` 都改为六项输出，并禁止造共识、要求标注证据不足。
 8. 预算校验：环境层严格区间（30–240 / 40–200 / 1–50），越界回退默认；频道 metadata 保留历史小预算。
@@ -595,9 +595,9 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 3. 在线设备无法返回系统信息时，激活和步骤恢复均按不可用处理。步骤准备清除旧设备绑定，工具刷新移除该设备的执行工具，只保留可在下一步重新选择设备的选择器。
 4. 设备工具按本步骤已核验设备的实时能力重建。支持的工具在切换后保留或加入，不支持的工具在模型调用前移除；本地工具不因目标类型是 `auto` 被误删。
 5. 进入审批时为每个待批调用保存设备、权限池和目录。批准、批量恢复和运行时继续执行都按该调用的快照选择目标；设备后来离线或失去权限时保留原目标交给网关拒绝，不改投当前设备。
-6. 同批设备选择后的调用统一携带框架级“派发前阻止”标记。运行时不调用工具、不计重试和费用，但仍生成明确结果，要求模型在下一步重新调用。
+6. 同批设备选择后的调用统一携带框架级 “派发前阻止” 标记。运行时不调用工具、不计重试和费用，但仍生成明确结果，要求模型在下一步重新调用。
 
-返工回归分别位于 `resolveActivatedDeviceContext.test.ts`、`executeStep.test.ts`、`refreshDeviceTools.test.ts`、`humanApprove.test.ts`、`HumanInterventionHandler.test.ts`、`execAgent.resumeApproval.test.ts`、`resolveRunActiveDeviceId.test.ts` 与 `tool.batch.test.ts`。刷新测试先复现了本地工具被误删，再修正规则并提供“切换保留”和“目标不可用时保留选择器”两个用例。
+返工回归分别位于 `resolveActivatedDeviceContext.test.ts`、`executeStep.test.ts`、`refreshDeviceTools.test.ts`、`humanApprove.test.ts`、`HumanInterventionHandler.test.ts`、`execAgent.resumeApproval.test.ts`、`resolveRunActiveDeviceId.test.ts` 与 `tool.batch.test.ts`。刷新测试先复现了本地工具被误删，再修正规则并提供 “切换保留” 和 “目标不可用时保留选择器” 两个用例。
 
 **返工复测**：服务端六个相关测试文件 70 passed；`packages/agent-runtime` 的审批与批次测试 40 passed；`packages/builtin-tool-remote-device` 12 passed；仓库级 `tsrs` 类型检查通过。`oxlint` 仍以 `Illegal instruction`（退出码 132）退出，当前环境缺少 `bun`，未得到 lint 结果。真实双设备与部署后验收仍未执行。
 
@@ -615,9 +615,9 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 2. 共享目录解析恢复原行为，继续服务异构 Agent 的历史未绑定设备话题；只有原生 Agent 的中途切换上下文显式要求 `topicDeviceId` 精确匹配。
 3. `disableLocalSystem` 随操作创建写入 `principal.policy` 冻结快照，并从 `execAgent` 透传到运行时；动态设备工具刷新同时遵守该权限与本步骤白名单，禁用后切换设备不会重新加入 local-system 或 AUV。
 
-补齐了单次/批量缺失绑定、异构历史目录兼容和禁用本地工具后切换设备的反例。修复前对应 5 项断言全部失败；修复后同一组通过，服务端 8 个相关文件 112 passed，`packages/agent-runtime` 的审批与批次测试 40 passed，Prettier 与 `git diff --check` 通过。仓库级 `tsrs` 仍受环境中的重复 Drizzle 类型实例影响退出 2，本次涉及路径没有诊断；`oxlint` 仍以 `Illegal instruction`（退出码 132）退出。真实双设备与部署后验收仍未执行。
+补齐了单次 / 批量缺失绑定、异构历史目录兼容和禁用本地工具后切换设备的反例。修复前对应 5 项断言全部失败；修复后同一组通过，服务端 8 个相关文件 112 passed，`packages/agent-runtime` 的审批与批次测试 40 passed，Prettier 与 `git diff --check` 通过。仓库级 `tsrs` 仍受环境中的重复 Drizzle 类型实例影响退出 2，本次涉及路径没有诊断；`oxlint` 仍以 `Illegal instruction`（退出码 132）退出。真实双设备与部署后验收仍未执行。
 
-**rebase 风险**：中。`ExecutionPlan`、工具调用载荷与运行时批次执行属于共享契约；冲突时须保留“设备选择只在步骤边界生效、审批调用固定原目标”两条约束。
+**rebase 风险**：中。`ExecutionPlan`、工具调用载荷与运行时批次执行属于共享契约；冲突时须保留 “设备选择只在步骤边界生效、审批调用固定原目标” 两条约束。
 
 **回退**：删除 `deviceSwitching` 的生成即恢复全部运行锁定到单台设备；已有显式设备、访客和 Bot 路径不依赖新行为。
 
@@ -635,8 +635,8 @@ LOBE_EXTRA_IMAGE_MODELS='[{"provider":"aihubmix","id":"gemini-nano-banana-3","di
 NAS 上 Agent 继续调用 `lh`，只在具备会话标识的 zsh 中把明确列出的频道写命令和帮助切到用户目录的 `lh-custom`；其他命令继续走官方全局 `lh`。该补丁不修改全局程序、登录态、PATH 或服务启动配置。
 
 - `scripts/lh-custom/agent.zsh` 在加载和每次调用时检查 `LOBEHUB_AGENT_ID`、`LOBEHUB_OPERATION_ID`，用隔离的数组匹配固定命令清单。清单缺失、损坏或校验器无输出时阻止频道操作；命中入口缺失、不可执行或为目录时返回非零。写命令只启动一次并原样透传参数、标准流和退出码。
-- `channel-commands` 是唯一命令清单，`validate-command-list.sh` 校验摘要。`pack.sh` 只从干净提交打包已构建产物，固定 Node 下限和 pnpm 完整性版本，检查归档白名单、运行时版本、依赖和手册，生成 tgz 与 `SHA256SUMS`。无原生二进制的 JavaScript 依赖（`shell-quote`、`ws`）强制打入 CLI 单文件；手动工作流在无 `node_modules` 的临时目录验证嵌入式入口，再于源码外生成并冻结本次构建锁，记录锁摘要、完整提交号、包版本和七组帮助/手册检查。
-- `install.sh` 用 GitHub API 完整分页并核对 `total_count`，校验手动成功运行、可信工作流、目标提交、唯一 artifact 名及 GitHub 计算的 zip 摘要；验证包内容、Node 版本和安装后的运行时、七组帮助/手册后才原子替换 `~/.local/bin/lh-custom`。`rollback.sh` 可在当前版本损坏时恢复保存的链接或文件，受管归属按原始链接与安装记录独立判断，即使整个旧 release 目录缺失也不降级为可变来源；受管目标先验路径和有效 SHA 再执行，记录或 SHA 不可核实时不接受同路径新文件。普通源码启动器的版本漂移会明确警告；首次安装无旧入口时要求先关闭分流再显式移除。
+- `channel-commands` 是唯一命令清单，`validate-command-list.sh` 校验摘要。`pack.sh` 只从干净提交打包已构建产物，固定 Node 下限和 pnpm 完整性版本，检查归档白名单、运行时版本、依赖和手册，生成 tgz 与 `SHA256SUMS`。无原生二进制的 JavaScript 依赖（`shell-quote`、`ws`）强制打入 CLI 单文件；手动工作流在无 `node_modules` 的临时目录验证嵌入式入口，再于源码外生成并冻结本次构建锁，记录锁摘要、完整提交号、包版本和七组帮助 / 手册检查。
+- `install.sh` 用 GitHub API 完整分页并核对 `total_count`，校验手动成功运行、可信工作流、目标提交、唯一 artifact 名及 GitHub 计算的 zip 摘要；验证包内容、Node 版本和安装后的运行时、七组帮助 / 手册后才原子替换 `~/.local/bin/lh-custom`。`rollback.sh` 可在当前版本损坏时恢复保存的链接或文件，受管归属按原始链接与安装记录独立判断，即使整个旧 release 目录缺失也不降级为可变来源；受管目标先验路径和有效 SHA 再执行，记录或 SHA 不可核实时不接受同路径新文件。普通源码启动器的版本漂移会明确警告；首次安装无旧入口时要求先关闭分流再显式移除。
 - 文件：`scripts/lh-custom/{agent.zsh,agent.test.zsh,channel-commands,validate-command-list.sh,pack.sh,pack.test.sh,verify-artifact.mjs,install.sh,install.test.sh,rollback.sh}`、`.github/workflows/build-custom-cli.yml`、`apps/cli/src/api/channel.test.ts`、[开发与兼容说明](12-custom-cli-agent-routing.md)。
 - 本地验证：M1 分流、M2 打包和 M3 安装回退测试均使用临时 HOME、临时 Git 仓库和合成 artifact。2026-12-26 已在 `release/v2.3.11` 的提交 `263faa7a5d42` 上完成真实 Actions 构建，运行 `51887835857` 产出并安装 `lh-custom-263faa7a5d42`，NAS 入口和频道手册验收通过。后续上游升级仍需重复核对 artifact 提交号与分流清单。
 - 回退：先在 zsh 撤销 `lh` 函数并停止加载 `agent.zsh`，再运行 `rollback.sh`；无旧入口的首次安装必须传 `--routing-disabled`。历史 release 目录保留用于再次回退，官方 `lh` 不需恢复。2026-12-26 的当前入口指向提交 `263faa7a5d42`，上一版本仍保留在用户 release 目录中。
@@ -645,3 +645,9 @@ NAS 上 Agent 继续调用 `lh`，只在具备会话标识的 zsh 中把明确�
 ## P-27 自治 2.0
 
 基于 `release/v2.3.10` 的 `1872e0a496`，开发分支 `feat/autonomy-v2`，默认关闭，未部署。增加执行监督、独立验收与返工、经验检索、频道归并、首页和桌宠整合。迁移 `9002_autonomy.sql` 为增量表和索引。升级时重点复核运行时创建与完成钩子、频道权限和后台扫描入口。详见 [架构与回滚](./14-autonomy.md) 和 [逐项验收](./14-autonomy-acceptance.md)。
+
+## P-28 撤销 Codex 个人记忆专属续聊协议（2026-12-26，源码未部署）
+
+- 仅撤销 `263faa7a5d` 的私有恢复逻辑。NAS 官方 `lh` 0.0.337 不接受 `--memory-resume`。服务端不再生成、匹配或保存指纹；旧绑定仅作清理。可读个人记忆时新建原生会话，CLI 保留隐私脱敏；普通续聊、子线程隔离、记忆权限、团队学习和频道逻辑不变。不迁移历史数据。
+- 独立配置：NAS Codex 助手关闭个人记忆，因 Codex 0.177.3 在 `exec resume` 后拒绝 `--profile`，以 `-c features.apps=false` 等价替代仅关闭 apps 的 `--profile p0-codex-lite`，不改官方适配器。原话题连续三次回复并核实同一原生会话；单次新会话成功不能验证 resume。
+- 回归：服务端并发准备、会话持久化及 CLI 隐私、分发、MCP 生命周期共 53 项通过。后续发布先确认服务端不再发私有参数，再考虑 CLI。源码回退仅反向应用本次差异，勿整体回退频道提交；恢复旧参数会重现续聊错误。

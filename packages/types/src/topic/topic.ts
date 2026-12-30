@@ -311,7 +311,7 @@ export interface ChatTopicMetadata {
    * agent's effort" by `applyTopicModelToHeterogeneousProvider`.
    */
   heteroEffort?: HeterogeneousReasoningEffort;
-  /** Server-owned private Codex binding. Never expose through ordinary resume fields. */
+  /** Legacy Codex binding for cleanup only. Never use for resume. */
   heteroMemorySession?: { fingerprint: string; sessionId: string };
   /**
    * Claude Code permission mode of this topic:

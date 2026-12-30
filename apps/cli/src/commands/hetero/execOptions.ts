@@ -7,7 +7,6 @@ export interface ExecOptions extends HeteroCliArgumentOptions {
   cwd?: string;
   image?: string[];
   inputJson?: string;
-  memoryResume?: string;
   operationId?: string;
   prompt?: string;
   /** Standalone debug output, disabled for private memory. */

@@ -39,6 +39,15 @@ export function classify(raw: string, assigned = false, toolCalls = 0): Choice |
     .slice(command?.[0].length ?? 0)
     .replace(/^[\s，,:：]+/u, '')
     .trim();
+  // A progress check does not replace the supervised goal, even after tools run.
+  if (
+    !assigned &&
+    !command &&
+    /^(?:请|麻烦)?(?:你|帮我|你帮我)?(?:看看|查一下|看一下|检查一下|汇报一下|说一下)?(?:当前|现在|目前|这个任务|任务)?的?(?:进度|进展)(?:如何|怎么样|怎样|到哪了|到哪一步了)?[？?。！!]*$/u.test(
+      body,
+    )
+  )
+    return;
   const control = body.replace(/[。！!\s]+$/u, '');
   if (command?.[1] === '0') return;
   if (!assigned && currentRequest(raw) === text) {
@@ -91,7 +100,7 @@ export function classify(raw: string, assigned = false, toolCalls = 0): Choice |
   if (!positive) return;
   const direct =
     /^(?:请)?帮我(?:检查|看看|查查|排查)$/u.test(positive) ||
-    /^(?:请|麻烦|请帮我|帮我|你去|你|给我)?(?:查一下|查查|看看|看一下|查下|排查|诊断|检查|核对|查找|查询|安排|整理|修复|实现|把.+转成|等待|跟踪).+/u.test(
+    /^(?:请|麻烦|请帮我|帮我|你去|你|给我)?(?:查一下|查查|看看|看一下|查下|(?:深入)?研究|排查|诊断|检查|核对|查找|查询|安排|整理|修复|实现|把.+转成|等待|跟踪).+/u.test(
       positive,
     );
   const team = /(?:安排|让|组织|协调|交给).*(?:同事|工程师|agent|协作)|分工协作|多名助手/iu.test(
@@ -108,6 +117,12 @@ export function classify(raw: string, assigned = false, toolCalls = 0): Choice |
     return;
   }
   if (team) return route(2, 'team');
+  if (
+    /深入研究|(?:查一下|看一下|看看|排查|调查|检查|诊断).*(?:然后|再|并|，).*(?:研究|分析|排查|调查|诊断)|(?:排查|调查|诊断).*根因/u.test(
+      positive,
+    )
+  )
+    return route(2, 'steps');
   if (/等待|等到|完成后|上线后|持续跟踪|wait (?:until|for)/iu.test(positive))
     return route(2, 'external');
   if (

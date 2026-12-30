@@ -9,6 +9,10 @@ export const metrics = (items: ExecutionList['items']) => {
   const matched = rows.filter((s) => s.hits.length > 0);
   return {
     completed: completed.length,
+    budget: rows.filter((s) => s.reason === 'budget').length,
+    dispatchUnknown: rows.filter((s) => s.reason === 'dispatch outcome unknown').length,
+    interrupted: rows.filter((s) => s.reason === 'interrupted').length,
+    superseded: rows.filter((s) => s.reason === 'superseded').length,
     continuations: rows.reduce((n, s) => n + s.continuations, 0),
     recovery: rate(recovered.filter((s) => s.status === 'completed').length, recovered.length),
     first: rate(

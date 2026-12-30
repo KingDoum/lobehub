@@ -117,54 +117,51 @@ describe('hetero exec local diagnostics privacy', () => {
     expect(exit).toHaveBeenCalledWith(0);
   });
 
-  it.each(['private-session', 'different-session'])(
-    'checks the server memory binding %s before Codex resume',
-    async (binding) => {
-      vi.stubEnv('LOBEHUB_JWT', 'test-operation-token');
-      vi.spyOn(process, 'exit').mockImplementation((code) => {
-        throw new Error(`__exit__${code}`);
-      });
-      vi.spyOn(process.stdout, 'write').mockReturnValue(true);
-      mocks.resolveCommand.mockResolvedValue({ command: 'fake-agent' });
-      mocks.spawnAgent.mockReturnValue(createHandle('private'));
-      mocks.getTrpcClient.mockResolvedValue({
-        aiAgent: {
-          heteroFinish: { mutate: vi.fn(async () => ({ ack: true })) },
-          heteroIngest: { mutate: vi.fn(async () => ({ accepted: true })) },
-        },
-      });
-      const program = new Command();
-      program.exitOverride();
-      registerHeteroCommand(program);
-      await expect(
-        program.parseAsync(
-          [
-            'hetero',
-            'exec',
-            '--type',
-            'codex',
-            '--prompt',
-            HETERO_PERSONAL_MEMORY_TOOLS_TAG,
-            '--operation-id',
-            'op-private-memory',
-            '--topic',
-            'tpc_private',
-            '--resume',
-            'private-session',
-            '--memory-resume',
-            binding,
-            '--render',
-            'none',
-          ],
-          { from: 'user' },
-        ),
-      ).rejects.toThrow(/__exit__0/);
-      expect(mocks.spawnAgent.mock.calls.at(-1)?.[0].resumeSessionId).toBe(
-        binding === 'private-session' ? binding : undefined,
-      );
-      expect(mocks.savePartial).not.toHaveBeenCalled();
-    },
-  );
+  it('blocks private Codex resume even with an operation JWT', async () => {
+    vi.stubEnv('LOBEHUB_JWT', 'test-operation-token');
+    vi.spyOn(process, 'exit').mockImplementation((code) => {
+      throw new Error(`__exit__${code}`);
+    });
+    vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    mocks.resolveCommand.mockResolvedValue({ command: 'fake-agent' });
+    mocks.spawnAgent.mockReturnValue(createHandle('private'));
+    mocks.getTrpcClient.mockResolvedValue({
+      aiAgent: {
+        heteroFinish: { mutate: vi.fn(async () => ({ ack: true })) },
+        heteroIngest: { mutate: vi.fn(async () => ({ accepted: true })) },
+      },
+    });
+    const program = new Command();
+    program.exitOverride();
+    registerHeteroCommand(program);
+    const exec = program.commands
+      .find((cmd) => cmd.name() === 'hetero')
+      ?.commands.find((cmd) => cmd.name() === 'exec');
+    expect(exec?.options.map((option) => option.long)).not.toContain('--memory-resume');
+    await expect(
+      program.parseAsync(
+        [
+          'hetero',
+          'exec',
+          '--type',
+          'codex',
+          '--prompt',
+          HETERO_PERSONAL_MEMORY_TOOLS_TAG,
+          '--operation-id',
+          'op-private-memory',
+          '--topic',
+          'tpc_private',
+          '--resume',
+          'private-session',
+          '--render',
+          'none',
+        ],
+        { from: 'user' },
+      ),
+    ).rejects.toThrow(/__exit__0/);
+    expect(mocks.spawnAgent.mock.calls.at(-1)?.[0].resumeSessionId).toBeUndefined();
+    expect(mocks.savePartial).not.toHaveBeenCalled();
+  });
 
   it('disposes a registered MCP bridge when spawning throws', async () => {
     const secret = 'not-persisted';
